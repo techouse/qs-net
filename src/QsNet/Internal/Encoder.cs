@@ -341,20 +341,21 @@ internal static class Encoder
 
                         frame.ObjKeys = objKeys;
 
-                        // Dot-encoding is applied as a cached path view so descendants can reuse it.
-                        var pathForChildren = frame.EncodeDotInKeys
-                            ? frame.Path.AsDotEncoded()
-                            : frame.Path;
+                        // Keys are dot-encoded once, where they join the path (top-level key or child segment),
+                        // so the separator dots that allowDots adds stay literal.
                         var shouldAppendRoundTrip =
                             frame is { CommaRoundTrip: true, IsSeq: true } && commaEffectiveLength == 1;
 
                         frame.AdjustedPath = shouldAppendRoundTrip
-                            ? pathForChildren.Append("[]")
-                            : pathForChildren;
+                            ? frame.Path.Append("[]")
+                            : frame.Path;
 
                         if (frame is { AllowEmptyLists: true, IsSeq: true } && frame.SeqList!.Count == 0)
                         {
-                            FinishFrame(frame.AdjustedPath!.Append("[]").Materialize());
+                            var emptyListKey = frame.AdjustedPath!.Materialize();
+                            if (frame is { Encoder: not null, EncodeValuesOnly: false })
+                                emptyListKey = frame.Encoder(emptyListKey, frame.Charset, frame.Format);
+                            FinishFrame(frame.Formatter(emptyListKey) + "[]");
                             continue;
                         }
 
@@ -472,8 +473,8 @@ internal static class Encoder
                         else
                             keyPath = frame.AdjustedPath!.Append(GetBracketSegment(encodedKey));
 
-                        var childEncoder = frame is
-                        { IsCommaGenerator: true, EncodeValuesOnly: true, Obj: IEnumerable and not string }
+                        // Comma lists already joined their encoded values; maps below a comma list still encode.
+                        var childEncoder = frame is { IsCommaGenerator: true, EncodeValuesOnly: true, IsSeq: true }
                             ? null
                             : frame.Encoder;
 

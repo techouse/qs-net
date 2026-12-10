@@ -76,7 +76,8 @@ public class UtilsTests
     public void Encode_Latin1()
     {
         var latin1 = Encoding.GetEncoding("ISO-8859-1");
-        Utils.Encode("foo+bar", latin1).Should().Be("foo+bar");
+        // qs 6.17.1 encodes '+' so it does not decode back to a space.
+        Utils.Encode("foo+bar", latin1).Should().Be("foo%2Bbar");
         // exceptions
         Utils.Encode("foo-bar", latin1).Should().Be("foo-bar");
         Utils.Encode("foo_bar", latin1).Should().Be("foo_bar");
@@ -86,7 +87,8 @@ public class UtilsTests
         Utils.Encode("foo bar", latin1).Should().Be("foo%20bar");
         // parentheses
         Utils.Encode("foo(bar)", latin1).Should().Be("foo%28bar%29");
-        Utils.Encode("foo(bar)", latin1, Format.Rfc1738).Should().Be("foo(bar)");
+        // Latin-1 escaping ignores the format, as qs does.
+        Utils.Encode("foo(bar)", latin1, Format.Rfc1738).Should().Be("foo%28bar%29");
     }
 
     [Fact]
@@ -1551,14 +1553,16 @@ public class UtilsTests
         var overflow = Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
         ((IDictionary)overflow)["meta"] = "m";
 
+        // qs keeps the null target at index 0 and shifts the indices; other keys stay as they are (D9).
         var merged = Utils.Merge(null, overflow);
         Utils.IsOverflow(merged).Should().BeTrue();
         merged.Should()
             .BeEquivalentTo(
                 new Dictionary<object, object?>
                 {
-                    ["0"] = "a",
-                    ["1"] = "b",
+                    ["0"] = null,
+                    ["1"] = "a",
+                    ["2"] = "b",
                     ["meta"] = "m"
                 }
             );
@@ -1568,10 +1572,11 @@ public class UtilsTests
             .BeEquivalentTo(
                 new Dictionary<object, object?>
                 {
-                    ["0"] = "a",
-                    ["1"] = "b",
+                    ["0"] = null,
+                    ["1"] = "a",
+                    ["2"] = "b",
                     ["meta"] = "m",
-                    ["2"] = "c"
+                    ["3"] = "c"
                 }
             );
     }
@@ -1632,7 +1637,7 @@ public class UtilsTests
     }
 
     [Fact]
-    public void ShouldNormalizeUndefinedTailInListOfMapsWhenParseListsIsFalse()
+    public void ShouldSkipUndefinedTailInListOfMapsWhenParseListsIsFalse()
     {
         var result = Utils.Merge(
             new List<object?> { new Dictionary<string, object?> { ["a"] = "1" } },
@@ -1644,11 +1649,12 @@ public class UtilsTests
             new DecodeOptions { ParseLists = false }
         );
 
+        // Like qs, merge ignores ParseLists and skips the hole; compaction drops holes later.
         result.Should()
             .BeEquivalentTo(
-                new Dictionary<string, object?>
+                new List<object?>
                 {
-                    ["0"] = new Dictionary<string, object?>
+                    new Dictionary<string, object?>
                     {
                         ["a"] = "1",
                         ["b"] = "2"
@@ -1901,8 +1907,8 @@ public class UtilsTests
         Utils.InterpretNumericEntities("&#;").Should().Be("&#;");
         // Missing terminating semicolon
         Utils.InterpretNumericEntities("&#12").Should().Be("&#12");
-        // Hex form is supported by this decoder
-        Utils.InterpretNumericEntities("&#x41;").Should().Be("A");
+        // Hex form is not interpreted, as in qs 6.17.1
+        Utils.InterpretNumericEntities("&#x41;").Should().Be("&#x41;");
         // Space inside
         Utils.InterpretNumericEntities("&# 12;").Should().Be("&# 12;");
         // Negative / non-digit after '#'
@@ -1919,25 +1925,30 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_DecodesSingleHexEntity()
+    public void InterpretNumericEntities_LeavesHexEntitiesLiteral()
     {
-        Utils.InterpretNumericEntities("&#x41;").Should().Be("A"); // uppercase hex digits
-        Utils.InterpretNumericEntities("&#x6d;").Should().Be("m"); // lowercase hex digits
+        // qs 6.17.1 recognizes decimal references only (Decision D4).
+        Utils.InterpretNumericEntities("&#x41;").Should().Be("&#x41;");
+        Utils.InterpretNumericEntities("&#x6d;").Should().Be("&#x6d;");
+        Utils.InterpretNumericEntities("&#X41;").Should().Be("&#X41;");
+        Utils.InterpretNumericEntities("&#x10FFFF;").Should().Be("&#x10FFFF;");
     }
 
     [Fact]
-    public void InterpretNumericEntities_DecodesSingleHexEntity_UppercaseX()
+    public void InterpretNumericEntities_AcceptsMaxValidDecimalAndRejectsBeyond()
     {
-        Utils.InterpretNumericEntities("&#X41;").Should().Be("A");
+        Utils.InterpretNumericEntities("&#1114111;").Should().Be(char.ConvertFromUtf32(0x10FFFF));
+        Utils.InterpretNumericEntities("&#1114112;").Should().Be("&#1114112;");
+        // Bounded parsing: a huge digit run stays literal instead of overflowing.
+        Utils.InterpretNumericEntities("&#99999999999999999999;").Should().Be("&#99999999999999999999;");
     }
 
     [Fact]
-    public void InterpretNumericEntities_AcceptsMaxValidHexAndRejectsBeyond()
+    public void InterpretNumericEntities_AcceptsLeadingZerosAndOnlyAsciiDigits()
     {
-        // U+10FFFF is valid
-        Utils.InterpretNumericEntities("&#x10FFFF;").Should().Be(char.ConvertFromUtf32(0x10FFFF));
-        // One above max should remain unchanged
-        Utils.InterpretNumericEntities("&#x110000;").Should().Be("&#x110000;");
+        Utils.InterpretNumericEntities("&#0065;").Should().Be("A");
+        // Arabic-Indic digits are not ASCII decimal digits.
+        Utils.InterpretNumericEntities("&#\u0661\u0662;").Should().Be("&#\u0661\u0662;");
     }
 
     [Fact]
@@ -1948,22 +1959,18 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_DecodesMultipleHexEntities()
+    public void InterpretNumericEntities_DecodesSurrogateHalvesIntoAPair()
     {
-        Utils.InterpretNumericEntities("&#x48;&#x0069;!").Should().Be("Hi!");
-    }
-
-    [Fact]
-    public void InterpretNumericEntities_DecodesHexSurrogatePair()
-    {
-        // U+1F4A9 (💩) as surrogate halves: 0xD83D, 0xDCA9
-        Utils.InterpretNumericEntities("&#xD83D;&#xDCA9;").Should().Be("💩");
+        // U+1F4A9 as surrogate halves: 0xD83D, 0xDCA9
+        Utils.InterpretNumericEntities("&#55357;&#56489;").Should().Be("💩");
+        // A lone half stays a lone UTF-16 code unit, as in qs.
+        Utils.InterpretNumericEntities("&#55357;").Should().Be("\uD83D");
     }
 
     [Fact]
     public void InterpretNumericEntities_MixedDecimalAndHexEntities()
     {
-        Utils.InterpretNumericEntities("A = &#x41; and &#66;").Should().Be("A = A and B");
+        Utils.InterpretNumericEntities("A = &#x41; and &#66;").Should().Be("A = &#x41; and B");
     }
 
     [Fact]
@@ -2014,18 +2021,6 @@ public class UtilsTests
     }
 
     [Fact]
-    public void ToDictionary_Returns_Same_Instance_When_Already_ObjectKeyed()
-    {
-        var map = new Dictionary<object, object?> { ["x"] = 42 };
-
-        var res = typeof(Utils)
-            .GetMethod("ToDictionary", BindingFlags.NonPublic | BindingFlags.Static)!
-            .Invoke(null, [map]);
-
-        res.Should().BeSameAs(map);
-    }
-
-    [Fact]
     public void ConvertDictionaryToStringKeyed_Does_Not_Copy_If_Already_StringKeyed()
     {
         var src = new Dictionary<string, object?> { ["a"] = 7 };
@@ -2033,59 +2028,6 @@ public class UtilsTests
         var res = Utils.ConvertDictionaryToStringKeyed(src);
 
         res.Should().BeSameAs(src);
-    }
-
-    [Fact]
-    public void ConvertNestedValues_Deep_Walks_And_Preserves_Cycles()
-    {
-        var inner = new Dictionary<string, object?>();
-        inner["self"] = inner; // cycle
-
-        var root = new Dictionary<string, object?> { ["k"] = inner };
-
-        Utils.ConvertNestedValues(root);
-
-        // root["k"] is still `inner` (a Dictionary<string, object?>)
-        var roundTrip = ((Dictionary<string, object?>)root["k"]!)["self"];
-
-        roundTrip.Should().BeSameAs(inner); // identity preserved
-    }
-
-    [Fact]
-    public void ConvertNestedDictionary_Normalises_Keys_Recursively()
-    {
-        IDictionary src = new Hashtable
-        {
-            ["a"] = 1,
-            [2] = new Hashtable { [3] = "x" }
-        };
-
-        var res = Utils.ConvertNestedDictionary(src);
-
-        res.Should()
-            .BeEquivalentTo(
-                new Dictionary<string, object?>
-                {
-                    ["a"] = 1,
-                    ["2"] = new Dictionary<string, object?> { ["3"] = "x" }
-                }
-            );
-    }
-
-    [Fact]
-    public void NormalizeForTarget_Returns_Same_Instance_For_SelfReferencing_Map()
-    {
-        var map = new Dictionary<string, object?>();
-        map["me"] = map;
-
-        var normalize = typeof(Utils).GetMethod(
-            "NormalizeForTarget",
-            BindingFlags.NonPublic | BindingFlags.Static
-        )!;
-
-        var result = normalize.Invoke(null, [map]);
-
-        result.Should().BeSameAs(map); // identity kept
     }
 
     [Fact]
@@ -2269,21 +2211,6 @@ public class UtilsTests
     }
 
     #region To Dictionary tests
-
-    [Fact]
-    public void ToDictionary_Converts_From_NonGeneric_IDictionary_To_ObjectKeyed_Copy()
-    {
-        IDictionary src = new Hashtable { ["a"] = 1, [2] = "b" };
-
-        var method = typeof(Utils).GetMethod("ToDictionary", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var result = method.Invoke(null, [src]);
-
-        result.Should().BeOfType<Dictionary<object, object?>>();
-        var dict = (Dictionary<object, object?>)result;
-        dict.Should().Contain(new KeyValuePair<object, object?>("a", 1));
-        dict.Should().Contain(new KeyValuePair<object, object?>(2, "b"));
-        ReferenceEquals(result, src).Should().BeFalse();
-    }
 
     #endregion
 
@@ -2576,64 +2503,27 @@ public class UtilsTests
         ReferenceEquals(childOut["parent"], result).Should().BeTrue();
     }
 
-    [Fact]
-    public void ConvertNestedDictionary_Keeps_StringKeyed_Children_In_List_AsIs()
-    {
-        var stringKeyedChild = new Dictionary<string, object?> { ["a"] = 1 };
-        IList list = new ArrayList
-        {
-            stringKeyedChild,
-            new Hashtable { ["b"] = 2 }
-        };
-        IDictionary src = new Hashtable { ["lst"] = list };
-
-        var method = typeof(Utils)
-            .GetMethod(
-                "ConvertNestedDictionary",
-                BindingFlags.NonPublic | BindingFlags.Static,
-                null,
-                [typeof(IDictionary), typeof(ISet<object>), typeof(Dictionary<object, object?>)],
-                null
-            )!;
-        var converted = method.Invoke(
-            null,
-            [
-                src, new HashSet<object>(ReferenceEqualityComparer.Instance),
-                new Dictionary<object, object?>(ReferenceEqualityComparer.Instance)
-            ]
-        ) as Dictionary<string, object?>;
-
-        converted.Should().NotBeNull();
-        var outListObj = converted["lst"];
-        outListObj.Should().BeAssignableTo<IList>();
-        var outList = (IList)outListObj;
-        // The original IList instance is preserved
-        ReferenceEquals(outList, list).Should().BeTrue();
-        // First element should be the exact same instance
-        ReferenceEquals(outList[0], stringKeyedChild).Should().BeTrue();
-        // Second element should be converted to a string-keyed dictionary
-        outList[1].Should().BeOfType<Dictionary<string, object?>>();
-        ((Dictionary<string, object?>)outList[1]!).Should().ContainKey("b");
-    }
-
     #endregion
 
     #region Normalize tests
 
     [Fact]
-    public void Merge_NullTarget_With_SelfReferencing_NonGenericMap_Returns_Same_Instance()
+    public void Merge_NullTarget_With_SelfReferencing_NonGenericMap_KeepsNullFirst()
     {
         var map = new Hashtable();
         map["self"] = map; // self-reference
 
         var result = Utils.Merge(null, map);
 
-        // NormalizeForTarget should detect self-reference and return the same instance
-        ReferenceEquals(result, map).Should().BeTrue();
+        // qs 6.17.1 keeps a null target: [null].concat(source)
+        var list = result.Should().BeOfType<List<object?>>().Subject;
+        list.Should().HaveCount(2);
+        list[0].Should().BeNull();
+        list[1].Should().BeSameAs(map);
     }
 
     [Fact]
-    public void CopyToList_MaterializesNonCollectionEnumerablePath()
+    public void Merge_MaterializesNonCollectionEnumerableTarget()
     {
         static IEnumerable<object?> Sequence()
         {
@@ -2641,69 +2531,7 @@ public class UtilsTests
             yield return 2;
         }
 
-        var method = typeof(Utils).GetMethod(
-            "CopyToList",
-            BindingFlags.NonPublic | BindingFlags.Static
-        );
-        method.Should().NotBeNull();
-
-        var list = (List<object?>)method.Invoke(null, [Sequence()])!;
-        list.Should().Equal("a", 2);
-    }
-
-    [Fact]
-    public void NormalizeDictionaryValue_HandlesEnumerableCacheVisitedAndMaterializationPaths()
-    {
-        var method = typeof(Utils).GetMethod(
-            "NormalizeDictionaryValue",
-            BindingFlags.NonPublic | BindingFlags.Static,
-            null,
-            [typeof(object), typeof(ISet<object>), typeof(Dictionary<object, object?>)],
-            null
-        );
-        method.Should().NotBeNull();
-
-        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var cache = new Dictionary<object, object?>(ReferenceEqualityComparer.Instance);
-        var seq = Sequence();
-
-        var materialized = method.Invoke(null, [seq, visited, cache]).Should().BeOfType<List<object?>>().Which;
-        materialized.Should().HaveCount(2);
-        materialized[0].Should().Be(1);
-        materialized[1].Should().BeOfType<Dictionary<string, object?>>().Which["k"].Should().Be(2);
-
-        method.Invoke(null, [seq, visited, cache]).Should().BeSameAs(materialized);
-
-        var seqVisitedOnly = Sequence();
-        var visitedOnly = new HashSet<object>(ReferenceEqualityComparer.Instance) { seqVisitedOnly };
-        var cacheOnly = new Dictionary<object, object?>(ReferenceEqualityComparer.Instance);
-        method.Invoke(null, [seqVisitedOnly, visitedOnly, cacheOnly]).Should().BeSameAs(seqVisitedOnly);
-        static IEnumerable Sequence()
-        {
-            yield return 1;
-            yield return new Hashtable { ["k"] = 2 };
-        }
-    }
-
-    [Fact]
-    public void NormalizeListValues_ReturnsImmediately_WhenListAlreadyVisited()
-    {
-        var method = typeof(Utils).GetMethod(
-            "NormalizeListValues",
-            BindingFlags.NonPublic | BindingFlags.Static,
-            null,
-            [typeof(IList), typeof(ISet<object>), typeof(Dictionary<object, object?>)],
-            null
-        );
-        method.Should().NotBeNull();
-
-        IList list = new ArrayList { new Hashtable { ["x"] = 1 } };
-        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance) { list };
-        var cache = new Dictionary<object, object?>(ReferenceEqualityComparer.Instance);
-
-        method.Invoke(null, [list, visited, cache]);
-
-        list[0].Should().BeOfType<Hashtable>();
+        Utils.Merge(Sequence(), "b").Should().BeEquivalentTo(new List<object?> { "a", 2, "b" });
     }
 
     [Fact]
@@ -2790,25 +2618,6 @@ public class UtilsTests
         act.Should().Throw<InvalidOperationException>().WithMessage("*1 element*");
     }
 
-    [Fact]
-    public void ConvertNestedValues_Sequence_Enumerable_Is_Materialized_To_List_And_Children_Converted()
-    {
-        var seq = new YieldingEnumerable();
-        var obj = new Dictionary<string, object?> { ["seq"] = seq };
-
-        // ConvertNestedValues returns an object-keyed IDictionary for dictionaries
-        var converted = Utils.ConvertNestedValues(obj) as IDictionary;
-        converted.Should().NotBeNull();
-        var list = converted["seq"] as List<object?>;
-        list.Should().NotBeNull();
-        list.Count.Should().Be(2);
-        // First element (a Hashtable) is normalized to an object-keyed IDictionary
-        list[0].Should().BeAssignableTo<IDictionary>();
-        var firstMap = (IDictionary)list[0]!;
-        firstMap.Contains("k").Should().BeTrue();
-        list[1].Should().Be(2);
-    }
-
     private sealed class YieldingEnumerable : IEnumerable
     {
         public IEnumerator GetEnumerator()
@@ -2823,26 +2632,23 @@ public class UtilsTests
     #region Normalize and Decode Null tests
 
     [Fact]
-    public void Merge_NullTarget_With_NonGenericMap_Returns_ObjectKeyed_Copy()
+    public void Merge_NullTarget_With_NonGenericMap_KeepsNullFirst()
     {
         IDictionary src = new Hashtable { ["a"] = 1, ["b"] = 2 };
 
         var result = Utils.Merge(null, src);
 
-        result.Should().BeOfType<Dictionary<object, object?>>();
-        var dict = (Dictionary<object, object?>)result;
-        dict.Should().Contain(new KeyValuePair<object, object?>("a", 1));
-        dict.Should().Contain(new KeyValuePair<object, object?>("b", 2));
+        result.Should().BeEquivalentTo(new List<object?> { null, src });
     }
 
     [Fact]
-    public void Merge_NullTarget_With_ObjectKeyedMap_Returns_Same_Instance()
+    public void Merge_UndefinedTarget_With_ObjectKeyedMap_Returns_Same_Instance()
     {
         var src = new Dictionary<object, object?> { ["x"] = 1 };
 
-        var result = Utils.Merge(null, src);
+        // An Undefined slot is neutral, so the source is used as it is.
+        var result = Utils.Merge(Undefined.Create(), src);
 
-        // NormalizeForTarget returns the same instance when already object-keyed
         ReferenceEquals(result, src).Should().BeTrue();
     }
 
@@ -2972,15 +2778,13 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Merge_Qs6153_StrictOverflowDoesNotMutateInputList()
+    public void Merge_Qs6153_StrictOverflowDoesNotMutateDecodeInputList()
     {
+        // Utils.Merge updates its target in place, like qs; Qs.Decode copies structured input first.
         var target = new List<object?> { "a" };
+        var input = new Dictionary<string, object?> { ["a"] = target, ["a[1]"] = "b" };
 
-        Action act = () => Utils.Merge(
-            target,
-            new List<object?> { "b" },
-            new DecodeOptions { ListLimit = 1, ThrowOnLimitExceeded = true }
-        );
+        Action act = () => Qs.Decode(input, new DecodeOptions { ListLimit = 1, ThrowOnLimitExceeded = true });
 
         act.Should().Throw<InvalidOperationException>();
         target.Should().Equal("a");
@@ -3003,10 +2807,18 @@ public class UtilsTests
         );
         scalarThenMap.Should().Throw<InvalidOperationException>();
 
+        // qs 6.17.1 applies the list limit to the colliding pair in both orders.
+        Action mapThenScalar = () => Utils.Merge(
+            new Dictionary<string, object?> { ["b"] = "c" },
+            "a",
+            options
+        );
+        mapThenScalar.Should().Throw<InvalidOperationException>();
+
         Utils.Merge(
                 new Dictionary<string, object?> { ["b"] = "c" },
                 "a",
-                options
+                new DecodeOptions { ListLimit = 2, ThrowOnLimitExceeded = true }
             )
             .Should()
             .BeEquivalentTo(
@@ -3019,7 +2831,7 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Merge_RemovesUndefinedEntriesWhenListsAreDisabled()
+    public void Merge_KeepsTargetForUndefinedSourceWhenListsAreDisabled()
     {
         var undefined = Undefined.Create();
         var target = new List<object?> { undefined, "keep" };
@@ -3027,15 +2839,18 @@ public class UtilsTests
 
         var result = Utils.Merge(target, Undefined.Create(), options);
 
-        result.Should().BeEquivalentTo(new List<object?> { "keep" });
+        // A falsy source leaves the target as it is (qs `if (!source) return target`); Compact removes holes.
+        result.Should().BeSameAs(target);
+        Utils.Compact(new Dictionary<object, object?> { ["a"] = result })["a"]
+            .Should().BeEquivalentTo(new List<object?> { "keep" });
     }
 
     [Fact]
-    public void Encode_UnpairedSurrogateFallsBackToThreeByteSequence()
+    public void Encode_UnpairedSurrogateBecomesReplacementCharacter()
     {
-        const string highSurrogate = "\uD83D"; // lone high surrogate, invalid pair
-        var encoded = Utils.Encode(highSurrogate);
-        encoded.Should().Be("%ED%A0%BD");
+        // qs 6.17.1 writes U+FFFD for a lone surrogate instead of an invalid UTF-8 sequence.
+        Utils.Encode("\uD83D").Should().Be("%EF%BF%BD");
+        Utils.Encode("a\uDCA9b").Should().Be("a%EF%BF%BDb");
     }
 
     [Theory]
@@ -3061,23 +2876,6 @@ public class UtilsTests
         var converted = compacted["root"].Should().BeOfType<Dictionary<string, object?>>().Which;
         converted.Should().NotContainKey("skip");
         converted["inner"].Should().BeOfType<Dictionary<object, object?>>();
-    }
-
-    [Fact]
-    public void ConvertNestedDictionary_HandlesCyclicReferencesWithoutReentry()
-    {
-        IDictionary first = new Hashtable();
-        IDictionary second = new Hashtable();
-        first["next"] = second;
-        second["back"] = first;
-
-        var converted = Utils.ConvertNestedDictionary(first);
-
-        converted.Should().ContainKey("next");
-        var next = converted["next"].Should().BeOfType<Dictionary<string, object?>>().Which;
-        next.Should().ContainKey("back");
-        next["back"].Should().BeSameAs(converted);
-        converted["next"].Should().BeSameAs(next);
     }
 
     [Fact]
@@ -3259,20 +3057,6 @@ public class UtilsTests
     }
 
     [Fact]
-    public void ConvertNestedDictionary_PreservesSelfReferencesAndStringKeyedMaps()
-    {
-        IDictionary parent = new Hashtable();
-        parent["self"] = parent;
-        var stringChild = new Dictionary<string, object?> { ["x"] = 1 };
-        parent["string"] = stringChild;
-
-        var converted = Utils.ConvertNestedDictionary(parent);
-
-        converted["self"].Should().BeSameAs(converted);
-        converted["string"].Should().BeSameAs(stringChild);
-    }
-
-    [Fact]
     public void Compact_VisitsStringKeyedDictionaries()
     {
         var child = new Dictionary<string, object?> { ["value"] = 1 };
@@ -3407,39 +3191,7 @@ public class UtilsTests
         convertedList[0].Should().BeSameAs(convertedList);
     }
 
-    [Fact]
-    public void ConvertNestedDictionary_ReturnsExistingStringKeyedInstanceWhenVisited()
-    {
-        var method = typeof(Utils)
-            .GetMethod(
-                "ConvertNestedDictionary",
-                BindingFlags.NonPublic | BindingFlags.Static,
-                null,
-                [typeof(IDictionary), typeof(ISet<object>), typeof(Dictionary<object, object?>)],
-                null
-            );
-        method.Should().NotBeNull();
-
-        var dictionary = new Dictionary<string, object?> { ["x"] = 1 };
-        IDictionary raw = dictionary;
-        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance) { raw };
-
-        var result = (Dictionary<string, object?>)method.Invoke(
-            null,
-            [raw, visited, new Dictionary<object, object?>(ReferenceEqualityComparer.Instance)]
-        )!;
-        result.Should().BeSameAs(dictionary);
-    }
-
-    private static void MarkAsOverflow(IDictionary map, int maxIndex)
-    {
-        var method = typeof(Utils).GetMethod(
-            "SetOverflowMaxIndex",
-            BindingFlags.NonPublic | BindingFlags.Static
-        );
-        method.Should().NotBeNull();
-        method.Invoke(null, [map, maxIndex]);
-    }
+    private static void MarkAsOverflow(IDictionary map, int maxIndex) => Utils.MarkOverflow(map, maxIndex);
 
     #endregion
 }

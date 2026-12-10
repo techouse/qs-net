@@ -4497,7 +4497,7 @@ public class EncodeTests
     }
 
     [Fact]
-    public void ShouldEncodeAncestorSeparatorsWhenAllowDotsAndEncodeDotInKeysOnDeeperNodes()
+    public void ShouldNotReEncodeAncestorSeparatorsWhenAllowDotsAndEncodeDotInKeysOnDeeperNodes()
     {
         var data = new Dictionary<string, object?>
         {
@@ -4516,8 +4516,8 @@ public class EncodeTests
             EncodeDotInKeys = true
         });
 
-        // Legacy semantics encode ancestor separators once paths become nested objects.
-        qs.Should().Be("a%252Eb.c%252Ed=x");
+        // qs 6.17.1 encodes dots in each key once; the separators between keys stay literal.
+        qs.Should().Be("a.b.c%252Ed=x");
     }
 
     [Fact]

@@ -435,7 +435,7 @@ public class CoverageHardeningTests
     }
 
     [Fact]
-    public void ShouldCoverDecoderPrivateHelpersForEmptyDotKeyAndJoinPaths()
+    public void ShouldCoverDecoderPrivateHelperForEmptyDotKeyPaths()
     {
         var dotMethod = typeof(InternalDecoder).GetMethod(
             "DotToBracketTopLevel",
@@ -445,15 +445,6 @@ public class CoverageHardeningTests
 
         dotMethod.Invoke(null, [""]).Should().Be("");
         dotMethod.Invoke(null, ["abc"]).Should().Be("abc");
-
-        var joinMethod = typeof(InternalDecoder).GetMethod(
-            "JoinAsCommaSeparatedStrings",
-            BindingFlags.NonPublic | BindingFlags.Static
-        );
-        joinMethod.Should().NotBeNull();
-
-        joinMethod.Invoke(null, [new ArrayList()]).Should().Be(string.Empty);
-        joinMethod.Invoke(null, [new ArrayList { null, "x" }]).Should().Be(",x");
     }
 
     [Fact]
@@ -569,15 +560,7 @@ public class CoverageHardeningTests
         };
     }
 
-    private static void MarkOverflow(IDictionary map, int maxIndex)
-    {
-        var method = typeof(Utils).GetMethod(
-            "SetOverflowMaxIndex",
-            BindingFlags.NonPublic | BindingFlags.Static
-        );
-        method.Should().NotBeNull();
-        method.Invoke(null, [map, maxIndex]);
-    }
+    private static void MarkOverflow(IDictionary map, int maxIndex) => Utils.MarkOverflow(map, maxIndex);
 
     private sealed class NonArrayDelimiter(char delimiter) : IDelimiter
     {

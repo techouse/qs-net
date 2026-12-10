@@ -51,7 +51,8 @@ public static class Qs
         {
             string qs => Decoder.ParseQueryStringValues(qs, opts),
             IEnumerable<KeyValuePair<string?, object?>> gen => ConvertEnumerableKeyValueInput(gen, opts),
-            IDictionary dict => Utils.ConvertNestedDictionary(dict),
+            // Merging updates containers in place, so work on a copy of the caller's containers.
+            IDictionary dict => new InputCopier().CopyRoot(dict),
             _ => new Dictionary<string, object?>()
         };
 
@@ -77,6 +78,8 @@ public static class Qs
 
         // keep internal work in object-keyed maps
         var obj = new Dictionary<object, object?>(tempObj.Count);
+        // Structured input can hold cycles; skip a merge pair that is already in progress (Decision D6).
+        var activePairs = decodeFromString ? null : new HashSet<ContainerPair>();
 
         foreach (var kv in tempObj)
         {
@@ -101,16 +104,7 @@ public static class Qs
             if (parsed is null)
                 continue;
 
-            if (obj.Count == 0 && parsed is IDictionary first)
-            {
-                obj = Utils.ToObjectKeyedDictionary(first);
-
-                continue;
-            }
-
-            obj = NormalizeObjectMap(
-                Utils.Merge(obj, parsed, opts)
-            );
+            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs));
         }
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
@@ -226,6 +220,8 @@ public static class Qs
         // Decoded key token -> representative raw key stored in `result`.
         // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
         var decodedKeyBuckets = new Dictionary<string, string>();
+        // One copier for every pair, so values shared between pairs stay shared in the copy.
+        var copier = new InputCopier();
 
         foreach (var kv in input)
         {
@@ -237,7 +233,7 @@ public static class Qs
             if (decodedKey.Length == 0)
                 continue;
 
-            var value = Utils.ConvertNestedValues(kv.Value);
+            var value = copier.Copy(kv.Value);
 
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
             {
@@ -342,8 +338,15 @@ public static class Qs
         }
 
         // Optional sort
+        var filter = opts.Filter;
         if (opts.Sort != null)
+        {
             objKeys.Sort(Comparer<object?>.Create(opts.Sort));
+            // Like qs, nested levels take their key order from the sorted copy of an iterable filter,
+            // which never reorders the caller's collection.
+            if (filter is IterableFilter)
+                filter = new IterableFilter(objKeys);
+        }
 
         var isCommaFormat = opts.ListFormat == ListFormat.Comma;
         var commaRoundTrip = isCommaFormat && opts.CommaRoundTrip == true;
@@ -395,7 +398,7 @@ public static class Qs
                 valueEncoder,
                 opts.GetDateSerializer,
                 opts.Sort,
-                opts.Filter,
+                filter,
                 opts.AllowDots,
                 opts.Format,
                 opts.Formatter,

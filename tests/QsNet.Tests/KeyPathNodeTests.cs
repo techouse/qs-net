@@ -17,12 +17,9 @@ public class KeyPathNodeTests
     }
 
     [Fact]
-    public void ShouldEncodeParentAndPreserveLeafSegmentWhenLeafHasNoDots()
+    public void ShouldReplaceEveryDotWithPercent2E()
     {
-        var path = KeyPathNode.FromMaterialized("a.b").Append("[0]");
-
-        var encoded = path.AsDotEncoded();
-
-        encoded.Materialize().Should().Be("a%2Eb[0]");
+        KeyPathNode.ReplaceDots("a.b.c").Should().Be("a%2Eb%2Ec");
+        KeyPathNode.ReplaceDots("abc").Should().Be("abc");
     }
 }
