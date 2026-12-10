@@ -6,7 +6,10 @@ using QsNet.Models;
 
 namespace QsNet.Internal;
 
+// S2333 sees one file at a time; Utils is split across Utils.cs, Utils.Merge.cs and Utils.MergeRun.cs.
+#pragma warning disable S2333
 internal static partial class Utils
+#pragma warning restore S2333
 {
     /// <summary>
     ///     Merges <paramref name="source" /> into <paramref name="target" /> like qs <c>utils.merge</c>,

@@ -28,7 +28,10 @@ namespace QsNet.Internal;
 ///         values that meet terminate (Decision D6, derived from upstream commit <c>6b64e77</c>).
 ///     </para>
 /// </remarks>
+// S2333 sees one file at a time; Utils is split across Utils.cs, Utils.Merge.cs and Utils.MergeRun.cs.
+#pragma warning disable S2333
 internal static partial class Utils
+#pragma warning restore S2333
 {
     /// <summary>
     ///     The largest canonical array, overflow, or conflict index: <c>2^53 - 1</c>, the largest integer a
