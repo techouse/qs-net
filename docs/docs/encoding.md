@@ -91,6 +91,9 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 - Deep/nested object encoding is iterative (stack-safe), so very deep graphs do not recurse the call stack.
 - With `EncodeOptions.Encode = false`, `byte[]` values are converted to strings using the selected charset (`UTF-8`/`Latin1`) instead of using runtime type names.
 - `FunctionFilter` output still flows through `DateSerializer` and comma-list temporal normalization.
+- Behavior matches Node `qs` v6.17.1: a lone UTF-16 surrogate is written as `%EF%BF%BD`, Latin-1 output encodes `+` as
+  `%2B`, `EncodeDotInKeys` encodes the dots of each key once, and `AllowEmptyLists` encodes the key of an empty list
+  unless `EncodeValuesOnly` is set.
 - A few legacy JavaScript `qs` edge-case limitations are intentionally not mirrored when they conflict with safety or deterministic behavior.
 
 ### Nested dictionaries
@@ -375,6 +378,12 @@ Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c" }, new EncodeOptions {
 
 Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c" }, new EncodeOptions { Format = Format.Rfc1738 });
 // => "a=b+c"
+
+Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c*~" }, new EncodeOptions { Format = Format.Whatwg });
+// => "a=b+c*%7E"
 ```
+
+`Format.Whatwg` follows the WHATWG `application/x-www-form-urlencoded` serializer used by `URLSearchParams`: spaces
+become `+`, `*` stays as it is, and `~`, `(` and `)` are percent-encoded.
 
 ---
