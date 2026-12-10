@@ -153,6 +153,7 @@ internal static class Decoder
 
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
+        InputCopier? copier = null;
 
         for (var i = 0; i < parts.Count; i++)
         {
@@ -221,14 +222,14 @@ internal static class Decoder
                 if (parsedValue is List<object?> parsedList)
                 {
                     for (var listIndex = 0; listIndex < parsedList.Count; listIndex++)
-                        parsedList[listIndex] = DecodeValue(parsedList[listIndex] as string, charset, options);
+                        parsedList[listIndex] = DecodeValue(parsedList[listIndex] as string, charset, options, ref copier);
                     value = parsedList;
                 }
                 else
-                    value = DecodeValue(parsedValue as string, charset, options);
+                    value = DecodeValue(parsedValue as string, charset, options, ref copier);
             }
 
-            if (options.InterpretNumericEntities && isLatin1 && value is not null and not "")
+            if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
                 value = value is List<object?> values
                     ? InterpretNumericEntitiesInList(values)
                     : InterpretNumericEntitiesIn(value);
@@ -321,12 +322,13 @@ internal static class Decoder
 
     /// <summary>
     ///     Decodes a value token. A container returned by a custom decoder is copied, so merging never updates
-    ///     the decoder's own objects.
+    ///     the decoder's own objects. One copier serves the whole query, so a container the decoder returns for
+    ///     several tokens stays shared, as it is in qs.
     /// </summary>
-    private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options)
+    private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref InputCopier? copier)
     {
         var decoded = options.DecodeValue(token, charset);
-        return decoded is IDictionary || Utils.IsListLike(decoded) ? new InputCopier().Copy(decoded) : decoded;
+        return decoded is IDictionary || Utils.IsListLike(decoded) ? (copier ??= new InputCopier()).Copy(decoded) : decoded;
     }
 
     private static List<object?> InterpretNumericEntitiesInList(List<object?> values)
@@ -337,16 +339,12 @@ internal static class Decoder
     }
 
     /// <summary>
-    ///     Applies <see cref="Utils.InterpretNumericEntities" /> to the string form of a truthy value.
+    ///     Applies <see cref="Utils.InterpretNumericEntities" /> to the JavaScript string form of a truthy value,
+    ///     like qs <c>value ? interpretNumericEntities(String(value)) : value</c>; a nested list is joined with
+    ///     commas first.
     /// </summary>
     private static object? InterpretNumericEntitiesIn(object? value) =>
-        value switch
-        {
-            string s => s.Length == 0 ? s : Utils.InterpretNumericEntities(s),
-            IEnumerable => value,
-            _ when Utils.IsFalsy(value) => value,
-            _ => Utils.InterpretNumericEntities(Utils.ToKeyString(value!))
-        };
+        Utils.IsFalsy(value) ? value : Utils.InterpretNumericEntities(Utils.ToJsString(value));
 
     private static List<string> CollectNonEmptyEnumerableParts(IEnumerable<string> parts)
     {

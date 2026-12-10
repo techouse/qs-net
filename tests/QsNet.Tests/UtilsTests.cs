@@ -2778,11 +2778,54 @@ public class UtilsTests
     }
 
     [Fact]
+    public void Merge_SetWithMixedItems_UnionsWithoutMergingNestedMaps()
+    {
+        var nested = new Dictionary<object, object?> { ["x"] = "old" };
+        var target = new HashSet<object?> { nested, "other" };
+
+        var result = Utils.Merge(target, new List<object?> { new Dictionary<object, object?> { ["y"] = "new" } });
+
+        // Legacy set semantics: only sets of maps merge position by position.
+        result.Should().BeOfType<HashSet<object?>>().Which.Should().HaveCount(3);
+        nested.Should().ContainSingle().Which.Key.Should().Be("x");
+    }
+
+    [Fact]
+    public void Merge_OverflowIntoOverflow_KeepsGeneratedIndexProvenance()
+    {
+        // Decision D9: indices generated past 2^53 - 1 must still shift, in order, after further merges.
+        const long max = Utils.MaxSafeArrayIndex;
+        string Key(long index) => index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        var source = new Dictionary<object, object?> { [Key(max)] = "src" };
+        Utils.MarkOverflow(source, max);
+        var sourceWithGenerated = Utils.Merge(source, "generated");
+
+        var target = new Dictionary<object, object?> { ["0"] = "first" };
+        Utils.MarkOverflow(target, 0);
+        var merged = Utils.Merge(target, sourceWithGenerated);
+        var appended = Utils.Merge(merged, "extra");
+        var shifted = Utils.Merge("scalar", appended);
+
+        shifted.Should().BeEquivalentTo(
+            new Dictionary<object, object?>
+            {
+                ["0"] = "scalar",
+                ["1"] = "first",
+                [Key(max + 1)] = "src",
+                [Key(max + 2)] = "generated",
+                [Key(max + 3)] = "extra"
+            }
+        );
+    }
+
+    [Fact]
     public void Merge_Qs6153_StrictOverflowDoesNotMutateDecodeInputList()
     {
         // Utils.Merge updates its target in place, like qs; Qs.Decode copies structured input first.
+        // "a[0]" parses within the limit, so the limit is exceeded only while merging into the list.
         var target = new List<object?> { "a" };
-        var input = new Dictionary<string, object?> { ["a"] = target, ["a[1]"] = "b" };
+        var input = new Dictionary<string, object?> { ["a"] = target, ["a[0]"] = "b" };
 
         Action act = () => Qs.Decode(input, new DecodeOptions { ListLimit = 1, ThrowOnLimitExceeded = true });
 

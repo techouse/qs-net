@@ -268,6 +268,75 @@ internal static partial class Utils
             _ => value.ToString() ?? string.Empty
         };
 
+    /// <summary>
+    ///     Converts a value to a string the way JavaScript <c>String()</c> and <c>Array.prototype.join</c> would
+    ///     for the values a decoder or encoder sees: <see langword="null" /> and <see cref="Undefined" /> become an
+    ///     empty string (as join elements), booleans are lower-case, maps become <c>[object Object]</c>, and
+    ///     sequences are joined with commas (a sequence that contains itself contributes an empty string).
+    /// </summary>
+    internal static string ToJsString(object? value) => ToJsString(value, null);
+
+    private static string ToJsString(object? value, HashSet<object>? joining)
+    {
+        switch (value)
+        {
+            case null or Undefined:
+                return string.Empty;
+            case string s:
+                return s;
+            case bool b:
+                return b ? "true" : "false";
+            case IDictionary:
+                return "[object Object]";
+            case IEnumerable sequence and not byte[]:
+                {
+                    joining ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+                    if (!joining.Add(sequence))
+                        return string.Empty;
+
+                    var sb = new System.Text.StringBuilder();
+                    var first = true;
+                    foreach (var item in sequence)
+                    {
+                        if (!first)
+                            sb.Append(',');
+                        first = false;
+                        sb.Append(ToJsString(item, joining));
+                    }
+
+                    joining.Remove(sequence);
+                    return sb.ToString();
+                }
+            case IFormattable formattable:
+                return formattable.ToString(null, CultureInfo.InvariantCulture);
+            default:
+                return value.ToString() ?? string.Empty;
+        }
+    }
+
+    /// <summary>
+    ///     Sorts keys stably, like JavaScript <c>Array.prototype.sort</c>: keys the comparison treats as equal keep
+    ///     their order. <see cref="List{T}.Sort(Comparison{T})" /> is not stable.
+    /// </summary>
+    internal static void StableSort(List<object?> keys, Comparison<object?> comparison)
+    {
+        if (keys.Count < 2)
+            return;
+
+        var decorated = new List<(object? Key, int Position)>(keys.Count);
+        for (var i = 0; i < keys.Count; i++)
+            decorated.Add((keys[i], i));
+
+        decorated.Sort((a, b) =>
+        {
+            var order = comparison(a.Key, b.Key);
+            return order != 0 ? order : a.Position.CompareTo(b.Position);
+        });
+
+        for (var i = 0; i < keys.Count; i++)
+            keys[i] = decorated[i].Key;
+    }
+
     #endregion
 
     #region container helpers
@@ -565,24 +634,28 @@ internal static partial class Utils
             }
 
             var accumulator = frame.Accumulator!;
-            var entries = frame.SourceEntries!;
-            while (frame.Index < entries.Count)
+            var keys = frame.SourceKeys!;
+            while (frame.Index < keys.Count)
             {
-                var entry = entries[frame.Index++];
-                if (accumulator.TryGetValue(entry.Key, out var existing))
+                var position = frame.Index++;
+                var key = keys[position];
+                // Read the value now, not when the walk started: an earlier nested merge may have updated it
+                // when the source is aliased elsewhere in the tree (qs reads source[key] in its reduce).
+                var sourceValue = frame.SourceValueAt(position);
+                if (accumulator.TryGetValue(key, out var existing))
                 {
-                    if (Step(existing, entry.Value, frame, entry.Key, out var merged))
+                    if (Step(existing, sourceValue, frame, key, out var merged))
                     {
                         pushed = true;
                         break;
                     }
 
-                    accumulator[entry.Key] = merged;
+                    accumulator[key] = merged;
                 }
                 else
-                    accumulator[entry.Key] = entry.Value;
+                    accumulator[key] = sourceValue;
 
-                TrackKey(frame, entry.Key);
+                TrackKey(frame, key);
             }
 
             if (pushed)
@@ -624,17 +697,25 @@ internal static partial class Utils
         {
             var acc = frame.Accumulator!;
             if (frame.SourceIsOverflow && !IsOverflow(acc))
-            {
                 MarkOverflow(acc, MaxNumericIndex(acc, frame.SourceMaxIndex));
-                if (OverflowTable.TryGetValue(frame.OriginalSource, out var sourceState) &&
-                    sourceState.Generated is { } generated)
-                    foreach (var index in generated)
-                        RecordGeneratedIndex(acc, index);
-            }
 
-            if (IsOverflow(acc) && TryParseCanonicalIndex(key, out var overflowIndex) &&
-                overflowIndex > GetOverflowMaxIndex(acc))
-                MarkOverflow(acc, overflowIndex);
+            if (IsOverflow(acc))
+            {
+                if (TryParseCanonicalIndex(key, out var overflowIndex))
+                {
+                    if (overflowIndex > GetOverflowMaxIndex(acc))
+                        MarkOverflow(acc, overflowIndex);
+                }
+                else if (frame.SourceIsOverflow && key is string generatedKey &&
+                         TryParseDecimalIndex(generatedKey, 19, out var generatedIndex) &&
+                         IsGeneratedIndex(frame.OriginalSource, generatedIndex))
+                {
+                    // An index generated past 2^53 - 1 keeps its provenance in the target, so later shifts move it.
+                    RecordGeneratedIndex(acc, generatedIndex);
+                    if (generatedIndex > GetOverflowMaxIndex(acc))
+                        MarkOverflow(acc, generatedIndex);
+                }
+            }
 
             if (IsConflict(acc) && TryParseCanonicalIndex(key, out var conflictIndex) &&
                 conflictIndex > GetConflictIndex(acc))
@@ -677,11 +758,35 @@ internal static partial class Utils
 
             MergeFrame frame;
             var resultIsSet = false;
-            if (IsListLike(currentTarget))
+            if (currentTarget is ISet<object?> targetSet && IsListLike(currentSource))
             {
-                // A set target merges like a list over a copy and becomes a set again (legacy QsNet semantics).
-                resultIsSet = currentTarget is ISet<object?> && IsListLike(currentSource);
-                var targetList = resultIsSet ? MaterializeList((IEnumerable)currentTarget!) : AsMutableList(currentTarget!);
+                // Legacy QsNet set semantics: sets of maps merge position by position, anything else is a union.
+                var sourceItems = AsReadOnlyList(currentSource!);
+                if (!AllMapsOrUndefined(targetSet) || !AllMapsOrUndefined(sourceItems))
+                {
+                    if (tracked)
+                        activePairs!.Remove(new ContainerPair(currentTarget, currentSource!));
+                    var union = ToSet(MaterializeList(targetSet));
+                    foreach (var item in sourceItems)
+                        if (item is not Undefined)
+                            union.Add(item);
+                    value = union;
+                    return false;
+                }
+
+                resultIsSet = true;
+                frame = MergeFrame.ForLists(
+                    currentTarget,
+                    currentSource!,
+                    MaterializeList(targetSet),
+                    sourceItems,
+                    parent,
+                    slot
+                );
+            }
+            else if (IsListLike(currentTarget))
+            {
+                var targetList = AsMutableList(currentTarget!);
                 if (IsListLike(currentSource))
                     frame = MergeFrame.ForLists(
                         currentTarget!,
@@ -703,18 +808,32 @@ internal static partial class Utils
             else
             {
                 var accumulator = AsMutableMap((IDictionary)currentTarget!);
-                frame = currentSource is IDictionary sourceMap
-                    ? MapFrame(currentTarget!, sourceMap, accumulator, parent, slot)
-                    : MergeFrame.ForMap(
+                if (currentSource is IDictionary sourceMap)
+                    frame = MapFrame(currentTarget!, sourceMap, accumulator, parent, slot);
+                else
+                {
+                    // Object.keys() of a JavaScript array: the indices of its elements, skipping holes.
+                    var sourceList = AsReadOnlyList(currentSource!);
+                    var keys = new List<object>(sourceList.Count);
+                    var indices = new List<int>(sourceList.Count);
+                    for (var i = 0; i < sourceList.Count; i++)
+                        if (sourceList[i] is not Undefined)
+                        {
+                            keys.Add(IndexKey(i));
+                            indices.Add(i);
+                        }
+
+                    frame = MergeFrame.ForListIntoMap(
                         currentTarget!,
                         currentSource!,
+                        sourceList,
                         accumulator,
-                        ListEntries(AsReadOnlyList(currentSource!)),
-                        false,
-                        -1,
+                        keys,
+                        indices,
                         parent,
                         slot
                     );
+                }
             }
 
             frame.Tracked = tracked;
@@ -742,16 +861,16 @@ internal static partial class Utils
         object? slot
     )
     {
-        var entries = new List<KeyValuePair<object, object?>>(source.Count);
-        foreach (DictionaryEntry entry in source)
-            entries.Add(new KeyValuePair<object, object?>(entry.Key, entry.Value));
+        var keys = new List<object>(source.Count);
+        foreach (var key in source.Keys)
+            keys.Add(key);
 
         var sourceIsOverflow = IsOverflow(source);
         return MergeFrame.ForMap(
             originalTarget,
             source,
             accumulator,
-            entries,
+            keys,
             sourceIsOverflow,
             sourceIsOverflow ? GetOverflowMaxIndex(source) : -1,
             parent,
@@ -759,14 +878,12 @@ internal static partial class Utils
         );
     }
 
-    // Object.keys() of a JavaScript array: the indices of its elements, skipping holes.
-    private static List<KeyValuePair<object, object?>> ListEntries(IList<object?> list)
+    private static bool AllMapsOrUndefined(IEnumerable items)
     {
-        var entries = new List<KeyValuePair<object, object?>>(list.Count);
-        for (var i = 0; i < list.Count; i++)
-            if (list[i] is not Undefined)
-                entries.Add(new KeyValuePair<object, object?>(IndexKey(i), list[i]));
-        return entries;
+        foreach (var item in items)
+            if (item is not IDictionary and not Undefined)
+                return false;
+        return true;
     }
 
     /// <summary>

@@ -78,10 +78,11 @@ public static class Qs
 
         // keep internal work in object-keyed maps
         var obj = new Dictionary<object, object?>(tempObj.Count);
-        // Structured input can hold cycles; skip a merge pair that is already in progress (Decision D6).
-        var activePairs = decodeFromString ? null : new HashSet<ContainerPair>();
+        // Structured input, or containers from a custom decoder, can hold cycles; skip a merge pair that is
+        // already in progress (Decision D6).
+        var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
 
-        foreach (var kv in tempObj)
+        foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
             var key = kv.Key;
             var value = kv.Value;
@@ -93,7 +94,7 @@ public static class Qs
             )
             {
                 obj[key] = obj.TryGetValue(key, out var existing)
-                    ? Utils.Merge(existing, value, opts)
+                    ? Utils.Merge(existing, value, opts, activePairs)
                     : value;
 
                 continue;
@@ -111,6 +112,53 @@ public static class Qs
         return Utils.ToStringKeyDeepNonRecursive(
             Utils.Compact(obj, opts.AllowSparseLists)
         );
+    }
+
+    /// <summary>
+    ///     Enumerates the pairs in the order JavaScript visits an object's keys: array-index keys
+    ///     (canonical decimals up to <c>2^32 - 2</c>) in ascending order, then the others in insertion order.
+    ///     qs merges its parsed pairs in that order, which decides the order of colliding values
+    ///     (<c>[0]=a&amp;0=b</c> decodes to <c>{ "0": ["b", "a"] }</c>).
+    /// </summary>
+    private static IEnumerable<KeyValuePair<string, object?>> InJavaScriptKeyOrder(Dictionary<string, object?> pairs)
+    {
+        List<(uint Index, KeyValuePair<string, object?> Pair)>? indexed = null;
+        foreach (var pair in pairs)
+            if (TryParseArrayIndex(pair.Key, out var index))
+                (indexed ??= []).Add((index, pair));
+
+        if (indexed is null)
+            return pairs;
+
+        indexed.Sort((a, b) => a.Index.CompareTo(b.Index));
+        var ordered = new List<KeyValuePair<string, object?>>(pairs.Count);
+        foreach (var (_, pair) in indexed)
+            ordered.Add(pair);
+        foreach (var pair in pairs)
+            if (!TryParseArrayIndex(pair.Key, out _))
+                ordered.Add(pair);
+        return ordered;
+    }
+
+    private static bool TryParseArrayIndex(string key, out uint index)
+    {
+        index = 0;
+        if (key.Length is 0 or > 10 || (key.Length > 1 && key[0] == '0'))
+            return false;
+
+        ulong value = 0;
+        foreach (var ch in key)
+        {
+            if (ch is < '0' or > '9')
+                return false;
+            value = value * 10 + (uint)(ch - '0');
+        }
+
+        if (value > 4_294_967_294UL)
+            return false;
+
+        index = (uint)value;
+        return true;
     }
 
     private static Dictionary<object, object?> NormalizeObjectMap(object? merged) =>
@@ -341,7 +389,7 @@ public static class Qs
         var filter = opts.Filter;
         if (opts.Sort != null)
         {
-            objKeys.Sort(Comparer<object?>.Create(opts.Sort));
+            Utils.StableSort(objKeys, opts.Sort);
             // Like qs, nested levels take their key order from the sorted copy of an iterable filter,
             // which never reorders the caller's collection.
             if (filter is IterableFilter)

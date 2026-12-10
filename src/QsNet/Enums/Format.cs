@@ -27,7 +27,7 @@ public enum Format
     Rfc1738,
 
     /// <summary>
-    ///     WHATWG <c>application/x-www-form-urlencoded</c> format, matching <c>URLSearchParams</c>
+    ///     WHATWG <c>application/x-www-form-urlencoded</c> format, matching <c>URLSearchParams</c> with UTF-8
     ///     https://url.spec.whatwg.org/#concept-urlencoded-serializer
     /// </summary>
     /// <remarks>

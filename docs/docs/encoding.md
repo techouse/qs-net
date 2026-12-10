@@ -384,6 +384,7 @@ Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c*~" }, new EncodeOptions
 ```
 
 `Format.Whatwg` follows the WHATWG `application/x-www-form-urlencoded` serializer used by `URLSearchParams`: spaces
-become `+`, `*` stays as it is, and `~`, `(` and `)` are percent-encoded.
+become `+`, `*` stays as it is, and `~`, `(` and `)` are percent-encoded. Output matches `URLSearchParams` only with the
+default UTF-8 charset; with Latin-1, QsNet (like Node `qs`) escapes characters its own way.
 
 ---

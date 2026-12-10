@@ -76,6 +76,82 @@ public class Qs6171CompatibilityTests
     }
 
     [Fact]
+    public void ShouldCoerceCommaValuesLikeJavaScript()
+    {
+        var comma = new EncodeOptions { ListFormat = ListFormat.Comma };
+
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = new List<object?> { true, false } }, comma)
+            .Should().Be("a=true%2Cfalse");
+        Qs.Encode(
+                new Dictionary<string, object?>
+                {
+                    ["a"] = new List<object?>
+                    {
+                        new Dictionary<string, object?> { ["x"] = 1 },
+                        new List<object?> { "b", "c" }
+                    }
+                },
+                comma
+            )
+            .Should().Be("a=%5Bobject%20Object%5D%2Cb%2Cc");
+    }
+
+    [Fact]
+    public void ShouldPassOriginalCommaElementsToCustomEncoder()
+    {
+        var options = new EncodeOptions
+        {
+            ListFormat = ListFormat.Comma,
+            EncodeValuesOnly = true,
+            Encoder = (value, _, _) => value switch
+            {
+                bool => "bool",
+                int => "int",
+                _ => "str"
+            }
+        };
+
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = new List<object?> { true, 12 } }, options)
+            .Should().Be("a=bool,int");
+    }
+
+    [Fact]
+    public void ShouldFormatStrictNullKeysInEveryMode()
+    {
+        Qs.Encode(
+                new Dictionary<string, object?> { ["a%20b"] = null },
+                new EncodeOptions { Format = Format.Whatwg, StrictNullHandling = true, EncodeValuesOnly = true }
+            )
+            .Should().Be("a+b");
+        Qs.Encode(
+                new Dictionary<string, object?> { ["a b"] = null },
+                new EncodeOptions { Format = Format.Rfc1738, StrictNullHandling = true }
+            )
+            .Should().Be("a+b");
+    }
+
+    [Fact]
+    public void ShouldKeepTiedKeysInFilterOrderWhenSorting()
+    {
+        var root = new Dictionary<string, object?>();
+        var filter = new List<object?> { "root" };
+        var expected = new List<string>();
+        for (var i = 0; i < 18; i++)
+        {
+            var key = $"k{i:00}";
+            root[key] = key;
+            filter.Add(key);
+            expected.Add($"root[{key}]={key}");
+        }
+
+        Qs.Encode(
+                new Dictionary<string, object?> { ["root"] = root },
+                new EncodeOptions { Filter = new IterableFilter(filter), Encode = false, Sort = (_, _) => 0 }
+            )
+            .Should().Be(string.Join("&", expected));
+    }
+
+    [Fact]
     public void ShouldApplySortToIterableFilterAtNestedLevels()
     {
         var data = new Dictionary<string, object?>
@@ -125,8 +201,78 @@ public class Qs6171CompatibilityTests
     [Fact]
     public void ShouldCountElementsNotHolesWhenAppendingToSparseList()
     {
-        ToJson(Qs.Decode("a[1]=b&a[19]=c&a[]=d", new DecodeOptions { ListLimit = 2 }))
-            .Should().Be("{\"a\":{\"0\":\"d\",\"1\":\"b\",\"19\":\"c\"}}");
+        // [, "b"] has one element and a hole, so appending stays within a limit of 2 even when strict.
+        ToJson(Qs.Decode("a[1]=b&a=x", new DecodeOptions { ListLimit = 2, ThrowOnLimitExceeded = true }))
+            .Should().Be("{\"a\":[\"b\",\"x\"]}");
+    }
+
+    [Fact]
+    public void ShouldMergeArrayIndexKeysFirstLikeJavaScriptObjects()
+    {
+        ToJson(Qs.Decode("[0]=a&0=b")).Should().Be("{\"0\":[\"b\",\"a\"]}");
+        ToJson(Qs.Decode("b[0]=x&1=c&[1]=d")).Should().Be("{\"1\":[\"c\",\"d\"],\"b\":[\"x\"]}");
+    }
+
+    [Fact]
+    public void ShouldReadAliasedSourceValuesAfterEarlierMerges()
+    {
+        var shared = new Dictionary<string, object?>
+        {
+            ["x"] = new Dictionary<string, object?> { ["y"] = "new" },
+            ["y"] = "old"
+        };
+
+        var decoded = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = new Dictionary<string, object?> { ["x"] = shared },
+                ["[a]"] = shared
+            }
+        );
+
+        ToJson(decoded).Should().Be(
+            "{\"a\":{\"x\":{\"x\":{\"y\":\"new\"},\"y\":[\"old\",\"new\"]},\"y\":[\"old\",\"new\"]}}"
+        );
+        shared["y"].Should().Be("old");
+    }
+
+    [Fact]
+    public void ShouldTerminateWhenCustomDecoderReturnsCyclicMaps()
+    {
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, _, kind) =>
+            {
+                if (kind == DecodeKind.Key)
+                    return value;
+
+                var self = new Dictionary<string, object?>();
+                self["self"] = self;
+                return self;
+            }
+        };
+
+        var decoded = Qs.Decode("a=x&a[self]=x", options);
+
+        decoded["a"].Should().BeAssignableTo<IDictionary<string, object?>>()
+            .Which.Should().ContainKey("self");
+    }
+
+    [Fact]
+    public void ShouldInterpretNumericEntitiesInCustomDecodedLists()
+    {
+        var options = new DecodeOptions
+        {
+            Charset = Latin1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (value, _, kind) =>
+                kind == DecodeKind.Key
+                    ? value
+                    : new List<object?> { "&#66;", new List<object?> { "&#67;", "&#68;" } }
+        };
+
+        // Like qs, each element is interpreted through its JavaScript string form.
+        ToJson(Qs.Decode("b=two", options)).Should().Be("{\"b\":[\"B\",\"C,D\"]}");
     }
 
     [Theory]

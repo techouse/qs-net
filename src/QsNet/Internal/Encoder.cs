@@ -208,9 +208,11 @@ internal static class Encoder
                         {
                             if (frame.StrictNullHandling)
                             {
-                                var keyOnly = frame is { Encoder: not null, EncodeValuesOnly: false }
-                                    ? frame.Formatter(frame.Encoder(GetPathText(), frame.Charset, frame.Format))
-                                    : GetPathText();
+                                var keyOnly = frame.Formatter(
+                                    frame is { Encoder: not null, EncodeValuesOnly: false }
+                                        ? frame.Encoder(GetPathText(), frame.Charset, frame.Format)
+                                        : GetPathText()
+                                );
                                 FinishFrame(keyOnly);
                                 continue;
                             }
@@ -273,23 +275,20 @@ internal static class Encoder
                             commaEffectiveLength = itemsForJoin.Count;
 
                             var strings = new List<string>(itemsForJoin.Count);
+                            // Like qs, the encoder sees each original element, and the join coerces like JavaScript.
                             if (frame is { EncodeValuesOnly: true, Encoder: not null })
                                 foreach (var el in itemsForJoin)
-                                {
-                                    if (el is null)
-                                    {
-                                        strings.Add(string.Empty);
-                                        continue;
-                                    }
-
-                                    strings.Add(frame.Encoder(el.ToString(), frame.Charset, frame.Format));
-                                }
+                                    strings.Add(
+                                        el is null
+                                            ? string.Empty
+                                            : frame.Encoder(el, frame.Charset, frame.Format)
+                                    );
                             else
                                 foreach (var el in itemsForJoin)
                                     strings.Add(
                                         frame.Encoder == null && el is byte[] bytes
                                             ? BytesToString(bytes, frame.Charset)
-                                            : el?.ToString() ?? string.Empty
+                                            : Utils.ToJsString(el)
                                     );
 
                             if (strings.Count != 0)
@@ -336,7 +335,7 @@ internal static class Encoder
                             }
 
                             if (frame.Sort != null)
-                                objKeys.Sort(Comparer<object?>.Create(frame.Sort));
+                                Utils.StableSort(objKeys, frame.Sort);
                         }
 
                         frame.ObjKeys = objKeys;

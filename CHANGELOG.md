@@ -1,12 +1,14 @@
 ## 1.7.0
 
-* [FEAT] add `Format.Whatwg` for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`) output: spaces as `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded
+* [FEAT] add `Format.Whatwg` for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`, with UTF-8) output: spaces as `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded
 * [FIX] align decode merging with Node `qs` 6.17.1: `StrictMerge` conflict tracking across repeated object/scalar collisions, the list limit applied to two-value colliding pairs, element (not hole) counting for sparse lists, falsy merge sources keeping the target, and `null` targets kept in front of merged values (e.g. `a&a[b]=x` with `StrictNullHandling` now decodes to `[null, { b: x }]`)
 * [FIX] align value parsing with Node `qs` 6.17.1: strict list-limit checks only for values joining a non-empty list, comma lists that overflow after splitting, numeric entities interpreted per comma value, decimal-only numeric entities with surrogate pairs for astral code points (Decision D4), and negative bracket indices kept as ordinary keys
 * [FIX] align key parsing with Node `qs` 6.17.1: dots converted before `Depth = 0` applies, a dot before `[` kept as part of the key, and unterminated bracket groups kept as one segment
 * [FIX] align encoding with Node `qs` 6.17.1: lone surrogates written as `%EF%BF%BD`, Latin-1 `+` written as `%2B` and parentheses always escaped, `EncodeDotInKeys` dots encoded once per key, `AllowEmptyLists` keys encoded unless `EncodeValuesOnly` is set, nested filter keys sorted by `Sort`, and dictionary values under `ListFormat.Comma` with `EncodeValuesOnly` encoded normally
+* [FIX] merge parsed keys in JavaScript property order (array-index keys first), so colliding values such as `[0]=a&0=b` combine in the same order as Node `qs`; read each source value when it is merged, so an aliased structured value merges like it does in Node `qs`
+* [FIX] coerce `ListFormat.Comma` elements like JavaScript (`true`, not `True`), pass the original elements to a custom encoder with `EncodeValuesOnly`, apply the format to strict-null keys in every mode, keep tied keys in order when `Sort` is set (stable sort), and interpret numeric entities in custom-decoded lists through their JavaScript string form
 * [FIX] cap canonical list, overflow, and conflict indices at `9007199254740991` (`2^53 - 1`) with checked 64-bit arithmetic and occupied-key skipping; larger numeric keys stay ordinary string keys (Decision D9)
-* [FIX] copy structured `IDictionary` and key/value-pair input (and containers returned by custom decoders) before merging so caller-owned containers are never modified, stop merges of meeting cyclic values (Decision D6, derived from upstream commit `6b64e77`), and count structured numeric-root `X[]` list lengths for strict limits (Decision D10)
+* [FIX] copy structured `IDictionary` and key/value-pair input (and containers returned by custom decoders) before merging so caller-owned containers are never modified, stop merges of meeting cyclic values, including cyclic containers from custom decoders (Decision D6, derived from upstream commit `6b64e77`), and count structured numeric-root `X[]` list lengths for strict limits (Decision D10)
 * [CHORE] update the comparison baseline to `qs` 6.17.1 and add 6.17.1 parity regression coverage
 * [DOCS] document `qs` 6.17.1 parity, `Format.Whatwg`, and the D4/D6/D9/D10 decisions
 
@@ -17,6 +19,7 @@
 - **Hexadecimal numeric entities:** with `InterpretNumericEntities = true`, references such as `&#x41;` now stay literal, as in Node `qs`; decimal references are unaffected.
 - **Comma lists with numeric entities:** each comma-split value is now interpreted separately and the result stays a list (`a=%26%2397%3B,%26%2398%3B` decodes to `["a", "b"]` instead of `"a,b"`).
 - **Latin-1 encoding:** `+` is now written as `%2B`, and `(`/`)` are escaped even with `Format.Rfc1738`.
+- **Comma lists of booleans:** `ListFormat.Comma` now writes `true`/`false` instead of `True`/`False`, and with `EncodeValuesOnly` a custom `Encoder` receives each original element instead of its `ToString()` text.
 - **`Format` switches:** add a case for `Format.Whatwg` where `Format` values are matched exhaustively.
 
 ## 1.6.0

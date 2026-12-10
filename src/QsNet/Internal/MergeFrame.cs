@@ -34,7 +34,7 @@ internal sealed class MergeFrame
     /// <summary>Target list for list-into-list merges.</summary>
     public List<object?>? TargetList { get; private set; }
 
-    /// <summary>Source items for list-into-list merges.</summary>
+    /// <summary>Source items for list merges, read when each position is visited.</summary>
     public IList<object?>? SourceList { get; private set; }
 
     /// <summary>Number of source items to visit, fixed when the walk starts.</summary>
@@ -46,8 +46,14 @@ internal sealed class MergeFrame
     /// <summary>Target map for map merges.</summary>
     public Dictionary<object, object?>? Accumulator { get; private set; }
 
-    /// <summary>Snapshot of the source entries for map merges.</summary>
-    public List<KeyValuePair<object, object?>>? SourceEntries { get; private set; }
+    /// <summary>Snapshot of the source keys for map merges (qs <c>Object.keys(source)</c>).</summary>
+    public List<object>? SourceKeys { get; private set; }
+
+    /// <summary>Source map of a map merge; each value is read when its key is visited.</summary>
+    public System.Collections.IDictionary? SourceMap { get; private set; }
+
+    /// <summary>For a list source merged into a map: the list index of each entry in <see cref="SourceKeys" />.</summary>
+    public List<int>? SourceKeyIndices { get; private set; }
 
     /// <summary>Whether the source of a map merge is an overflow map.</summary>
     public bool SourceIsOverflow { get; private set; }
@@ -78,19 +84,43 @@ internal sealed class MergeFrame
 
     public static MergeFrame ForMap(
         object originalTarget,
-        object originalSource,
+        System.Collections.IDictionary source,
         Dictionary<object, object?> accumulator,
-        List<KeyValuePair<object, object?>> sourceEntries,
+        List<object> sourceKeys,
         bool sourceIsOverflow,
         long sourceMaxIndex,
+        MergeFrame? parent,
+        object? slot
+    ) =>
+        new(originalTarget, source, parent, slot)
+        {
+            Accumulator = accumulator,
+            SourceKeys = sourceKeys,
+            SourceMap = source,
+            SourceIsOverflow = sourceIsOverflow,
+            SourceMaxIndex = sourceMaxIndex
+        };
+
+    public static MergeFrame ForListIntoMap(
+        object originalTarget,
+        object originalSource,
+        IList<object?> source,
+        Dictionary<object, object?> accumulator,
+        List<object> sourceKeys,
+        List<int> sourceKeyIndices,
         MergeFrame? parent,
         object? slot
     ) =>
         new(originalTarget, originalSource, parent, slot)
         {
             Accumulator = accumulator,
-            SourceEntries = sourceEntries,
-            SourceIsOverflow = sourceIsOverflow,
-            SourceMaxIndex = sourceMaxIndex
+            SourceKeys = sourceKeys,
+            SourceList = source,
+            SourceKeyIndices = sourceKeyIndices,
+            SourceMaxIndex = -1
         };
+
+    /// <summary>Reads the current source value for the key at <paramref name="position" />.</summary>
+    public object? SourceValueAt(int position) =>
+        SourceMap is { } map ? map[SourceKeys![position]] : SourceList![SourceKeyIndices![position]];
 }
