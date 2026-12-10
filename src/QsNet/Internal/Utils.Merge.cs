@@ -328,13 +328,12 @@ internal static partial class Utils
     /// </summary>
     internal static string ToJsString(object? value)
     {
-        if (!IsJoinable(value))
+        if (!TryGetJoinable(value, out var root))
             return ScalarToJsString(value);
 
         // Join nested sequences with an explicit stack, so deep nesting cannot overflow the call stack. The
         // sequences being joined form the active path: a back-edge to one of them contributes an empty string,
         // while a sequence shared by siblings is joined in full each time.
-        var root = (IEnumerable)value!;
         var sb = new System.Text.StringBuilder();
         var active = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
         var stack = new Stack<JoinFrame>();
@@ -355,16 +354,26 @@ internal static partial class Utils
             frame.Started = true;
 
             var item = frame.Items.Current;
-            if (!IsJoinable(item))
+            if (!TryGetJoinable(item, out var nested))
                 sb.Append(ScalarToJsString(item));
-            else if (active.Add(item!))
-                stack.Push(new JoinFrame((IEnumerable)item!));
+            else if (active.Add(nested))
+                stack.Push(new JoinFrame(nested));
         }
 
         return sb.ToString();
     }
 
-    private static bool IsJoinable(object? value) => value is IEnumerable and not (string or IDictionary or byte[]);
+    private static bool TryGetJoinable(object? value, out IEnumerable sequence)
+    {
+        if (value is IEnumerable enumerable and not (string or IDictionary or byte[]))
+        {
+            sequence = enumerable;
+            return true;
+        }
+
+        sequence = Array.Empty<object>();
+        return false;
+    }
 
     private static string ScalarToJsString(object? value) =>
         value switch
