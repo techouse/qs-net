@@ -38,7 +38,7 @@ internal sealed class InputCopier
     {
         var root = new Dictionary<string, object?>(map.Count);
         foreach (DictionaryEntry entry in map)
-            root[KeyOf(entry.Key)] = CopyShallow(entry.Value);
+            root[Utils.ToKeyString(entry.Key)] = CopyShallow(entry.Value);
         Drain();
         return root;
     }
@@ -68,7 +68,7 @@ internal sealed class InputCopier
             {
                 var targetMap = (Dictionary<object, object?>)target;
                 foreach (DictionaryEntry entry in map)
-                    targetMap[KeyOf(entry.Key)] = CopyShallow(entry.Value);
+                    targetMap[Utils.ToKeyString(entry.Key)] = CopyShallow(entry.Value);
             }
             else if (source is IEnumerable sequence)
             {
@@ -78,6 +78,4 @@ internal sealed class InputCopier
             }
         }
     }
-
-    private static string KeyOf(object? key) => key is null ? string.Empty : Utils.ToKeyString(key);
 }

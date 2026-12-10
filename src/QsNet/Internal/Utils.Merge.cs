@@ -504,7 +504,7 @@ internal static partial class Utils
 
     /// <summary>
     ///     Finds the entries whose keys shift (canonical indices and indices generated past <c>2^53 - 1</c>),
-    ///     ordered by index and then by position, and the keys that stay as they are.
+    ///     ordered by index, and the keys that stay as they are.
     /// </summary>
     private static List<(long OldIndex, int Position)> CollectShiftableIndices(
         IDictionary source,
@@ -524,9 +524,8 @@ internal static partial class Utils
                 fixedKeys.Add(key);
         }
 
-        shiftable.Sort((a, b) => a.OldIndex != b.OldIndex
-            ? a.OldIndex.CompareTo(b.OldIndex)
-            : a.Position.CompareTo(b.Position));
+        // Keys are unique and both parsers reject leading zeros, so no two entries share an index.
+        shiftable.Sort((a, b) => a.OldIndex.CompareTo(b.OldIndex));
         return shiftable;
     }
 

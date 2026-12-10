@@ -3234,6 +3234,111 @@ public class UtilsTests
         convertedList[0].Should().BeSameAs(convertedList);
     }
 
+    public static TheoryData<object?, bool> FalsyValues =>
+        new()
+        {
+            { 0L, true }, { 1L, false },
+            { (short)0, true }, { (short)1, false },
+            { (sbyte)0, true }, { (sbyte)1, false },
+            { (byte)0, true }, { (byte)1, false },
+            { 0u, true }, { 1u, false },
+            { 0ul, true }, { 1ul, false },
+            { (ushort)0, true }, { (ushort)1, false },
+            { 0f, true }, { float.NaN, true }, { 0.5f, false },
+            { 0d, true }, { double.NaN, true }, { 0.5d, false },
+            { 0m, true }, { 0.5m, false },
+            { new object(), false }
+        };
+
+    [Theory]
+    [MemberData(nameof(FalsyValues))]
+    public void IsFalsy_FollowsJavaScriptFalsinessForNumbers(object? value, bool expected) =>
+        Utils.IsFalsy(value).Should().Be(expected);
+
+    [Fact]
+    public void ToJsString_JoinsASelfContainingListWithAnEmptyString()
+    {
+        var list = new List<object?> { "a" };
+        list.Add(list);
+
+        Utils.ToJsString(list).Should().Be("a,");
+    }
+
+    [Fact]
+    public void ToJsString_And_ToKeyString_FallBackToToString()
+    {
+        Utils.ToJsString(new PlainValue("x")).Should().Be("x");
+        Utils.ToKeyString(new PlainValue("x")).Should().Be("x");
+        Utils.ToJsString(new PlainValue(null)).Should().BeEmpty();
+        Utils.ToKeyString(new PlainValue(null)).Should().BeEmpty();
+    }
+
+    private sealed class PlainValue(string? text)
+    {
+        public override string? ToString() => text;
+    }
+
+    [Fact]
+    public void StableSort_LeavesShortListsAlone()
+    {
+        var keys = new List<object?> { "b" };
+
+        Utils.StableSort(keys, (_, _) => throw new InvalidOperationException("not called"));
+
+        keys.Should().Equal("b");
+    }
+
+    [Fact]
+    public void ContainerPair_ComparesBothSidesByReference()
+    {
+        var a = new List<object?>();
+        var b = new List<object?>();
+
+        new ContainerPair(a, b).Equals((object)new ContainerPair(a, b)).Should().BeTrue();
+        new ContainerPair(a, b).Equals((object)new ContainerPair(b, a)).Should().BeFalse();
+        new ContainerPair(a, b).Equals("not a pair").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Merge_ListItemSetWithMixedItems_UnionsInPlaceUnderTheCycleGuard()
+    {
+        var target = new List<object?> { new HashSet<object?> { "a" } };
+        var source = new List<object?> { new List<object?> { "b" } };
+
+        var result = Utils.Merge(target, source, new DecodeOptions(), new HashSet<ContainerPair>());
+
+        var list = result.Should().BeAssignableTo<IList<object?>>().Subject;
+        list.Should().HaveCount(1);
+        list[0].Should().BeAssignableTo<ISet<object?>>().Which.Should().BeEquivalentTo(new[] { "a", "b" });
+    }
+
+    [Fact]
+    public void Merge_ShiftingOverflowIntoAScalar_SkipsKeysThatStayInPlace()
+    {
+        // Decision D9: "9007199254740992" is a plain key, so the shifted canonical index moves past it.
+        var source = new Dictionary<object, object?>
+        {
+            ["9007199254740991"] = "x",
+            ["9007199254740992"] = "y"
+        };
+        Utils.MarkOverflow(source, Utils.MaxSafeArrayIndex);
+
+        var result = Utils.Merge("z", source);
+
+        var map = result.Should().BeAssignableTo<IDictionary<object, object?>>().Subject;
+        map.Should().Equal(new Dictionary<object, object?>
+        {
+            ["0"] = "z",
+            ["9007199254740993"] = "x",
+            ["9007199254740992"] = "y"
+        });
+        Utils.IsOverflow(map).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Merge_ScalarIntoUndefined_ReturnsTheScalar() =>
+        Utils.Merge(Undefined.Create(), "x").Should().Be("x");
+
     private static void MarkAsOverflow(IDictionary map, int maxIndex) => Utils.MarkOverflow(map, maxIndex);
 
     #endregion

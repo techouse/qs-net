@@ -355,6 +355,17 @@ public class Qs6171CompatibilityTests
         ToJson(plain).Should().Be("{\"a\":[{\"9007199254740992\":\"x\"},\"y\"]}");
     }
 
+    [Fact]
+    public void ShouldSkipOccupiedKeysWhenGrowingPastTwoToThe53MinusOne()
+    {
+        // Decision D9: qs computes these indices in doubles, so they collide with (and overwrite) the existing
+        // plain "9007199254740992" key. QsNet moves on to the next free index instead.
+        var appended = Qs.Decode("a[9007199254740991]=x&a[9007199254740992]=w&a=y");
+        ToJson(appended).Should().Be(
+            "{\"a\":{\"9007199254740991\":\"x\",\"9007199254740992\":\"w\",\"9007199254740993\":\"y\"}}"
+        );
+    }
+
     #endregion
 
     #region decode: structured input
@@ -392,6 +403,43 @@ public class Qs6171CompatibilityTests
     }
 
     [Fact]
+    public void ShouldCountOnlyAListOrStringAtTheIndexedStructuredValue()
+    {
+        var options = new DecodeOptions { ListLimit = 2, ThrowOnLimitExceeded = true };
+
+        // Decision D10: a string counts its length; an index past the end or any other value counts as 0.
+        FluentActions.Invoking(() => Qs.Decode(
+                new Dictionary<string, object?> { ["0[]"] = new List<object?> { "abc" } },
+                options
+            ))
+            .Should().Throw<InvalidOperationException>();
+        ToJson(Qs.Decode(new Dictionary<string, object?> { ["5[]"] = new List<object?> { "abc" } }, options))
+            .Should().Be("{\"5\":[\"abc\"]}");
+        ToJson(Qs.Decode(new Dictionary<string, object?> { ["0[]"] = new List<object?> { 5 } }, options))
+            .Should().Be("{\"0\":[5]}");
+    }
+
+    [Fact]
+    public void ShouldVisitStructuredKeysPastTheLargestArrayIndexInInsertionOrder()
+    {
+        var decoded = Qs.Decode(new Dictionary<string, object?>
+        {
+            ["b"] = "y",
+            ["4294967295"] = "x",
+            ["4294967294"] = "z"
+        });
+
+        ToJson(decoded).Should().Be("{\"4294967294\":\"z\",\"b\":\"y\",\"4294967295\":\"x\"}");
+    }
+
+    [Fact]
+    public void ShouldKeepAnEmptyBracketAsIndexZeroWhenListsAreOff()
+    {
+        ToJson(Qs.Decode("a[]=b", new DecodeOptions { ParseLists = false }))
+            .Should().Be("{\"a\":{\"0\":\"b\"}}");
+    }
+
+    [Fact]
     public void ShouldMergeCyclicStructuredValuesWithoutRecursingForever()
     {
         // Decision D6: a (target, source) pair already being merged is not merged again.
@@ -406,6 +454,60 @@ public class Qs6171CompatibilityTests
         a.Should().ContainKey("self");
         x["self"].Should().BeSameAs(x);
         y["self"].Should().BeSameAs(y);
+    }
+
+    [Theory]
+    [InlineData(
+        "x[a][b]=c&x[a]=d&x[a][e]=f&x.a=g",
+        "{\"x\":{\"a\":{\"0\":{\"b\":\"c\"},\"1\":\"d\",\"2\":\"g\",\"e\":\"f\"}}}"
+    )]
+    [InlineData(
+        "x[a][b]=c&x[a]=d&x[a][e]=f&x[a][30]=y&x.a=g",
+        "{\"x\":{\"a\":{\"0\":{\"b\":\"c\"},\"1\":\"d\",\"30\":\"y\",\"31\":\"g\",\"e\":\"f\"}}}"
+    )]
+    [InlineData(
+        "x[a][b]=c&x[a]=d&x[a][e]=f&x[a][2]=y&x.a=g",
+        "{\"x\":{\"a\":{\"0\":{\"b\":\"c\"},\"1\":\"d\",\"2\":\"y\",\"3\":\"g\",\"e\":\"f\"}}}"
+    )]
+    public void ShouldAppendStrictMergeConflictsAfterTheLastIndexOfAConflictMap(string query, string expectedJson)
+    {
+        var options = new DecodeOptions { StrictMerge = true, AllowDots = true };
+
+        ToJson(Qs.Decode(query, options)).Should().Be(expectedJson);
+    }
+
+    [Fact]
+    public void ShouldThrowWhenAStrictMergeConflictMapReachesTheListLimit()
+    {
+        const string query = "x[a][b]=c&x[a]=d&x[a][e]=f&x.a=g";
+        DecodeOptions Options(int limit) => new()
+        {
+            StrictMerge = true,
+            AllowDots = true,
+            ListLimit = limit,
+            ThrowOnLimitExceeded = true
+        };
+
+        FluentActions.Invoking(() => Qs.Decode(query, Options(2)))
+            .Should().Throw<InvalidOperationException>();
+        ToJson(Qs.Decode(query, Options(3)))
+            .Should().Be("{\"x\":{\"a\":{\"0\":{\"b\":\"c\"},\"1\":\"d\",\"2\":\"g\",\"e\":\"f\"}}}");
+    }
+
+    [Fact]
+    public void ShouldCountOnlyACombinedCommaListTowardsTheListLimit()
+    {
+        DecodeOptions Options(Duplicates duplicates) => new()
+        {
+            Comma = true,
+            Duplicates = duplicates,
+            ListLimit = 2,
+            ThrowOnLimitExceeded = true
+        };
+
+        ToJson(Qs.Decode("a=1,2&a=3,4", Options(Duplicates.Last))).Should().Be("{\"a\":[\"3\",\"4\"]}");
+        FluentActions.Invoking(() => Qs.Decode("a=1,2&a=3,4", Options(Duplicates.Combine)))
+            .Should().Throw<InvalidOperationException>();
     }
 
     #endregion
