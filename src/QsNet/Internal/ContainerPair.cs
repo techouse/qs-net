@@ -1,6 +1,3 @@
-#if NETSTANDARD2_0
-using System;
-#endif
 using System.Runtime.CompilerServices;
 
 namespace QsNet.Internal;
@@ -8,7 +5,7 @@ namespace QsNet.Internal;
 /// <summary>
 ///     A (target, source) pair compared by reference, for the merge cycle guard (Decision D6).
 /// </summary>
-internal readonly struct ContainerPair : IEquatable<ContainerPair>
+internal readonly struct ContainerPair : System.IEquatable<ContainerPair>
 {
     private readonly object _target;
     private readonly object _source;
