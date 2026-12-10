@@ -992,10 +992,11 @@ its own way, so `{ a: "é@/" }` becomes `a=%E9@/`.
 
 QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared with the sibling ports:
 
-- **Safe list-index cap (`2^53 - 1`, Decision D9):** canonical numeric bracket, overflow, and conflict indices are
-  ASCII decimals without leading zeros up to `9007199254740991`. Larger numeric-looking keys stay ordinary string
-  keys instead of reproducing JavaScript's precision-loss overwrites at `2^53`; overflow appends and shifts use checked
-  64-bit arithmetic and skip keys that are already taken.
+- **Safe list-index cap (`2^53 - 1`, Decision D9):** a numeric key is recognized as a canonical list index only if it
+  is an ASCII decimal without leading zeros up to `9007199254740991`. Larger numeric-looking input keys stay ordinary
+  string keys instead of reproducing JavaScript's precision-loss overwrites at `2^53`. Overflow and conflict indices
+  generated past that point (`a[9007199254740991]=x&a=y` appends at `9007199254740992`) use checked 64-bit arithmetic
+  and skip keys that are already taken.
 - **Numeric entities above `U+10FFFF` (Decision D4):** stay literal instead of wrapping around.
 - **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
   already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after

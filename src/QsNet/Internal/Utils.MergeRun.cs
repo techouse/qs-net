@@ -320,9 +320,8 @@ internal static partial class Utils
         {
             if (source is IDictionary sourceMap)
             {
-                var keys = new List<object>(sourceMap.Count);
-                foreach (var key in sourceMap.Keys)
-                    keys.Add(key);
+                // Object.keys() order, so aliased values are read at the same point of the walk as in qs.
+                var keys = InJavaScriptKeyOrder(sourceMap.Keys);
 
                 var sourceIsOverflow = IsOverflow(sourceMap);
                 return MergeFrame.ForMap(

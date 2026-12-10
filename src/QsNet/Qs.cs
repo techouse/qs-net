@@ -124,7 +124,7 @@ public static class Qs
     {
         List<(uint Index, KeyValuePair<string, object?> Pair)>? indexed = null;
         foreach (var pair in pairs)
-            if (TryParseArrayIndex(pair.Key, out var index))
+            if (Utils.TryParseArrayIndex(pair.Key, out var index))
             {
                 indexed ??= [];
                 indexed.Add((index, pair));
@@ -138,30 +138,9 @@ public static class Qs
         foreach (var (_, pair) in indexed)
             ordered.Add(pair);
         foreach (var pair in pairs)
-            if (!TryParseArrayIndex(pair.Key, out _))
+            if (!Utils.TryParseArrayIndex(pair.Key, out _))
                 ordered.Add(pair);
         return ordered;
-    }
-
-    private static bool TryParseArrayIndex(string key, out uint index)
-    {
-        index = 0;
-        if (key.Length is 0 or > 10 || (key.Length > 1 && key[0] == '0'))
-            return false;
-
-        ulong value = 0;
-        foreach (var ch in key)
-        {
-            if (ch is < '0' or > '9')
-                return false;
-            value = value * 10 + (uint)(ch - '0');
-        }
-
-        if (value > 4_294_967_294UL)
-            return false;
-
-        index = (uint)value;
-        return true;
     }
 
     private static Dictionary<object, object?> NormalizeObjectMap(object? merged) =>

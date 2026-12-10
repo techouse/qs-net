@@ -335,11 +335,16 @@ internal static class Decoder
         return copier.Copy(decoded);
     }
 
+    /// <summary>
+    ///     Interprets numeric entities in each element into a new list, like qs <c>utils.maybeMap</c>. A list a
+    ///     custom decoder returned for several tokens is shared, so it must not be rewritten in place.
+    /// </summary>
     private static List<object?> InterpretNumericEntitiesInList(List<object?> values)
     {
-        for (var i = 0; i < values.Count; i++)
-            values[i] = InterpretNumericEntitiesIn(values[i]);
-        return values;
+        var interpreted = new List<object?>(values.Count);
+        foreach (var value in values)
+            interpreted.Add(InterpretNumericEntitiesIn(value));
+        return interpreted;
     }
 
     /// <summary>

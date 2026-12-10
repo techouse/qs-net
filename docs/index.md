@@ -55,6 +55,10 @@ string qs = Qs.Encode(new Dictionary<string, object?>
 - **Safety:** Decoder depth and parameter defaults limit untrusted query strings. `ListLimit` changes overflowing lists
   into dictionaries by default; enable `ThrowOnLimitExceeded` to reject oversized comma groups, including `[]=` values,
   and enforce a transport size limit. Encoding is unlimited by default; set `EncodeOptions.Depth` to reject deeply nested input.
+- **Compatibility:** Decoding follows Node `qs` v6.17.1, including its list-limit and merge rules. `Qs.Decode` copies
+  structured `IDictionary` input (and containers returned by a custom decoder) before merging, so caller-owned
+  dictionaries and lists are never modified. See [Decoding](docs/decoding.md) for the full rules and the documented
+  divergences.
 - **Interop:** Exposes knobs similar to qs (filters, sorters, custom encoders/decoders) to make migrations
   straightforward.
 

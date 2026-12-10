@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using FluentAssertions;
 using QsNet.Enums;
+using QsNet.Internal;
 using QsNet.Models;
 using Xunit;
 
@@ -169,6 +170,23 @@ public class Qs6171CompatibilityTests
                 }
             )
             .Should().Be("a%5Bc%5D=2&a%5Bd%5D=1&z%5Ba%5D=2&z%5Bb%5D=1");
+    }
+
+    [Fact]
+    public void ShouldJoinDeeplyNestedCommaListsWithoutRecursing()
+    {
+        object? deep = new List<object?> { "x" };
+        for (var i = 0; i < 5; i++)
+            deep = new List<object?> { deep, "y" };
+        var options = new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false };
+
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = deep }, options).Should().Be("a=x,y,y,y,y,y");
+
+        // Deep enough to overflow the call stack if the join recursed.
+        object? veryDeep = new List<object?> { "x" };
+        for (var i = 0; i < 200_000; i++)
+            veryDeep = new List<object?> { veryDeep };
+        Utils.ToJsString(veryDeep).Should().Be("x");
     }
 
     #endregion
@@ -417,6 +435,40 @@ public class Qs6171CompatibilityTests
             .Should().Be("{\"5\":[\"abc\"]}");
         ToJson(Qs.Decode(new Dictionary<string, object?> { ["0[]"] = new List<object?> { 5 } }, options))
             .Should().Be("{\"0\":[5]}");
+    }
+
+    [Fact]
+    public void ShouldInterpretEntitiesInASharedCustomDecodedListOncePerToken()
+    {
+        var shared = new List<object?> { "&#38;#65;" };
+        var options = new DecodeOptions
+        {
+            Charset = Latin1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value ? shared : Utils.Decode(value, charset)
+        };
+
+        ToJson(Qs.Decode("a=x&b=x", options)).Should().Be("{\"a\":[\"&#65;\"],\"b\":[\"&#65;\"]}");
+        shared.Should().Equal("&#38;#65;");
+    }
+
+    [Fact]
+    public void ShouldMergeNestedStructuredKeysInJavaScriptKeyOrder()
+    {
+        // "1" is inserted first, but Object.keys visits "0" first, before the walk of "1" rewrites S["0"].
+        var s = new Dictionary<string, object?>
+        {
+            ["1"] = new Dictionary<string, object?> { ["0"] = "new" },
+            ["0"] = "old"
+        };
+        var t = new Dictionary<string, object?> { ["1"] = s };
+
+        var decoded = Qs.Decode(new Dictionary<string, object?> { ["a"] = t, ["[a]"] = s });
+
+        ToJson(decoded).Should().Be(
+            "{\"a\":{\"0\":\"old\",\"1\":{\"0\":[\"old\",\"new\"],\"1\":{\"0\":\"new\"}}}}"
+        );
     }
 
     [Fact]

@@ -160,6 +160,49 @@ internal static partial class Utils
         TryParseDecimalIndex(s, 16, out index) && index <= MaxSafeArrayIndex
             || Fail(out index);
 
+    /// <summary>
+    ///     Parses a JavaScript array-index key (a canonical integer up to <c>2^32 - 2</c>). Object.keys lists
+    ///     these keys first, in ascending order, before the other keys in insertion order.
+    /// </summary>
+    internal static bool TryParseArrayIndex(string key, out uint index)
+    {
+        index = 0;
+        if (!TryParseDecimalIndex(key, 10, out var value) || value > 4_294_967_294L)
+            return false;
+
+        index = (uint)value;
+        return true;
+    }
+
+    /// <summary>
+    ///     Orders map keys like JavaScript <c>Object.keys</c>: array-index keys ascending, then the other keys in
+    ///     insertion order.
+    /// </summary>
+    internal static List<object> InJavaScriptKeyOrder(ICollection keys)
+    {
+        var others = new List<object>(keys.Count);
+        List<(uint Index, int Position, object Key)>? indexed = null;
+        foreach (var key in keys)
+            if (TryParseArrayIndex(ToKeyString(key), out var index))
+            {
+                indexed ??= [];
+                indexed.Add((index, indexed.Count, key));
+            }
+            else
+                others.Add(key);
+
+        if (indexed is null)
+            return others;
+
+        // Keys such as 1 and "1" share an index, so the position keeps the sort stable.
+        indexed.Sort((a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Position.CompareTo(b.Position));
+        var ordered = new List<object>(keys.Count);
+        foreach (var (_, _, key) in indexed)
+            ordered.Add(key);
+        ordered.AddRange(others);
+        return ordered;
+    }
+
     private static bool TryParseDecimalIndex(string s, int maxDigits, out long index)
     {
         index = -1;
@@ -283,44 +326,62 @@ internal static partial class Utils
     ///     empty string (as join elements), booleans are lower-case, maps become <c>[object Object]</c>, and
     ///     sequences are joined with commas (a sequence that contains itself contributes an empty string).
     /// </summary>
-    internal static string ToJsString(object? value) => ToJsString(value, null);
-
-    private static string ToJsString(object? value, HashSet<object>? joining)
+    internal static string ToJsString(object? value)
     {
-        switch (value)
+        if (!IsJoinable(value))
+            return ScalarToJsString(value);
+
+        // Join nested sequences with an explicit stack, so deep nesting cannot overflow the call stack. The
+        // sequences being joined form the active path: a back-edge to one of them contributes an empty string,
+        // while a sequence shared by siblings is joined in full each time.
+        var root = (IEnumerable)value!;
+        var sb = new System.Text.StringBuilder();
+        var active = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
+        var stack = new Stack<JoinFrame>();
+        stack.Push(new JoinFrame(root));
+        while (stack.Count > 0)
         {
-            case null or Undefined:
-                return string.Empty;
-            case string s:
-                return s;
-            case bool b:
-                return b ? "true" : "false";
-            case IDictionary:
-                return "[object Object]";
-            case IEnumerable sequence and not byte[]:
-                {
-                    joining ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
-                    if (!joining.Add(sequence))
-                        return string.Empty;
+            var frame = stack.Peek();
+            if (!frame.Items.MoveNext())
+            {
+                stack.Pop();
+                active.Remove(frame.Sequence);
+                (frame.Items as IDisposable)?.Dispose();
+                continue;
+            }
 
-                    var sb = new System.Text.StringBuilder();
-                    var first = true;
-                    foreach (var item in sequence)
-                    {
-                        if (!first)
-                            sb.Append(',');
-                        first = false;
-                        sb.Append(ToJsString(item, joining));
-                    }
+            if (frame.Started)
+                sb.Append(',');
+            frame.Started = true;
 
-                    joining.Remove(sequence);
-                    return sb.ToString();
-                }
-            case IFormattable formattable:
-                return formattable.ToString(null, CultureInfo.InvariantCulture);
-            default:
-                return value.ToString() ?? string.Empty;
+            var item = frame.Items.Current;
+            if (!IsJoinable(item))
+                sb.Append(ScalarToJsString(item));
+            else if (active.Add(item!))
+                stack.Push(new JoinFrame((IEnumerable)item!));
         }
+
+        return sb.ToString();
+    }
+
+    private static bool IsJoinable(object? value) => value is IEnumerable and not (string or IDictionary or byte[]);
+
+    private static string ScalarToJsString(object? value) =>
+        value switch
+        {
+            null or Undefined => string.Empty,
+            string s => s,
+            bool b => b ? "true" : "false",
+            IDictionary => "[object Object]",
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? string.Empty
+        };
+
+    private sealed class JoinFrame(IEnumerable sequence)
+    {
+        public IEnumerable Sequence { get; } = sequence;
+        public IEnumerator Items { get; } = sequence.GetEnumerator();
+        public bool Started { get; set; }
     }
 
     /// <summary>
