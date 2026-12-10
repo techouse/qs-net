@@ -125,7 +125,10 @@ public static class Qs
         List<(uint Index, KeyValuePair<string, object?> Pair)>? indexed = null;
         foreach (var pair in pairs)
             if (TryParseArrayIndex(pair.Key, out var index))
-                (indexed ??= []).Add((index, pair));
+            {
+                indexed ??= [];
+                indexed.Add((index, pair));
+            }
 
         if (indexed is null)
             return pairs;

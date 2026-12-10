@@ -328,7 +328,11 @@ internal static class Decoder
     private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref InputCopier? copier)
     {
         var decoded = options.DecodeValue(token, charset);
-        return decoded is IDictionary || Utils.IsListLike(decoded) ? (copier ??= new InputCopier()).Copy(decoded) : decoded;
+        if (decoded is not IDictionary && !Utils.IsListLike(decoded))
+            return decoded;
+
+        copier ??= new InputCopier();
+        return copier.Copy(decoded);
     }
 
     private static List<object?> InterpretNumericEntitiesInList(List<object?> values)

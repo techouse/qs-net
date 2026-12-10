@@ -92,7 +92,8 @@ internal static partial class Utils
             return;
 
         var state = OverflowTable.GetOrCreateValue(obj);
-        (state.Generated ??= []).Add(index);
+        state.Generated ??= [];
+        state.Generated.Add(index);
     }
 
     private static bool IsGeneratedIndex(object obj, long index) =>
@@ -210,16 +211,24 @@ internal static partial class Utils
     /// </summary>
     private static long NextFreeIndex(IDictionary map, long maxIndex, out string key)
     {
-        var next = checked(maxIndex + 1);
+        var next = Increment(maxIndex);
         key = IndexKey(next);
         while (map.Contains(key))
         {
-            next = checked(next + 1);
+            next = Increment(next);
             key = IndexKey(next);
         }
 
         return next;
     }
+
+    /// <summary>
+    ///     Adds one to an index, failing instead of wrapping around past <see cref="long.MaxValue" /> (D9).
+    /// </summary>
+    private static long Increment(long index) =>
+        index < long.MaxValue
+            ? index + 1
+            : throw new OverflowException("The list index cannot grow past Int64.MaxValue.");
 
     #endregion
 
@@ -242,8 +251,8 @@ internal static partial class Utils
             uint ui => ui == 0,
             ulong ul => ul == 0,
             ushort us => us == 0,
-            double d => d == 0 || double.IsNaN(d),
-            float f => f == 0 || float.IsNaN(f),
+            double d => double.IsNaN(d) || Math.Abs(d) < double.Epsilon,
+            float f => float.IsNaN(f) || Math.Abs(f) < float.Epsilon,
             decimal m => m == 0,
             _ => false
         };
@@ -459,8 +468,52 @@ internal static partial class Utils
         foreach (DictionaryEntry entry in source)
             entries.Add(new KeyValuePair<object, object?>(entry.Key, entry.Value));
 
+        var shiftable = CollectShiftableIndices(source, entries, out var fixedKeys);
+        var destinations = new string?[entries.Count];
+        var resultMax = Increment(GetOverflowMaxIndex(source));
+        var generated = new List<long>();
+        var last = -1L;
+        foreach (var (oldIndex, position) in shiftable)
+        {
+            // Move up by one, stay above the previous destination, and skip keys that are kept as they are.
+            var dest = Increment(Math.Max(oldIndex, last));
+            var destKey = IndexKey(dest);
+            while (fixedKeys.Contains(destKey))
+            {
+                dest = Increment(dest);
+                destKey = IndexKey(dest);
+            }
+
+            destinations[position] = destKey;
+            last = dest;
+            resultMax = Math.Max(resultMax, dest);
+            if (dest > MaxSafeArrayIndex)
+                generated.Add(dest);
+        }
+
+        var result = new Dictionary<object, object?>(entries.Count + 1) { ["0"] = target };
+        for (var i = 0; i < entries.Count; i++)
+            result[destinations[i] ?? entries[i].Key] = entries[i].Value;
+
+        MarkOverflow(result, resultMax);
+        foreach (var index in generated)
+            RecordGeneratedIndex(result, index);
+
+        return result;
+    }
+
+    /// <summary>
+    ///     Finds the entries whose keys shift (canonical indices and indices generated past <c>2^53 - 1</c>),
+    ///     ordered by index and then by position, and the keys that stay as they are.
+    /// </summary>
+    private static List<(long OldIndex, int Position)> CollectShiftableIndices(
+        IDictionary source,
+        List<KeyValuePair<object, object?>> entries,
+        out HashSet<object> fixedKeys
+    )
+    {
         var shiftable = new List<(long OldIndex, int Position)>(entries.Count);
-        var fixedKeys = new HashSet<object>();
+        fixedKeys = [];
         for (var i = 0; i < entries.Count; i++)
         {
             var key = entries[i].Key;
@@ -474,42 +527,7 @@ internal static partial class Utils
         shiftable.Sort((a, b) => a.OldIndex != b.OldIndex
             ? a.OldIndex.CompareTo(b.OldIndex)
             : a.Position.CompareTo(b.Position));
-
-        var destinations = new string?[entries.Count];
-        var resultMax = checked(GetOverflowMaxIndex(source) + 1);
-        List<long>? generated = null;
-        long? last = null;
-        foreach (var (oldIndex, position) in shiftable)
-        {
-            var dest = checked(oldIndex + 1);
-            if (last is { } previous && dest <= previous)
-                dest = checked(previous + 1);
-
-            var destKey = IndexKey(dest);
-            while (fixedKeys.Contains(destKey))
-            {
-                dest = checked(dest + 1);
-                destKey = IndexKey(dest);
-            }
-
-            destinations[position] = destKey;
-            last = dest;
-            if (dest > resultMax)
-                resultMax = dest;
-            if (dest > MaxSafeArrayIndex)
-                (generated ??= []).Add(dest);
-        }
-
-        var result = new Dictionary<object, object?>(entries.Count + 1) { ["0"] = target };
-        for (var i = 0; i < entries.Count; i++)
-            result[destinations[i] ?? entries[i].Key] = entries[i].Value;
-
-        MarkOverflow(result, resultMax);
-        if (generated is not null)
-            foreach (var index in generated)
-                RecordGeneratedIndex(result, index);
-
-        return result;
+        return shiftable;
     }
 
     #endregion
@@ -549,300 +567,7 @@ internal static partial class Utils
 
     #endregion
 
-    #region merge
-
-    /// <summary>
-    ///     Merges <paramref name="source" /> into <paramref name="target" /> like qs <c>utils.merge</c>,
-    ///     updating containers in place. Implemented iteratively to avoid stack overflows on deep structures.
-    /// </summary>
-    /// <param name="target">The target object to merge into.</param>
-    /// <param name="source">The source object to merge from.</param>
-    /// <param name="options">Optional decode options for merging behavior.</param>
-    /// <returns>The merged object.</returns>
-    internal static object? Merge(object? target, object? source, DecodeOptions? options = null) =>
-        Merge(target, source, options ?? new DecodeOptions(), null);
-
-    /// <summary>
-    ///     Merges <paramref name="source" /> into <paramref name="target" />, skipping container pairs that are
-    ///     already in <paramref name="activePairs" /> (Decision D6) when it is provided.
-    /// </summary>
-    internal static object? Merge(
-        object? target,
-        object? source,
-        DecodeOptions options,
-        HashSet<ContainerPair>? activePairs
-    )
-    {
-        var stack = new Stack<MergeFrame>();
-        object? result = null;
-
-        if (!Step(target, source, null, null, out var immediate))
-            return immediate;
-
-        while (stack.Count > 0)
-        {
-            var frame = stack.Peek();
-            var pushed = false;
-
-            if (frame.TargetList is { } targetList)
-            {
-                var sourceList = frame.SourceList!;
-                while (frame.Index < frame.SourceCount)
-                {
-                    var i = frame.Index++;
-                    var item = sourceList[i];
-                    if (item is Undefined)
-                        continue;
-
-                    if (i < targetList.Count && targetList[i] is not Undefined)
-                    {
-                        var targetItem = targetList[i];
-                        if (IsContainer(targetItem) && IsContainer(item))
-                        {
-                            if (Step(targetItem, item, frame, i, out var merged))
-                            {
-                                pushed = true;
-                                break;
-                            }
-
-                            targetList[i] = merged;
-                        }
-                        else
-                            targetList.Add(item);
-                    }
-                    else
-                        SetAt(targetList, i, item);
-                }
-
-                if (pushed)
-                    continue;
-
-                Finish(frame);
-                object listResult = targetList;
-                if (frame.ResultIsSet)
-                    listResult = ToSet(targetList);
-                else if (CountElements(targetList) > options.ListLimit)
-                {
-                    if (options.ThrowOnLimitExceeded)
-                        throw CreateListLimitExceededException(options.ListLimit);
-
-                    listResult = MarkOverflow(ArrayToObject(targetList), targetList.Count - 1);
-                }
-
-                Deliver(frame.Parent, frame.Slot, listResult);
-                continue;
-            }
-
-            var accumulator = frame.Accumulator!;
-            var keys = frame.SourceKeys!;
-            while (frame.Index < keys.Count)
-            {
-                var position = frame.Index++;
-                var key = keys[position];
-                // Read the value now, not when the walk started: an earlier nested merge may have updated it
-                // when the source is aliased elsewhere in the tree (qs reads source[key] in its reduce).
-                var sourceValue = frame.SourceValueAt(position);
-                if (accumulator.TryGetValue(key, out var existing))
-                {
-                    if (Step(existing, sourceValue, frame, key, out var merged))
-                    {
-                        pushed = true;
-                        break;
-                    }
-
-                    accumulator[key] = merged;
-                }
-                else
-                    accumulator[key] = sourceValue;
-
-                TrackKey(frame, key);
-            }
-
-            if (pushed)
-                continue;
-
-            Finish(frame);
-            Deliver(frame.Parent, frame.Slot, accumulator);
-        }
-
-        return result;
-
-        void Finish(MergeFrame frame)
-        {
-            stack.Pop();
-            if (frame.Tracked)
-                activePairs!.Remove(new ContainerPair(frame.OriginalTarget, frame.OriginalSource));
-        }
-
-        void Deliver(MergeFrame? parent, object? slot, object? value)
-        {
-            if (parent is null)
-            {
-                result = value;
-                return;
-            }
-
-            if (parent.TargetList is { } list)
-            {
-                list[(int)slot!] = value;
-                return;
-            }
-
-            parent.Accumulator![slot!] = value;
-            TrackKey(parent, slot!);
-        }
-
-        // Runs after a key of the source has been written into the accumulator.
-        void TrackKey(MergeFrame frame, object key)
-        {
-            var acc = frame.Accumulator!;
-            if (frame.SourceIsOverflow && !IsOverflow(acc))
-                MarkOverflow(acc, MaxNumericIndex(acc, frame.SourceMaxIndex));
-
-            if (IsOverflow(acc))
-            {
-                if (TryParseCanonicalIndex(key, out var overflowIndex))
-                {
-                    if (overflowIndex > GetOverflowMaxIndex(acc))
-                        MarkOverflow(acc, overflowIndex);
-                }
-                else if (frame.SourceIsOverflow && key is string generatedKey &&
-                         TryParseDecimalIndex(generatedKey, 19, out var generatedIndex) &&
-                         IsGeneratedIndex(frame.OriginalSource, generatedIndex))
-                {
-                    // An index generated past 2^53 - 1 keeps its provenance in the target, so later shifts move it.
-                    RecordGeneratedIndex(acc, generatedIndex);
-                    if (generatedIndex > GetOverflowMaxIndex(acc))
-                        MarkOverflow(acc, generatedIndex);
-                }
-            }
-
-            if (IsConflict(acc) && TryParseCanonicalIndex(key, out var conflictIndex) &&
-                conflictIndex > GetConflictIndex(acc))
-                MarkConflict(acc, conflictIndex);
-        }
-
-        // Merges what needs no walk and returns false with the result, or pushes a frame and returns true.
-        bool Step(object? currentTarget, object? currentSource, MergeFrame? parent, object? slot, out object? value)
-        {
-            if (IsFalsy(currentSource))
-            {
-                value = currentTarget;
-                return false;
-            }
-
-            if (!IsContainer(currentSource))
-            {
-                value = MergeScalar(currentTarget, currentSource!, options);
-                return false;
-            }
-
-            if (!IsContainer(currentTarget))
-            {
-                value = MergeIntoScalar(currentTarget, currentSource!, options);
-                return false;
-            }
-
-            var tracked = false;
-            if (activePairs is not null)
-            {
-                if (!activePairs.Add(new ContainerPair(currentTarget!, currentSource!)))
-                {
-                    // This pair is already being merged further up: a cycle brought it back.
-                    value = currentTarget;
-                    return false;
-                }
-
-                tracked = true;
-            }
-
-            MergeFrame frame;
-            var resultIsSet = false;
-            if (currentTarget is ISet<object?> targetSet && IsListLike(currentSource))
-            {
-                // Legacy QsNet set semantics: sets of maps merge position by position, anything else is a union.
-                var sourceItems = AsReadOnlyList(currentSource!);
-                if (!AllMapsOrUndefined(targetSet) || !AllMapsOrUndefined(sourceItems))
-                {
-                    if (tracked)
-                        activePairs!.Remove(new ContainerPair(currentTarget, currentSource!));
-                    var union = ToSet(MaterializeList(targetSet));
-                    foreach (var item in sourceItems)
-                        if (item is not Undefined)
-                            union.Add(item);
-                    value = union;
-                    return false;
-                }
-
-                resultIsSet = true;
-                frame = MergeFrame.ForLists(
-                    currentTarget,
-                    currentSource!,
-                    MaterializeList(targetSet),
-                    sourceItems,
-                    parent,
-                    slot
-                );
-            }
-            else if (IsListLike(currentTarget))
-            {
-                var targetList = AsMutableList(currentTarget!);
-                if (IsListLike(currentSource))
-                    frame = MergeFrame.ForLists(
-                        currentTarget!,
-                        currentSource!,
-                        targetList,
-                        AsReadOnlyList(currentSource!),
-                        parent,
-                        slot
-                    );
-                else
-                {
-                    var mergeTarget = ArrayToObject(targetList);
-                    // The list may have grown past its last conflict, so continue after its last index.
-                    if (IsConflict(currentTarget))
-                        MarkConflict(mergeTarget, targetList.Count - 1);
-                    frame = MapFrame(currentTarget!, (IDictionary)currentSource!, mergeTarget, parent, slot);
-                }
-            }
-            else
-            {
-                var accumulator = AsMutableMap((IDictionary)currentTarget!);
-                if (currentSource is IDictionary sourceMap)
-                    frame = MapFrame(currentTarget!, sourceMap, accumulator, parent, slot);
-                else
-                {
-                    // Object.keys() of a JavaScript array: the indices of its elements, skipping holes.
-                    var sourceList = AsReadOnlyList(currentSource!);
-                    var keys = new List<object>(sourceList.Count);
-                    var indices = new List<int>(sourceList.Count);
-                    for (var i = 0; i < sourceList.Count; i++)
-                        if (sourceList[i] is not Undefined)
-                        {
-                            keys.Add(IndexKey(i));
-                            indices.Add(i);
-                        }
-
-                    frame = MergeFrame.ForListIntoMap(
-                        currentTarget!,
-                        currentSource!,
-                        sourceList,
-                        accumulator,
-                        keys,
-                        indices,
-                        parent,
-                        slot
-                    );
-                }
-            }
-
-            frame.Tracked = tracked;
-            frame.ResultIsSet = resultIsSet;
-            stack.Push(frame);
-            value = null;
-            return true;
-        }
-    }
+    #region scalar merges
 
     private static HashSet<object?> ToSet(List<object?> list)
     {
@@ -851,39 +576,6 @@ internal static partial class Utils
             if (item is not Undefined)
                 set.Add(item);
         return set;
-    }
-
-    private static MergeFrame MapFrame(
-        object originalTarget,
-        IDictionary source,
-        Dictionary<object, object?> accumulator,
-        MergeFrame? parent,
-        object? slot
-    )
-    {
-        var keys = new List<object>(source.Count);
-        foreach (var key in source.Keys)
-            keys.Add(key);
-
-        var sourceIsOverflow = IsOverflow(source);
-        return MergeFrame.ForMap(
-            originalTarget,
-            source,
-            accumulator,
-            keys,
-            sourceIsOverflow,
-            sourceIsOverflow ? GetOverflowMaxIndex(source) : -1,
-            parent,
-            slot
-        );
-    }
-
-    private static bool AllMapsOrUndefined(IEnumerable items)
-    {
-        foreach (var item in items)
-            if (item is not IDictionary and not Undefined)
-                return false;
-        return true;
     }
 
     /// <summary>
@@ -986,21 +678,4 @@ internal static partial class Utils
     {
         public long MaxIndex;
     }
-}
-
-/// <summary>
-///     A (target, source) pair compared by reference, for the merge cycle guard.
-/// </summary>
-internal readonly struct ContainerPair(object target, object source) : IEquatable<ContainerPair>
-{
-    private readonly object _target = target;
-    private readonly object _source = source;
-
-    public bool Equals(ContainerPair other) =>
-        ReferenceEquals(_target, other._target) && ReferenceEquals(_source, other._source);
-
-    public override bool Equals(object? obj) => obj is ContainerPair other && Equals(other);
-
-    public override int GetHashCode() =>
-        unchecked(RuntimeHelpers.GetHashCode(_target) * 31 + RuntimeHelpers.GetHashCode(_source));
 }

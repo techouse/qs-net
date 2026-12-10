@@ -36,10 +36,10 @@ public class InputCopierTests
         var copy = copier.CopyRoot(new Dictionary<string, object?> { ["a"] = a, ["s1"] = shared });
         var copiedShared = copier.Copy(shared);
 
-        var copiedA = (IDictionary)copy["a"]!;
+        var copiedA = copy["a"].Should().BeAssignableTo<IDictionary>().Subject;
         copiedA.Should().NotBeSameAs(a);
         copiedA["self"].Should().BeSameAs(copiedA);
-        ((IDictionary)copiedA["b"]!)["a"].Should().BeSameAs(copiedA);
+        copiedA["b"].Should().BeAssignableTo<IDictionary>().Which["a"].Should().BeSameAs(copiedA);
         copiedShared.Should().BeSameAs(copy["s1"]);
         a.Should().HaveCount(2);
     }

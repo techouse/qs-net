@@ -70,10 +70,10 @@ internal sealed class InputCopier
                 foreach (DictionaryEntry entry in map)
                     targetMap[KeyOf(entry.Key)] = CopyShallow(entry.Value);
             }
-            else
+            else if (source is IEnumerable sequence)
             {
                 var targetList = (List<object?>)target;
-                foreach (var item in (IEnumerable)source)
+                foreach (var item in sequence)
                     targetList.Add(CopyShallow(item));
             }
         }
