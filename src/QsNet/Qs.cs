@@ -256,6 +256,8 @@ public static class Qs
                 continue;
 
             var decodedKey = options.DecodeKey(rawKey, options.Charset) ?? string.Empty;
+            if (options.DecodeDotInKeys)
+                decodedKey = Decoder.NormalizeEncodedDotCase(decodedKey);
             if (decodedKey.Length != 0)
                 pairs.Add((rawKey, decodedKey, kv.Value));
         }

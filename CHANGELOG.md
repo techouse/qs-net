@@ -1,3 +1,10 @@
+## Unreleased
+
+* [FIX] align key and value splitting with Node `qs` 6.17.2: a part splits on its first `=` when encoded brackets (`%5B`, `%5D`) come after it (`next=/search?filter%5Bname%5D=x` stays one value instead of becoming `next=/search?filter[name]`), and only a bracket group that opens before the first `=` lets `]=` end the key (`a[>=]=23`)
+* [FIX] a `[]` key without `=` (`a[]&a[]=1`) always combines, whatever `Duplicates` is set to
+* [FIX] recognize the `utf8` charset sentinels with lowercase percent escapes (`utf8=%e2%9c%93`, `utf8=%26%2310003%3b`)
+* [FIX] with `DecodeDotInKeys`, keys that differ only in the hex case of a `%2e`/`%2E` escape are the same key for `Duplicates`
+
 ## 1.7.0
 
 * [FEAT] add `Format.Whatwg` for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`, with UTF-8) output: spaces as `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded

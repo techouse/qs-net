@@ -107,6 +107,7 @@ internal static class Decoder
 
 #if NETSTANDARD2_0
         var tmp = options.IgnoreQueryPrefix ? str.TrimStart('?') : str;
+        var rawStr = tmp;
         // Only scan/replace when there's any percent-encoding in the string
         if (tmp.IndexOf('%') >= 0)
         {
@@ -117,6 +118,7 @@ internal static class Decoder
         var cleanStr = tmp;
 #else
         var tmp = options.IgnoreQueryPrefix ? str.TrimStart('?') : str;
+        var rawStr = tmp;
         // Only scan/replace when there's any percent-encoding in the string
         if (tmp.Contains('%'))
             tmp = tmp.Replace("%5B", "[", StringComparison.OrdinalIgnoreCase)
@@ -128,6 +130,21 @@ internal static class Decoder
         var limit = options.ParameterLimit == int.MaxValue ? (int?)null : options.ParameterLimit;
         var parts = CollectNonEmptyParts(cleanStr, options.Delimiter);
 
+        // Only a literal `]=` still ends the key after the first `=`; splitting the raw string is deferred to the
+        // rare part that needs it, like qs `hasLiteralBracketEquals`.
+        List<string>? rawParts = null;
+        var rawIsCleaned = ReferenceEquals(rawStr, cleanStr);
+
+        bool HasLiteralBracketEquals(int index)
+        {
+            if (rawIsCleaned)
+                return true;
+
+            rawParts ??= CollectNonEmptyParts(rawStr, options.Delimiter);
+            return rawParts.Count != parts.Count
+                   || ContainsOrdinal(rawParts[index], "]=");
+        }
+
         var obj = new Dictionary<string, object?>(parts.Count);
         var skipIndex = -1; // Keep track of where the utf8 sentinel was found
         var charset = options.Charset;
@@ -136,10 +153,13 @@ internal static class Decoder
             for (var i = 0; i < parts.Count; i++)
                 if (parts[i].StartsWith("utf8=", StringComparison.Ordinal))
                 {
+                    // Percent escapes are case-insensitive, so the sentinel matches in either hex case.
                     charset = parts[i] switch
                     {
-                        var p when p == Sentinel.Charset.GetEncoded() => Encoding.UTF8,
-                        var p when p == Sentinel.Iso.GetEncoded() => Latin1Encoding,
+                        var p when string.Equals(p, Sentinel.Charset.GetEncoded(), StringComparison.OrdinalIgnoreCase) =>
+                            Encoding.UTF8,
+                        var p when string.Equals(p, Sentinel.Iso.GetEncoded(), StringComparison.OrdinalIgnoreCase) =>
+                            Latin1Encoding,
                         _ => charset
                     };
                     skipIndex = i;
@@ -159,31 +179,44 @@ internal static class Decoder
                 break;
 
             var part = parts[i];
+            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens before the first `=`.
+            var equalsPos = part.IndexOf('=');
             var bracketEqualsPos = part.IndexOf("]=", StringComparison.Ordinal);
-            var pos = bracketEqualsPos == -1 ? part.IndexOf('=') : bracketEqualsPos + 1;
+            var pos = bracketEqualsPos == -1
+                      || bracketEqualsPos + 1 == equalsPos
+                      || (part.LastIndexOf('[', equalsPos) == -1 && !HasLiteralBracketEquals(i))
+                ? equalsPos
+                : bracketEqualsPos + 1;
+
+            // An empty key is skipped before the decoder runs.
+            if (pos == 0)
+                continue;
 
             string key;
-            var rawKey = string.Empty;
             object? value;
 
+            // `[]` belongs to the key, so look for it at the split point, not anywhere in the part.
+            var keyEnd = pos == -1 ? part.Length : pos;
+            var isBracketArrayKey = keyEnd > 1 && part[keyEnd - 2] == '[' && part[keyEnd - 1] == ']';
+
             if (pos == -1)
-            {
                 key = options.DecodeKey(part, charset) ?? string.Empty;
-                if (key.Length == 0)
-                    continue;
-            }
             else
             {
 #if NETSTANDARD2_0
-                rawKey = part.Substring(0, pos);
-                key = options.DecodeKey(rawKey, charset) ?? string.Empty;
+                key = options.DecodeKey(part.Substring(0, pos), charset) ?? string.Empty;
 #else
-                rawKey = part[..pos];
-                key = options.DecodeKey(rawKey, charset) ?? string.Empty;
+                key = options.DecodeKey(part[..pos], charset) ?? string.Empty;
 #endif
-                if (key.Length == 0)
-                    continue;
             }
+
+            if (key.Length == 0)
+                continue;
+
+            // The decoder cannot tell `%2e` from `%2E`, and ParseObject decodes both, so give each one spelling
+            // for `Duplicates` (qs does the same for decodeDotInKeys).
+            if (options.DecodeDotInKeys)
+                key = NormalizeEncodedDotCase(key);
 
             accepted++;
             if (accepted > limit)
@@ -195,8 +228,6 @@ internal static class Decoder
                 break;
             }
 
-            // `[]` belongs to the key, so look for it at the split point.
-            var isBracketArrayKey = pos != -1 && rawKey.EndsWith("[]", StringComparison.Ordinal);
             var hadExisting = obj.TryGetValue(key, out var existingVal);
             if (pos == -1)
                 value = options.StrictNullHandling ? null : "";
@@ -268,8 +299,25 @@ internal static class Decoder
         return obj;
     }
 
+    private static bool ContainsOrdinal(string value, string part) =>
+#if NETSTANDARD2_0
+        value.IndexOf(part, StringComparison.Ordinal) >= 0;
+#else
+        value.Contains(part, StringComparison.Ordinal);
+#endif
+
     /// <summary>
-    ///     Splits the query string by delimiter and keeps only tokens with non-empty raw keys.
+    ///     Writes every <c>%2e</c> escape of a decoded key as <c>%2E</c>.
+    /// </summary>
+    internal static string NormalizeEncodedDotCase(string key) =>
+#if NETSTANDARD2_0
+        !ContainsOrdinal(key, "%2e") ? key : key.Replace("%2e", "%2E");
+#else
+        ContainsOrdinal(key, "%2e") ? key.Replace("%2e", "%2E", StringComparison.Ordinal) : key;
+#endif
+
+    /// <summary>
+    ///     Splits the query string by delimiter and drops the empty tokens.
     /// </summary>
     private static List<string> CollectNonEmptyParts(string input, IDelimiter delimiter) =>
         delimiter switch
@@ -302,7 +350,7 @@ internal static class Decoder
                 : input.IndexOf(delimiter, start, StringComparison.Ordinal);
 
             var end = next >= 0 ? next : input.Length;
-            if (end > start && HasNonEmptyRawKey(input, start, end))
+            if (end > start)
                 parts.Add(input.Substring(start, end - start));
 
             if (next < 0)
@@ -386,38 +434,13 @@ internal static class Decoder
 
         foreach (var part in parts)
         {
-            if (!HasNonEmptyRawKey(part))
+            if (part.Length == 0)
                 continue;
 
             outParts.Add(part);
         }
 
         return outParts;
-    }
-
-    /// <summary>
-    ///     Determines whether a raw query-string token contains a non-empty key portion.
-    /// </summary>
-    /// <param name="part">The raw token (for example <c>key=value</c>).</param>
-    /// <returns>
-    ///     <see langword="true" /> when the key portion is non-empty; otherwise <see langword="false" />.
-    /// </returns>
-    private static bool HasNonEmptyRawKey(string part) => HasNonEmptyRawKey(part, 0, part.Length);
-
-    private static bool HasNonEmptyRawKey(string input, int start, int end)
-    {
-        if (end <= start)
-            return false;
-
-        var bracketEqualsPos = input.IndexOf("]=", start, end - start, StringComparison.Ordinal);
-        var pos = bracketEqualsPos == -1
-            ? input.IndexOf('=', start, end - start)
-            : bracketEqualsPos + 1;
-
-        if (pos >= 0)
-            pos -= start;
-
-        return pos != 0;
     }
 
     /// <summary>
