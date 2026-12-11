@@ -15,7 +15,7 @@
 * [CHORE] update the comparison baseline to `qs` 6.17.1 and add 6.17.1 parity regression coverage
 * [CHORE] build with the .NET 11 SDK and C# 15 (`global.json`, `LangVersion` 15 in `Directory.Build.props`); the package targets are unchanged (`net10.0` and `netstandard2.0`; `QsNet.AspNetCore` `net10.0` only)
 * [CHORE] run the test suites on .NET 10 and .NET 11, and add a `net11.0` consumer smoke test
-* [CHORE] use C# 15 collection expression arguments (`[with(capacity), .. items]`) where a pre-sized list was filled by a loop, and apply other Rider/ReSharper simplifications (primary constructors, `init` accessors, list patterns, UTF-8 literals in tests)
+* [CHORE] use C# 15 collection expression arguments (`[with(capacity), .. items]`) where a pre-sized list was filled by a loop, and apply other Rider/ReSharper simplifications (primary constructors, `init` accessors, merged patterns, UTF-8 literals in tests)
 * [CHORE] update dependencies: `System.Text.Json` 11.0.1 (`QsNet.RestSharp` on `netstandard2.0`), SourceLink 11.0.101, and the test and benchmark tooling (Microsoft.NET.Test.Sdk 18.13.0, xunit.runner.visualstudio 4.0.2, coverlet.collector 10.1.1, Refit 18.2.0, BenchmarkDotNet 0.15.8)
 * [DOCS] document `qs` 6.17.1 parity, `Format.Whatwg`, and the D4/D6/D9/D10 decisions
 
