@@ -8,7 +8,7 @@ namespace QsNet.Internal;
 
 /// <summary>
 ///     Formats binary floating-point numbers like JavaScript <c>Number.prototype.toString()</c> (ECMAScript
-///     <c>Number::toString</c>): the shortest digits that round-trip, plain notation for 1e-7 &lt;= |x| &lt; 1e21,
+///     <c>Number::toString</c>): the shortest digits that round-trip, plain notation for 1e-6 &lt;= |x| &lt; 1e21,
 ///     otherwise an exponent with a lower-case <c>e</c> and an explicit sign (<c>1e+21</c>, <c>1e-7</c>), no
 ///     trailing <c>.0</c>, <c>0</c> for negative zero, and <c>NaN</c>, <c>Infinity</c>, <c>-Infinity</c>.
 ///     The output never depends on the current culture.
@@ -54,17 +54,26 @@ internal static class JsNumber
     private static string ShortestRoundTrip(double value)
     {
 #if NETSTANDARD2_0
-        // .NET Framework's "R" is not always the shortest round-trip form. The correctly rounded form with the fewest
-        // digits that parses back to the same value is. A normal double needs at least 15 digits; a subnormal one
-        // has fewer significant bits, so its search starts at one digit.
+        // .NET Framework's "R" is not always the shortest round-trip form. Search for the fewest digits that parse
+        // back to the same value instead. A normal double needs at least 15 digits; a subnormal one has fewer
+        // significant bits, so its search starts at one digit.
         for (var precision = value < MinNormalDouble ? 1 : 15; precision < 17; precision++)
         {
-            var candidate = value.ToString("G" + precision, CultureInfo.InvariantCulture);
-            if (double.Parse(candidate, NumberStyles.Float, CultureInfo.InvariantCulture).Equals(value))
-                return candidate;
+            var nearest = value.ToString("E" + (precision - 1), CultureInfo.InvariantCulture);
+            if (!double.TryParse(nearest, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+                continue;
+            if (parsed.Equals(value))
+                return nearest;
+
+            // At a power of two the values that round to this double reach further on one side than the other, so
+            // the nearest decimal can miss while its neighbour on the far side still round-trips.
+            var neighbour = Neighbour(nearest, parsed < value);
+            if (double.TryParse(neighbour, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) &&
+                parsed.Equals(value))
+                return neighbour;
         }
 
-        return value.ToString("G17", CultureInfo.InvariantCulture);
+        return value.ToString("E16", CultureInfo.InvariantCulture);
 #else
         return value.ToString("R", CultureInfo.InvariantCulture);
 #endif
@@ -75,19 +84,46 @@ internal static class JsNumber
 #if NETSTANDARD2_0
         for (var precision = value < MinNormalFloat ? 1 : 6; precision < 9; precision++)
         {
-            var candidate = value.ToString("G" + precision, CultureInfo.InvariantCulture);
-            if (float.Parse(candidate, NumberStyles.Float, CultureInfo.InvariantCulture).Equals(value))
-                return candidate;
+            var nearest = value.ToString("E" + (precision - 1), CultureInfo.InvariantCulture);
+            if (!float.TryParse(nearest, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+                continue;
+            if (parsed.Equals(value))
+                return nearest;
+
+            var neighbour = Neighbour(nearest, parsed < value);
+            if (float.TryParse(neighbour, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) &&
+                parsed.Equals(value))
+                return neighbour;
         }
 
-        return value.ToString("G9", CultureInfo.InvariantCulture);
+        return value.ToString("E8", CultureInfo.InvariantCulture);
 #else
         return value.ToString("R", CultureInfo.InvariantCulture);
 #endif
     }
 
+#if NETSTANDARD2_0
     /// <summary>
-    ///     Lays out a positive, finite, invariant-culture number (<c>123.45</c>, <c>1E+20</c>, <c>1.5E-07</c>) by the
+    ///     The decimal one unit in the last digit above (<paramref name="up" />) or below an invariant-culture
+    ///     <c>E</c>-format number such as <c>5.684341886080801E-014</c>, written as digits and an exponent
+    ///     (<c>5684341886080802E-29</c>).
+    /// </summary>
+    private static string Neighbour(string scientific, bool up)
+    {
+        var e = scientific.IndexOf('E');
+        var dot = scientific.IndexOf('.');
+        var fractionDigits = dot < 0 ? 0 : e - dot - 1;
+        var mantissa = long.Parse(scientific.Substring(0, e).Replace(".", ""), CultureInfo.InvariantCulture);
+        var exponent = int.Parse(scientific.Substring(e + 1), NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture) - fractionDigits;
+        return (up ? mantissa + 1 : mantissa - 1).ToString(CultureInfo.InvariantCulture) + "E" +
+               exponent.ToString(CultureInfo.InvariantCulture);
+    }
+
+#endif
+    /// <summary>
+    ///     Lays out a positive, finite, invariant-culture number (<c>123.45</c>, <c>1E+20</c>, <c>1.5E-007</c>,
+    ///     <c>15E-8</c>) by the
     ///     ECMAScript <c>Number::toString</c> rules.
     /// </summary>
     private static string Layout(string invariant)

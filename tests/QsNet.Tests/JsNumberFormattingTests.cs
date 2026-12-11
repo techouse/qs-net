@@ -34,6 +34,8 @@ public class JsNumberFormattingTests
     [InlineData(1.2345e-7, "1.2345e-7")]
     [InlineData(-1.5e-7, "-1.5e-7")]
     [InlineData(5e-324, "5e-324")]
+    // 2^-44: at a power of two the nearest 16-digit decimal does not round-trip, but its upper neighbour does.
+    [InlineData(5.684341886080802e-14, "5.684341886080802e-14")]
     [InlineData(2.0, "2")]
     [InlineData(100.0, "100")]
     [InlineData(0.1, "0.1")]
@@ -67,6 +69,9 @@ public class JsNumberFormattingTests
     [InlineData(3.4028235e38f, "3.4028235e+38")]
     [InlineData(1e-7f, "1e-7")]
     [InlineData(1.5e-6f, "0.0000015")]
+    // 2^87, a power of two whose shortest form is not the nearest 8-digit decimal.
+    [InlineData(1.5474251e26f, "1.5474251e+26")]
+    [InlineData(1e-45f, "1e-45")]
     [InlineData(float.NaN, "NaN")]
     [InlineData(float.NegativeInfinity, "-Infinity")]
     public void FormatsFloatsWithTheirOwnShortestDigits(float value, string expected)
@@ -126,6 +131,15 @@ public class JsNumberFormattingTests
 
         Qs.Encode(data, new EncodeOptions { Sort = (a, b) => string.CompareOrdinal(a?.ToString(), b?.ToString()) })
             .Should().Be("100000000000000000000=x&2.5=y");
+    }
+
+    [Fact]
+    public void FormatsFloatKeysAndCommaListItems()
+    {
+        var data = new Hashtable { [0.1f] = new List<object?> { 0.1f, 1e20f } };
+
+        Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false })
+            .Should().Be("0.1=0.1,100000000000000000000");
     }
 
     [Fact]

@@ -783,7 +783,7 @@ Qs.Encode(
 ### Numbers
 
 `double` and `float` values are written like JavaScript `String(x)`, whatever the current culture: the shortest
-digits that round-trip, plain notation from `1e-7` up to `1e21`, otherwise a lower-case exponent with a sign.
+digits that round-trip, plain notation from `1e-6` up to `1e21`, otherwise a lower-case exponent with a sign.
 
 ```csharp
 Qs.Encode(
