@@ -872,7 +872,8 @@ internal static partial class Utils
             }
         }
 
-        InputCopier.FillSets(setFills);
+        if (setFills.Count > 0)
+            SetFiller.Fill(setFills, new HashSet<object>(visited.Values, ReferenceEqualityComparer.Instance).Contains);
         return top;
     }
 

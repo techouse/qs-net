@@ -225,9 +225,9 @@ internal static class Decoder
             }
 
             // qs `maybeMap` maps over any array, including one of another list type a custom decoder returned.
+            // A byte[] is one scalar value, as in Utils.IsListLike.
             if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
-                value = value is IList values
-                    ? InterpretNumericEntitiesInList(values)
+                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values)
                     : InterpretNumericEntitiesIn(value);
 
             // Like qs `isArray(val) ? [val] : val`: a list (including one a custom decoder returned, of any list
@@ -237,7 +237,7 @@ internal static class Decoder
 
             // A comma list longer than the limit, or any list a custom decoder returned in comma mode, becomes an
             // overflow map (or throws), like qs `combine([], val)`, which copies the elements.
-            if (options.Comma && value is IList { Count: var count } longList && count > options.ListLimit)
+            if (options.Comma && value is IList { Count: var count } longList and not byte[] && count > options.ListLimit)
                 value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
 
             if (hadExisting)
@@ -374,8 +374,11 @@ internal static class Decoder
     ///     like qs <c>value ? interpretNumericEntities(String(value)) : value</c>; a nested list is joined with
     ///     commas first.
     /// </summary>
+    // qs applies String(): a byte[] joins its numbers like a Uint8Array, as QsNet did before.
     private static object? InterpretNumericEntitiesIn(object? value) =>
-        Utils.IsFalsy(value) ? value : Utils.InterpretNumericEntities(Utils.ToJsString(value));
+        Utils.IsFalsy(value)
+            ? value
+            : Utils.InterpretNumericEntities(value is byte[] bytes ? string.Join(",", bytes) : Utils.ToJsString(value));
 
     private static List<string> CollectNonEmptyEnumerableParts(IEnumerable<string> parts)
     {

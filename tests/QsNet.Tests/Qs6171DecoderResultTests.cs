@@ -302,6 +302,39 @@ public class Qs6171DecoderResultTests
     }
 
     [Fact]
+    public void ShouldNotApplyTheCommaListLimitToADecodedByteArray()
+    {
+        // Like Utils.IsListLike, a byte[] is one scalar value, not a list.
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 2,
+            ThrowOnLimitExceeded = true,
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value ? new byte[] { 1, 2, 3 } : Utils.Decode(value, charset)
+        };
+
+        // The final conversion materializes it as a list, as before; the bytes stay one value, not an overflow map.
+        Qs.Decode("a=x", options)["a"].Should().BeAssignableTo<System.Collections.IList>()
+            .Which.Cast<object>().Should().Equal((byte)1, (byte)2, (byte)3);
+    }
+
+    [Fact]
+    public void ShouldInterpretEntitiesInADecodedByteArrayAsOneValue()
+    {
+        // qs applies String() to a non-array value: a byte[] joins its numbers, like a Uint8Array.
+        var options = new DecodeOptions
+        {
+            Charset = Latin1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value ? new byte[] { 1, 2, 3 } : Utils.Decode(value, charset)
+        };
+
+        Qs.Decode("a=x", options)["a"].Should().Be("1,2,3");
+    }
+
+    [Fact]
     public void ShouldPushADecodedListAsOneBracketElement()
     {
         var options = new DecodeOptions

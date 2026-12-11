@@ -27,6 +27,7 @@ namespace QsNet.Internal;
 internal sealed class InputCopier(bool decoderResults = false)
 {
     private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<object> _created = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
     private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
 
@@ -75,6 +76,7 @@ internal sealed class InputCopier(bool decoderResults = false)
         };
         Utils.CopyMetadata(value, copy);
         _copies[value] = copy;
+        _created.Add(copy);
         _pending.Enqueue((value, copy));
         return copy;
     }
@@ -105,24 +107,7 @@ internal sealed class InputCopier(bool decoderResults = false)
             }
         }
 
-        FillSets(_setFills);
-    }
-
-    /// <summary>
-    ///     Adds the collected members to each copied set once every copy is populated: a set's comparer hashes a
-    ///     member when it is added, and may read its contents. A set is filled after the sets nested in it, which
-    ///     were reached later in the walk.
-    /// </summary>
-    internal static void FillSets(List<(HashSet<object?> Target, List<object?> Members)> fills)
-    {
-        for (var i = fills.Count - 1; i >= 0; i--)
-        {
-            var (target, members) = fills[i];
-            foreach (var member in members)
-                target.Add(member);
-        }
-
-        fills.Clear();
+        SetFiller.Fill(_setFills, _created.Contains);
     }
 
     private static bool HoldsOnlyPrimitives(object value) =>

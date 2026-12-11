@@ -156,4 +156,45 @@ public class InputCopierTests
         // The nested set is hashed by its size, so it must be filled before it goes into the outer set.
         copy.Contains(new HashSet<object?> { "one member" }).Should().BeTrue();
     }
+
+    [Fact]
+    public void ShouldFillASetAfterTheSetsItHoldsWhenTheyAreReachedFirst()
+    {
+        // The nested sets are list siblings reached before the set that holds them. Filled first, the outer set
+        // would see two empty copies, equal by size, and keep only one.
+        var comparer = new ContentComparer();
+        var one = new HashSet<object?>(comparer) { "a" };
+        var two = new HashSet<object?>(comparer) { "b", "c" };
+        var outer = new HashSet<object?>(comparer) { one, two };
+
+        var copy = new InputCopier(decoderResults: true).Copy(new List<object?> { one, two, outer })
+            .Should().BeOfType<List<object?>>().Subject;
+
+        var outerCopy = copy[2].Should().BeOfType<HashSet<object?>>().Subject;
+        outerCopy.Should().HaveCount(2);
+        outerCopy.Contains(copy[0]).Should().BeTrue();
+        outerCopy.Contains(copy[1]).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ShouldConvertASetAfterTheSetsItHoldsWhenAMapReachesThemLater()
+    {
+        // The final string-key conversion reaches the set at "x" before the map at "z" that also holds its members.
+        var comparer = new ContentComparer();
+        var one = new HashSet<object?>(comparer) { "a" };
+        var two = new HashSet<object?>(comparer) { "b", "c" };
+        var root = new Dictionary<object, object?>
+        {
+            ["x"] = new HashSet<object?>(comparer) { one, two },
+            ["z"] = new Dictionary<object, object?> { ["p"] = one, ["q"] = two }
+        };
+
+        var converted = Utils.ToStringKeyDeepNonRecursive(root);
+
+        var set = converted["x"].Should().BeOfType<HashSet<object?>>().Subject;
+        var holder = converted["z"].Should().BeOfType<Dictionary<string, object?>>().Subject;
+        set.Should().HaveCount(2);
+        set.Contains(holder["p"]).Should().BeTrue();
+        set.Contains(holder["q"]).Should().BeTrue();
+    }
 }
