@@ -212,4 +212,22 @@ public class InputCopierTests
         list[0].Should().BeOfType<HashSet<object?>>().Which.Should().Equal("a");
         list[0].Should().NotBeSameAs(nested);
     }
+
+    [Fact]
+    public void ShouldReuseAnEarlierCopyInsideASetFilledByALaterCopy()
+    {
+        // One copier serves every decoder result: a later set may hold a container an earlier Copy created.
+        var comparer = new ContentComparer();
+        var nested = new HashSet<object?>(comparer) { "a", "b" };
+        var shared = new List<object?> { nested };
+        var copier = new InputCopier(decoderResults: true);
+
+        var first = copier.Copy(shared).Should().BeOfType<List<object?>>().Subject;
+        var second = copier.Copy(new HashSet<object?>(comparer) { shared, "s" })
+            .Should().BeOfType<HashSet<object?>>().Subject;
+
+        second.Should().HaveCount(2);
+        second.Contains(first).Should().BeTrue();
+        first[0].Should().BeOfType<HashSet<object?>>().Which.Should().HaveCount(2);
+    }
 }

@@ -108,6 +108,8 @@ internal sealed class InputCopier(bool decoderResults = false)
         }
 
         SetFiller.Fill(_setFills, _created.Contains);
+        // Copies from this drain are complete and hold no set a later drain fills, so later fills skip them.
+        _created.Clear();
     }
 
     private static bool HoldsOnlyPrimitives(object value) =>
