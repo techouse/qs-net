@@ -780,6 +780,23 @@ Qs.Encode(
 // => "a=b;c=d"
 ```
 
+### Numbers
+
+`double` and `float` values are written like JavaScript `String(x)`, whatever the current culture: the shortest
+digits that round-trip, plain notation when `1e-6 <= |x| < 1e21`, otherwise a lower-case exponent with a sign.
+
+```csharp
+Qs.Encode(
+    new Dictionary<string, object?> { ["a"] = 1e20, ["b"] = 1e21, ["c"] = 1e-7, ["d"] = 2.0, ["e"] = 0.1f },
+    new EncodeOptions { Encode = false }
+);
+// => "a=100000000000000000000&b=1e+21&c=1e-7&d=2&e=0.1"
+```
+
+`NaN`, `Infinity` and `-Infinity` are written as in JavaScript, and `-0.0` as `0`. A `float` uses its own shortest
+digits (`0.1f` is `0.1`). Other numbers, such as `int`, `long` and `decimal`, use their invariant-culture text, so
+a `decimal` keeps its trailing zeros (`1.50m` is `1.50`).
+
 ### Dates
 
 By default, `DateTime` is serialized using `ToString()` in ISO 8601 format.
@@ -1024,7 +1041,6 @@ These .NET-specific differences also predate v6.17.1 and are unchanged:
   to the same name are combined, as for any `IEnumerable<KeyValuePair<string?, object?>>`: `{ "a": "one", "%61":
   "two" }` decodes to `{ "a": ["one", "two"] }`. Other `IDictionary` types are taken as structured input, keys
   unchanged, like a JavaScript object passed to Node `qs`.
-- **Numbers are formatted by .NET** when encoding (`1E+20`, where JavaScript writes `100000000000000000000`).
 
 A list a custom decoder returns for several keys is compacted once for all of them: when a sparse index is merged
 into it, every key sees the compacted list, where Node `qs` compacts only the first place it reaches and leaves the

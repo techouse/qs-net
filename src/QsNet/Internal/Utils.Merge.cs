@@ -319,6 +319,8 @@ internal static partial class Utils
         {
             string s => s,
             bool b => b ? "true" : "false",
+            double d => JsNumber.Format(d),
+            float f => JsNumber.Format(f),
             IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
             _ => value.ToString() ?? string.Empty
         };
@@ -393,6 +395,8 @@ internal static partial class Utils
             null or Undefined => string.Empty,
             string s => s,
             bool b => b ? "true" : "false",
+            double d => JsNumber.Format(d),
+            float f => JsNumber.Format(f),
             IDictionary => "[object Object]",
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             _ => value.ToString() ?? string.Empty

@@ -58,7 +58,8 @@ string qs = Qs.Encode(new Dictionary<string, object?>
 - **Compatibility:** Decoding follows Node `qs` v6.17.1, including its list-limit and merge rules. `Qs.Decode` copies
   structured `IDictionary` input (and containers returned by a custom decoder) before merging, so caller-owned
   dictionaries and lists are never modified. See [Decoding](docs/decoding.md) for the full rules and the documented
-  divergences.
+  divergences. Encoding writes `double` and `float` values like JavaScript `String(x)`, whatever the current culture:
+  `1e20` as `100000000000000000000`, `2.0` as `2`, `1e-7` as `1e-7`.
 - **Interop:** Exposes knobs similar to qs (filters, sorters, custom encoders/decoders) to make migrations
   straightforward.
 

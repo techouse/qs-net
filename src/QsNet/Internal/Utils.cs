@@ -188,8 +188,7 @@ internal static partial class Utils
         {
             bool boolean => boolean ? "true" : "false",
             byte[] bytes => encoding.GetString(bytes),
-            IEnumerable and not string => ToJsString(value),
-            _ => value?.ToString()
+            _ => ToJsString(value)
         };
 
         if (string.IsNullOrEmpty(str))
@@ -925,7 +924,7 @@ internal static partial class Utils
     /// </summary>
     /// <param name="key">The key to stringify.</param>
     /// <returns>The key as a string, or an empty string when the key is null.</returns>
-    private static string StringifyKey(object? key) => key?.ToString() ?? string.Empty;
+    private static string StringifyKey(object? key) => key is null ? string.Empty : ToKeyString(key);
 }
 
 /// <summary>
