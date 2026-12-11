@@ -64,12 +64,12 @@ internal static class SetFiller
                 _stack.Push((node, ChildrenOf(node)));
         }
 
+        // Every container a walk creates is a map, a list or a set.
         private IEnumerator ChildrenOf(object node) => node switch
         {
             _ when pending.TryGetValue(node, out var members) => members.GetEnumerator(),
             IDictionary map => map.Values.GetEnumerator(),
-            IEnumerable items and not string => items.GetEnumerator(),
-            _ => Array.Empty<object>().GetEnumerator()
+            _ => ((IEnumerable)node).GetEnumerator()
         };
     }
 }

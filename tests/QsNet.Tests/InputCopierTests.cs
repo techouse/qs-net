@@ -197,4 +197,19 @@ public class InputCopierTests
         set.Contains(holder["p"]).Should().BeTrue();
         set.Contains(holder["q"]).Should().BeTrue();
     }
+
+    [Fact]
+    public void ShouldFillASetReachedThroughAListBeforeTheSetHoldingTheList()
+    {
+        var comparer = new ContentComparer();
+        var nested = new HashSet<object?>(comparer) { "a" };
+        var outer = new HashSet<object?>(comparer) { new List<object?> { nested, null, "s" } };
+
+        var copy = new InputCopier(decoderResults: true).Copy(outer).Should().BeOfType<HashSet<object?>>().Subject;
+
+        var list = copy.Should().ContainSingle().Which.Should().BeOfType<List<object?>>().Subject;
+        list.Should().HaveCount(3);
+        list[0].Should().BeOfType<HashSet<object?>>().Which.Should().Equal("a");
+        list[0].Should().NotBeSameAs(nested);
+    }
 }
