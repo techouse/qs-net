@@ -1,4 +1,6 @@
+#if NETSTANDARD2_0
 using System;
+#endif
 using System.Globalization;
 using System.Text;
 
@@ -134,10 +136,13 @@ internal static class JsNumber
 
         if (k <= n && n <= 21)
             return digits.Append('0', n - k).ToString();
-        if (0 < n && n <= 21)
-            return digits.Insert(n, '.').ToString();
-        if (-6 < n && n <= 0)
-            return digits.Insert(0, "0." + new string('0', -n)).ToString();
+        switch (n)
+        {
+            case > 0 and <= 21:
+                return digits.Insert(n, '.').ToString();
+            case > -6 and <= 0:
+                return digits.Insert(0, "0." + new string('0', -n)).ToString();
+        }
 
         if (k > 1)
             digits.Insert(1, '.');
