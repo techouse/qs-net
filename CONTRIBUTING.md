@@ -9,7 +9,8 @@ Please read this guide before contributing.
 
 ## Supported toolchain
 
-- **.NET SDK:** 11.0+ (pinned by `global.json`; the packages target `net10.0` and `netstandard2.0`)
+- **.NET SDK:** 11.0+ (pinned by `global.json`; the packages target `net10.0` and `netstandard2.0`, except
+  `QsNet.AspNetCore`, which targets `net10.0` only)
 - **C#:** 15 (set once in `Directory.Build.props`)
 - **Runtimes for tests:** the test projects target `net10.0` and `net11.0`; with only .NET 11 installed, the `net10.0`
   tests roll forward to it (`tests/Directory.Build.props`)

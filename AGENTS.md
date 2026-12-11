@@ -18,7 +18,7 @@ dotnet watch test                 # iterate with live test reruns
 dotnet format                     # apply EditorConfig-driven formatting
 ```
 Run commands from the repo root to target `QsNet.sln`. Building needs the .NET 11 SDK (`global.json`, C# 15); the
-packages target `net10.0` and `netstandard2.0`, and the tests run on `net10.0` and `net11.0`.
+packages target `net10.0` and `netstandard2.0` (`QsNet.AspNetCore`: `net10.0` only), and the tests run on `net10.0` and `net11.0`.
 
 ## Coding Style & Naming Conventions
 - Follow `.editorconfig`: 4 spaces, `var` when type is evident, expression-bodied members for concise methods.

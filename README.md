@@ -91,7 +91,7 @@ RestEase's built-in `[RawQueryString]` parameter as shown below.
 
 - **Platforms:** Windows, Linux, macOS (cross-platform, no native dependencies)
 - **Building from source:** needs the .NET 11 SDK (`global.json`); the code uses C# 15 while the packages keep
-  targeting `net10.0` and `netstandard2.0`.
+  their targets: `net10.0` and `netstandard2.0`, except `QsNet.AspNetCore`, which targets `net10.0` only.
 
 ---
 
