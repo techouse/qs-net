@@ -20,13 +20,17 @@ jobs:
       - name: Set up .NET SDK
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          # The .NET 11 SDK loads the projects (C# 15); docfx itself may run on .NET 10.
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - name: Install DocFX
         id: docfx-cache
         uses: actions/cache@v6
         with:
           path: ~/.dotnet/tools
-          key: docfx-${{ runner.os }}-v3
+          # Bumped for C# 15: an older cached docfx may not read it.
+          key: docfx-${{ runner.os }}-v4
       - name: dotnet tool install docfx
         if: steps.docfx-cache.outputs.cache-hit != 'true'
         run: dotnet tool install -g docfx

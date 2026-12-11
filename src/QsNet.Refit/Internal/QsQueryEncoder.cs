@@ -61,11 +61,11 @@ internal static class QsQueryEncoder
             start = next + actualDelimiter.Length;
         }
 
-        return pairs.ToArray();
+        return [.. pairs];
     }
 
     private static object? NormalizeValue(object? value) =>
-        NormalizeValue(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
+        NormalizeValue(value, [with(ReferenceEqualityComparer.Instance)]);
 
     private static object? NormalizeValue(object? value, HashSet<object> activePath)
     {

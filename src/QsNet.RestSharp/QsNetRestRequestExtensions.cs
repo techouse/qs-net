@@ -81,7 +81,7 @@ public static class QsNetRestRequestExtensions
     }
 
     private static object? NormalizeValue(object? value) =>
-        NormalizeValue(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
+        NormalizeValue(value, [with(ReferenceEqualityComparer.Instance)]);
 
     private static object? NormalizeValue(object? value, HashSet<object> activePath)
     {

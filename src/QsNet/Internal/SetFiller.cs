@@ -34,7 +34,7 @@ internal static class SetFiller
 
     private sealed class Walk(Dictionary<object, List<object?>> pending, Func<object, bool> isOwned)
     {
-        private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<object> _seen = [with(ReferenceEqualityComparer.Instance)];
         private readonly Stack<(object Node, IEnumerator Children)> _stack = new();
 
         public void From(object root)

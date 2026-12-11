@@ -44,7 +44,7 @@ public static class Qs
             );
 
         if (input is null or string { Length: 0 } or IDictionary { Count: 0 })
-            return new Dictionary<string, object?>();
+            return [];
 
         // parse the raw pairs (string-keyed)
         var tempObj = input switch
@@ -53,13 +53,13 @@ public static class Qs
             IEnumerable<KeyValuePair<string?, object?>> gen => ConvertEnumerableKeyValueInput(gen, opts),
             // Merging updates containers in place, so work on a copy of the caller's containers.
             IDictionary dict => new InputCopier().CopyRoot(dict),
-            _ => new Dictionary<string, object?>()
+            _ => []
         };
 
         var decodeFromString = input is string;
 
         if (tempObj.Count == 0)
-            return new Dictionary<string, object?>();
+            return [];
 
         var structuredScan = StructuredKeyScan.Empty;
         if (decodeFromString)
@@ -171,8 +171,8 @@ public static class Qs
             if (splitAt < 0)
                 continue;
 
-            structuredRoots ??= new HashSet<string>(StringComparer.Ordinal);
-            structuredKeys ??= new HashSet<string>(StringComparer.Ordinal);
+            structuredRoots ??= [with(StringComparer.Ordinal)];
+            structuredKeys ??= [with(StringComparer.Ordinal)];
             structuredKeys.Add(key);
 
             structuredRoots.Add(splitAt == 0 ? LeadingStructuredRoot(key, options) : key.Substring(0, splitAt));
@@ -318,12 +318,10 @@ public static class Qs
         var obj = data switch
         {
             Dictionary<string, object?> dict => dict,
-            IDictionary<string, object?> genericDict => new Dictionary<string, object?>(
-                genericDict
-            ),
+            IDictionary<string, object?> genericDict => [with(genericDict)],
             IDictionary map => Utils.ConvertDictionaryToStringKeyed(map),
             IEnumerable en and not string => CreateIndexDictionary(en),
-            _ => new Dictionary<string, object?>()
+            _ => []
         };
 
         if (obj.Count == 0)
@@ -339,10 +337,7 @@ public static class Qs
                     var filtered = ff.Function(string.Empty, obj);
                     obj = filtered switch
                     {
-                        IDictionary<string, object?> genericFiltered => new Dictionary<
-                            string,
-                            object?
-                        >(genericFiltered),
+                        IDictionary<string, object?> genericFiltered => [with(genericFiltered)],
                         IDictionary m => Utils.ConvertDictionaryToStringKeyed(m),
                         _ => obj
                     };
@@ -356,7 +351,7 @@ public static class Qs
 
             case IterableFilter wl:
                 objKeys = wl.Iterable is ICollection collection
-                    ? new List<object?>(collection.Count)
+                    ? [with(collection.Count)]
                     : [];
 
                 foreach (var item in wl.Iterable)
@@ -368,9 +363,7 @@ public static class Qs
         // Default keys if filter didn't provide
         if (objKeys is null)
         {
-            objKeys = new List<object?>(obj.Count);
-            foreach (var k in obj.Keys)
-                objKeys.Add(k);
+            objKeys = [with(obj.Count), .. obj.Keys];
         }
 
         // Optional sort

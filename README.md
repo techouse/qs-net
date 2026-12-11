@@ -79,6 +79,7 @@ RestEase's built-in `[RawQueryString]` parameter as shown below.
 
 | Runtime        | Version  | CI Coverage                   | Status    |
 |----------------|----------|-------------------------------|-----------|
+| .NET           | 11 (STS) | Full CI                       | Supported |
 | .NET           | 10 (LTS) | Full CI                       | Supported |
 | .NET           | 9 (STS)  | Consumer smoke test           | Supported |
 | .NET           | 8 (LTS)  | Consumer smoke test           | Supported |
@@ -89,6 +90,8 @@ RestEase's built-in `[RawQueryString]` parameter as shown below.
 | .NET Framework | 4.6.1+   | Smoke test (4.6.1, 4.8.1)     | Supported |
 
 - **Platforms:** Windows, Linux, macOS (cross-platform, no native dependencies)
+- **Building from source:** needs the .NET 11 SDK (`global.json`); the code uses C# 15 while the packages keep
+  targeting `net10.0` and `netstandard2.0`.
 
 ---
 

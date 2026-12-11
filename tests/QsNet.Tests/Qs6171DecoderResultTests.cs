@@ -361,7 +361,7 @@ public class Qs6171DecoderResultTests
 
         var decoded = Qs.Decode("a=s&a[0]=x", options);
 
-        decoded["a"].Should().BeAssignableTo<ISet<object?>>().Which.Should().BeEquivalentTo(new[] { "x" });
+        decoded["a"].Should().BeAssignableTo<ISet<object?>>().Which.Should().BeEquivalentTo(["x"]);
     }
 
     private sealed class CountingSequence(int count) : IEnumerable<object?>

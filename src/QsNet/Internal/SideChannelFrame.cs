@@ -10,7 +10,7 @@ namespace QsNet.Internal;
 /// </summary>
 internal sealed class SideChannelFrame
 {
-    private readonly HashSet<object> _active = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<object> _active = [with(ReferenceEqualityComparer.Instance)];
 
     /// <summary>
     ///     Marks an object as active in the current traversal path.

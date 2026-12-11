@@ -3305,11 +3305,11 @@ public class UtilsTests
         var target = new List<object?> { new HashSet<object?> { "a" } };
         var source = new List<object?> { new List<object?> { "b" } };
 
-        var result = Utils.Merge(target, source, new DecodeOptions(), new HashSet<ContainerPair>());
+        var result = Utils.Merge(target, source, new DecodeOptions(), []);
 
         var list = result.Should().BeAssignableTo<IList<object?>>().Subject;
         list.Should().HaveCount(1);
-        list[0].Should().BeAssignableTo<ISet<object?>>().Which.Should().BeEquivalentTo(new[] { "a", "b" });
+        list[0].Should().BeAssignableTo<ISet<object?>>().Which.Should().BeEquivalentTo(["a", "b"]);
     }
 
     [Fact]

@@ -291,9 +291,9 @@ internal static class Decoder
         var delimiterLength = delimiter.Length;
         var singleCharDelimiter = delimiterLength == 1;
         var delimiterChar = singleCharDelimiter ? delimiter[0] : '\0';
-        var parts = singleCharDelimiter
-            ? new List<string>(CountCharOccurrences(input, delimiterChar) + 1)
-            : new List<string>();
+        List<string> parts = singleCharDelimiter
+            ? [with(CountCharOccurrences(input, delimiterChar) + 1)]
+            : [];
 
         while (true)
         {
@@ -383,9 +383,9 @@ internal static class Decoder
 
     private static List<string> CollectNonEmptyEnumerableParts(IEnumerable<string> parts)
     {
-        var outParts = parts is ICollection<string> collection
-            ? new List<string>(collection.Count)
-            : new List<string>();
+        List<string> outParts = parts is ICollection<string> collection
+            ? [with(collection.Count)]
+            : [];
 
         foreach (var part in parts)
         {

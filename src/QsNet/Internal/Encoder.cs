@@ -264,7 +264,7 @@ internal static class Encoder
                             List<object?> itemsForJoin;
                             if (frame.CompactNulls)
                             {
-                                itemsForJoin = new List<object?>(commaItems.Count);
+                                itemsForJoin = [with(commaItems.Count)];
                                 foreach (var item in commaItems)
                                     if (item is not null)
                                         itemsForJoin.Add(item);
@@ -315,17 +315,17 @@ internal static class Encoder
                                     objKeys = MaterializeObjectList(map.Keys);
                                     break;
                                 case Array arr:
-                                    objKeys = new List<object?>(arr.Length);
+                                    objKeys = [with(arr.Length)];
                                     for (var i = 0; i < arr.Length; i++) objKeys.Add(i);
                                     break;
                                 case IList list:
-                                    objKeys = new List<object?>(list.Count);
+                                    objKeys = [with(list.Count)];
                                     for (var i = 0; i < list.Count; i++) objKeys.Add(i);
                                     break;
                                 default:
                                     if (frame is { IsSeq: true, SeqList: not null })
                                     {
-                                        objKeys = new List<object?>(frame.SeqList.Count);
+                                        objKeys = [with(frame.SeqList.Count)];
                                         for (var i = 0; i < frame.SeqList.Count; i++) objKeys.Add(i);
                                     }
                                     else
@@ -513,7 +513,7 @@ internal static class Encoder
                     {
                         if (listResult.Count != 0)
                         {
-                            values ??= new List<object?>(listResult.Count);
+                            values ??= [with(listResult.Count)];
                             foreach (var item in listResult)
                                 values.Add(item);
                         }

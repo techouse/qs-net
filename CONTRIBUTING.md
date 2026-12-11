@@ -9,9 +9,11 @@ Please read this guide before contributing.
 
 ## Supported toolchain
 
-- **.NET:** 8.0+
-- **C#:** 12.0+
-- **IDE:** JetBrains Rider, Visual Studio 2022, or Visual Studio Code
+- **.NET SDK:** 11.0+ (pinned by `global.json`; the packages target `net10.0` and `netstandard2.0`)
+- **C#:** 15 (set once in `Directory.Build.props`)
+- **Runtimes for tests:** the test projects target `net10.0` and `net11.0`; with only .NET 11 installed, the `net10.0`
+  tests roll forward to it (`tests/Directory.Build.props`)
+- **IDE:** a version with C# 15 support: JetBrains Rider, Visual Studio 2026, or Visual Studio Code with C# Dev Kit
 - **Testing:** xUnit + FluentAssertions
 
 If you find breakage on newer .NET versions, open an issue with repro details.
