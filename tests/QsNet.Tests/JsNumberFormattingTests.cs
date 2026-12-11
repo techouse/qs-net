@@ -172,7 +172,7 @@ public class JsNumberFormattingTests
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false })
             .Should().Be("a=100000000000000000000,1e-7,2.5");
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma })
-            .Should().Be("a=100000000000000000000%2C1e-7%2C2.5");
+            .Should().Be("a=100000000000000000000,1e-7,2.5");
     }
 
     [Fact]

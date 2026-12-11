@@ -64,6 +64,12 @@ internal sealed class EncodeFrame(
     public int? MaxDepth { get; } = maxDepth;
     public int CurrentDepth { get; } = currentDepth;
 
+    /// <summary>
+    ///     Whether <see cref="Data" /> is the joined, already encoded elements of a comma list, so only its key
+    ///     is left to encode.
+    /// </summary>
+    public bool ValueIsEncoded { get; init; }
+
     public EncodePhase Phase { get; set; } = EncodePhase.Start;
     public object? Obj { get; set; }
     public List<object?>? SeqList { get; set; }

@@ -449,7 +449,8 @@ public static class Qs
             }
         }
 
-        return sb.ToString();
+        // Like qs, a charset sentinel (or `?`) alone is not output: nothing written means "".
+        return wroteBodyPart ? sb.ToString() : string.Empty;
 
         void AppendBodyPart(string part)
         {

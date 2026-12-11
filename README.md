@@ -4,7 +4,7 @@
 
 A query string encoding and decoding library for C#/.NET.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.1).
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.2).
 
 [![Targets](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftechouse%2Fqs-net%2Fmain%2Fsrc%2FQsNet%2FQsNet.csproj&query=string(//TargetFrameworks%7C//TargetFramework)&label=targets&logo=dotnet&color=512BD4&labelColor=222222&logoColor=white&style=flat-square)](https://www.nuget.org/packages/QsNet)
 [![DocFX Docs](https://img.shields.io/badge/DocFX-docs-512BD4?logo=dotnet&logoColor=white&labelColor=222222&style=flat-square)](https://techouse.github.io/qs-net/)
@@ -634,7 +634,8 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 // => "a=b,c"
 ```
 
-**Note:** When `ListFormat.Comma` is selected, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` to append
+**Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,` (like Node `qs`
+6.17.2): `["c,d", "e"]` is `a=c%2Cd,e`, not `a=c%2Cd%2Ce`. When it is selected, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` to append
 `[]` on single-item lists so they round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` alongside
 the comma format when you'd like to drop `null` entries instead of keeping empty slots (for example,
 `["one", null, "two"]` becomes `one,two`).
@@ -1011,9 +1012,9 @@ its own way, so `{ a: "é@/" }` becomes `a=%E9@/`.
 - **Interop:** Exposes knobs similar to qs (filters, sorters, custom encoders/decoders) to make migrations
   straightforward.
 
-### Node `qs` v6.17.1 parity and intentional divergences
+### Node `qs` v6.17.2 parity and intentional divergences
 
-QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared with the sibling ports:
+QsNet targets Node `qs` **v6.17.2**, with these deliberate differences shared with the sibling ports:
 
 - **Safe list-index cap (`2^53 - 1`, Decision D9):** a numeric key is recognized as a canonical list index only if it
   is an ASCII decimal without leading zeros up to `9007199254740991`. Larger numeric-looking input keys stay ordinary
@@ -1026,7 +1027,7 @@ QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared wi
   Node `qs` 6.17.2; digit runs of any length are parsed with a bound, so they cannot overflow.
 - **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
   already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after
-  v6.17.1.
+  v6.17.1 and is not in v6.17.2.
 - **Structured `X[]` list lengths (Decision D10):** with `ThrowOnLimitExceeded = true`, a structured key such as
   `0[]` counts the length of the list (or the UTF-16 length of the string) at that index of a list value; dictionary
   `length` keys and JavaScript `Array.prototype` members are not treated as lengths.

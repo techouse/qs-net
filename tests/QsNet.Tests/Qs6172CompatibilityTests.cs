@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using QsNet.Enums;
 using QsNet.Internal;
@@ -413,6 +414,209 @@ public class Qs6172CompatibilityTests
             .Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
         twiceMerged["b"].Should().BeEquivalentTo(new List<object?> { "c", "c" });
         twiceMerged["self"].Should().BeSameAs(twiceMerged);
+    }
+
+    #endregion
+
+    #region encode: comma format (Decision B)
+
+    // Flags: r = CommaRoundTrip, v = EncodeValuesOnly, e = Encode false, n = StrictNullHandling, 1 = RFC 1738,
+    // w = WHATWG, l = ISO-8859-1.
+    [Theory]
+    [InlineData("{\"a\":[\"b\",\"c\",\"d\"]}", "", "a=b,c,d")]
+    [InlineData("{\"a\":[\"b\",\"c\",\"d\"]}", "r", "a=b,c,d")]
+    [InlineData("{\"a\":[\"c,d\",\"e\"]}", "", "a=c%2Cd,e")]
+    [InlineData("{\"a\":[\"c,d\",\"e\"]}", "r", "a=c%2Cd,e")]
+    [InlineData("{\"a\":[\"c,d\",\"e\"]}", "v", "a=c%2Cd,e")]
+    [InlineData("{\"a\":[\"c,d\",\"e\"]}", "rv", "a=c%2Cd,e")]
+    [InlineData("{\"a\":[\"c,d\",\"e\"]}", "e", "a=c,d,e")]
+    [InlineData("{\"a b\":[\"c,d\",\"e\"]}", "", "a%20b=c%2Cd,e")]
+    [InlineData("{\"a\":{\"b\":[\"c\",\"d\"]}}", "", "a%5Bb%5D=c,d")]
+    [InlineData("{\"a\":[\"b c\",\"d,e\"]}", "1", "a=b+c,d%2Ce")]
+    [InlineData("{\"a\":[\"b c\",\"d,e\"]}", "", "a=b%20c,d%2Ce")]
+    [InlineData("{\"a\":[\"~ x\",\"*\"]}", "w", "a=%7E+x,*")]
+    [InlineData("{\"a\":[\"\"]}", "n", "a=")]
+    [InlineData("{\"a\":[\"\"]}", "rn", "a%5B%5D=")]
+    [InlineData("{\"a\":[\"\"]}", "vn", "a=")]
+    [InlineData("{\"a\":[\"\"]}", "en", "a=")]
+    [InlineData("{\"a\":[\"\"]}", "", "a=")]
+    [InlineData("{\"a\":[\"\"]}", "r", "a%5B%5D=")]
+    [InlineData("{\"a\":[\"\",\"\"]}", "n", "a=,")]
+    [InlineData("{\"a\":[null]}", "n", "a")]
+    [InlineData("{\"a\":[null]}", "", "a=")]
+    [InlineData("{\"a\":[null,\"b\"]}", "", "a=,b")]
+    [InlineData("{\"a\":[\"b\",null]}", "n", "a=b,")]
+    [InlineData("{\"a\":[\",\",\"\",\"c,d%\"]}", "", "a=%2C,,c%2Cd%25")]
+    [InlineData("{\"a\":[\",\",\"\",\"c,d%\"]}", "v", "a=%2C,,c%2Cd%25")]
+    [InlineData("{\"a\":[\"é\",\"b c\",\"€\"]}", "l", "a=%E9,b%20c,%26%238364%3B")]
+    [InlineData("{\"a\":[\"é\",\"b c\",\"€\"]}", "lv", "a=%E9,b%20c,%26%238364%3B")]
+    [InlineData("{\"a\":[\"b\",{\"toString\":\"x\"},\"c\"]}", "", "a=b,%5Bobject%20Object%5D,c")]
+    [InlineData("{\"a\":[[1,2],3]}", "", "a=1%2C2,3")]
+    [InlineData("{\"a\":[[1,2],3]}", "e", "a=1,2,3")]
+    [InlineData("{\"a\":[\"x\"]}", "r", "a%5B%5D=x")]
+    [InlineData("{\"a\":[\"x\"]}", "", "a=x")]
+    [InlineData("{\"a\":[]}", "r", "")]
+    [InlineData("{\"a\":[true,false,1.5]}", "", "a=true,false,1.5")]
+    [InlineData("{\"a\":[\"x y\"],\"b\":\"c d\"}", "1", "a=x+y&b=c+d")]
+    public void ShouldEncodeEachCommaItemAndSeparateThemWithALiteralComma(string json, string flags, string expected)
+    {
+        var options = new EncodeOptions
+        {
+            ListFormat = ListFormat.Comma,
+            CommaRoundTrip = flags.Contains('r') ? true : null,
+            EncodeValuesOnly = flags.Contains('v'),
+            Encode = !flags.Contains('e'),
+            StrictNullHandling = flags.Contains('n'),
+            Format = flags.Contains('1') ? Format.Rfc1738 : flags.Contains('w') ? Format.Whatwg : Format.Rfc3986,
+            Charset = flags.Contains('l') ? Latin1 : Encoding.UTF8
+        };
+
+        Qs.Encode(FromJson(JsonDocument.Parse(json).RootElement), options).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ShouldOmitAnEmptyCommaListOfOnlyAnEmptyStringWhenSkippingNulls()
+    {
+        // Node qs writes `a=` here (an array of only "" is not null). QsNet's SkipNulls also omits empty-string
+        // values (DIV_skipNulls_empty_string), so the joined empty string is omitted like `{ a: "" }`.
+        var options = new EncodeOptions { ListFormat = ListFormat.Comma, SkipNulls = true };
+
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = new List<object?> { "" } }, options).Should().Be("");
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = new List<object?> { "", "" } }, options)
+            .Should().Be("a=,");
+    }
+
+    [Fact]
+    public void ShouldPassEachCommaItemToACustomEncoderAndKeepTheSeparatorLiteral()
+    {
+        var seen = new List<string>();
+        var options = new EncodeOptions
+        {
+            ListFormat = ListFormat.Comma,
+            Encoder = (value, _, _) =>
+            {
+                seen.Add(value?.ToString() ?? "null");
+                return "<" + value + ">";
+            }
+        };
+
+        var encoded = Qs.Encode(new Dictionary<string, object?> { ["a"] = new List<object?> { "x,y", "z" } }, options);
+
+        encoded.Should().Be("<a>=<x,y>,<z>");
+        seen.Should().Equal("x,y", "z", "a");
+    }
+
+    [Fact]
+    public void ShouldNotEncodeTheKeyWithEncodeValuesOnlyButEncodeEachCommaItem()
+    {
+        var options = new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true };
+
+        Qs.Encode(new Dictionary<string, object?> { ["a b"] = new List<object?> { "c d", "e,f" } }, options)
+            .Should().Be("a b=c%20d,e%2Cf");
+    }
+
+    [Fact]
+    public void ShouldSerializeADateInANestedCommaListWithSerializeDate()
+    {
+        var date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var data = new Dictionary<string, object?> { ["a"] = new List<object?> { new List<object?> { date }, "x" } };
+
+        Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false })
+            .Should().Be("a=1970-01-01T00:00:00.0000000Z,x");
+        Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma })
+            .Should().Be("a=1970-01-01T00%3A00%3A00.0000000Z,x");
+
+        var nested = new Dictionary<string, object?>
+        {
+            ["a"] = new List<object?> { new List<object?> { 1, new List<object?> { date } }, "x" }
+        };
+        Qs.Encode(
+                nested,
+                new EncodeOptions
+                {
+                    ListFormat = ListFormat.Comma,
+                    Encode = false,
+                    DateSerializer = d => ((long)(d - DateTime.UnixEpoch).TotalMilliseconds).ToString()
+                }
+            )
+            .Should().Be("a=1,0,x");
+    }
+
+    [Fact]
+    public void ShouldJoinACyclicNestedCommaListAsEmpty()
+    {
+        var date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var cyclic = new List<object?> { date };
+        cyclic.Add(cyclic);
+
+        Qs.Encode(
+                new Dictionary<string, object?> { ["a"] = cyclic },
+                new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false }
+            )
+            .Should().Be("a=1970-01-01T00:00:00.0000000Z,1970-01-01T00:00:00.0000000Z,");
+        cyclic[0].Should().Be(date); // the input is not changed
+    }
+
+    private static object? FromJson(JsonElement element) =>
+        element.ValueKind switch
+        {
+            JsonValueKind.Object => element.EnumerateObject()
+                .ToDictionary(property => property.Name, property => FromJson(property.Value)),
+            JsonValueKind.Array => element.EnumerateArray().Select(FromJson).ToList(),
+            JsonValueKind.String => element.GetString(),
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => element.TryGetInt64(out var integer) ? integer : element.GetDouble(),
+            _ => null
+        };
+
+    #endregion
+
+    #region encode: filter entries, charset sentinel
+
+    [Fact]
+    public void ShouldSkipNullFilterEntriesBelowTheTopLevel()
+    {
+        var data = new Dictionary<string, object?>
+        {
+            ["x"] = new Dictionary<string, object?> { ["null"] = "y", ["c"] = "d" }
+        };
+
+        Qs.Encode(data, new EncodeOptions { Filter = new IterableFilter(new List<object?> { "x", null }) })
+            .Should().Be("");
+        Qs.Encode(data, new EncodeOptions { Filter = new IterableFilter(new List<object?> { "x", null, "c" }) })
+            .Should().Be("x%5Bc%5D=d");
+    }
+
+    [Theory]
+    [InlineData(false, false, "")]
+    [InlineData(true, false, "")]
+    [InlineData(true, true, "")]
+    public void ShouldWriteNothingWhenNoPairIsWrittenEvenWithACharsetSentinel(
+        bool charsetSentinel,
+        bool addQueryPrefix,
+        string expected
+    )
+    {
+        var options = new EncodeOptions
+        {
+            CharsetSentinel = charsetSentinel,
+            AddQueryPrefix = addQueryPrefix,
+            SkipNulls = true
+        };
+
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = null }, options).Should().Be(expected);
+        Qs.Encode(new Dictionary<string, object?>(), options).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ShouldStillWriteTheCharsetSentinelAheadOfAnyPair()
+    {
+        Qs.Encode(
+                new Dictionary<string, object?> { ["a"] = "b" },
+                new EncodeOptions { CharsetSentinel = true, AddQueryPrefix = true }
+            )
+            .Should().Be("?utf8=%E2%9C%93&a=b");
     }
 
     #endregion

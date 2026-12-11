@@ -180,16 +180,11 @@ internal static class Encoder
                             && obj is IEnumerable seq
                         )
                         {
+                            // The comma format joins a nested list into the same value, so the dates in it are
+                            // serialized too. The list being walked is not an ancestor of its own elements yet.
                             var normalized = new List<object?>();
                             foreach (var raw in seq)
-                                normalized.Add(
-                                    raw switch
-                                    {
-                                        DateTimeOffset inst => inst.ToString("o"),
-                                        DateTime ldt => frame.SerializeDate?.Invoke(ldt) ?? ldt.ToString("o"),
-                                        _ => raw
-                                    }
-                                );
+                                normalized.Add(SerializeJoinedDates(raw, frame.SerializeDate, null));
 
                             obj = normalized;
                         }
@@ -237,7 +232,10 @@ internal static class Encoder
                             var keyPart = frame.EncodeValuesOnly
                                 ? GetPathText()
                                 : frame.Encoder(GetPathText(), frame.Charset, frame.Format);
-                            var valuePart = frame.Encoder(obj, frame.Charset, frame.Format);
+                            // The elements of a comma list are encoded already; only its key is left to encode.
+                            var valuePart = frame.ValueIsEncoded && obj is string encodedValue
+                                ? encodedValue
+                                : frame.Encoder(obj, frame.Charset, frame.Format);
                             FinishFrame($"{frame.Formatter(keyPart)}={frame.Formatter(valuePart)}");
                             continue;
                         }
@@ -275,8 +273,9 @@ internal static class Encoder
                             commaEffectiveLength = itemsForJoin.Count;
 
                             var strings = new List<string>(itemsForJoin.Count);
-                            // Like qs, the encoder sees each original element, and the join coerces like JavaScript.
-                            if (frame is { EncodeValuesOnly: true, Encoder: not null })
+                            // Like qs, each element is encoded on its own, so a comma inside an element is written as
+                            // %2C while the separator stays a literal comma. The encoder sees the original element.
+                            if (frame.Encoder is not null)
                                 foreach (var el in itemsForJoin)
                                     strings.Add(
                                         el is null
@@ -293,14 +292,11 @@ internal static class Encoder
 
                             if (strings.Count != 0)
                             {
-                                var joined = string.Join(",", strings);
-                                objKeys =
-                                [
-                                    new Dictionary<string, object?>
-                                {
-                                    { "value", string.IsNullOrEmpty(joined) ? null : joined }
-                                }
-                                ];
+                                // A lone null is null; a list of only "" is the empty string, not null.
+                                object? joined = itemsForJoin.Count == 1 && itemsForJoin[0] is null
+                                    ? null
+                                    : string.Join(",", strings);
+                                objKeys = [new Dictionary<string, object?> { { "value", joined } }];
                             }
                             else
                                 objKeys = [new Dictionary<string, object?> { { "value", Undefined.Create() } }];
@@ -374,6 +370,11 @@ internal static class Encoder
                         }
 
                         var key = objKeys[frame.Index++];
+
+                        // A null filter entry names no key, below the top level too.
+                        if (key is null or Undefined)
+                            continue;
+
                         object? value = null;
                         var valueUndefined = true;
 
@@ -472,10 +473,12 @@ internal static class Encoder
                         else
                             keyPath = frame.AdjustedPath!.Append(GetBracketSegment(encodedKey));
 
-                        // Comma lists already joined their encoded values; maps below a comma list still encode.
+                        // Comma lists already joined their encoded elements; maps below a comma list still encode.
                         var childEncoder = frame is { IsCommaGenerator: true, EncodeValuesOnly: true, IsSeq: true }
                             ? null
                             : frame.Encoder;
+                        var isJoinedCommaValue = frame is { IsCommaGenerator: true, IsSeq: true }
+                                                 && key is IDictionary;
 
                         frame.Phase = EncodePhase.AwaitChild;
                         stack.Push(
@@ -504,6 +507,7 @@ internal static class Encoder
                                 frame.MaxDepth,
                                 frame.CurrentDepth + 1
                             )
+                            { ValueIsEncoded = isJoinedCommaValue }
                         );
                         break;
                     }
@@ -675,6 +679,39 @@ internal static class Encoder
             for (var i = entered.Count - 1; i >= 0; i--)
                 sideChannel.Exit(entered[i]);
         }
+    }
+
+    /// <summary>
+    ///     Serializes the dates in a value that a comma list joins, walking nested lists without changing the
+    ///     input, like qs <c>serializeJoinedDates</c>. A list that is already being joined renders as empty.
+    /// </summary>
+    private static object? SerializeJoinedDates(
+        object? value,
+        DateSerializer? serializeDate,
+        HashSet<object>? ancestors
+    )
+    {
+        switch (value)
+        {
+            case DateTimeOffset inst:
+                return inst.ToString("o");
+            case DateTime dt:
+                return serializeDate?.Invoke(dt) ?? dt.ToString("o");
+        }
+
+        if (!IsSequence(value) || value is not IEnumerable list)
+            return value;
+
+        ancestors ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+        if (!ancestors.Add(list))
+            return string.Empty;
+
+        var copy = new List<object?>(list is ICollection collection ? collection.Count : 0);
+        foreach (var item in list)
+            copy.Add(SerializeJoinedDates(item, serializeDate, ancestors));
+
+        ancestors.Remove(list);
+        return copy;
     }
 
     private static KeyPathNode BuildSequenceChildPath(

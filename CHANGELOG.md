@@ -9,7 +9,18 @@
 * [FIX] a falsy value (`""`, `0`, `false`, `null`) that collides with an object or list is kept: `m[a]=1&m=` is `{"m":[{"a":"1"},""]}` and `a[]=x&a=` is `{"a":["x",""]}`, where the value used to be dropped
 * [FIX] with `StrictMerge`, a conflict that starts with a plain value also appends later conflicts (`a=x&a[b]=1&a[c]=2&[a]=y` is `{"0":"x","1":{"b":"1"},"2":"y","c":"2"}`), and sparse elements after a scalar are counted as elements, not holes (`a=y&a[19]=x` stays a two-element list)
 * [FIX] object input: a date, byte array or other non-container value that shares a key with a bracket key stays a value and is wrapped or appended, also without `StrictMerge`
+* [FIX] **wire change** (Decision B): with `ListFormat.Comma`, each element is now encoded on its own and the separator is a literal `,`: `["b", "c"]` is `a=b,c` instead of `a=b%2Cc`, and `["c,d", "e"]` is `a=c%2Cd,e`. It applies to every `Format`, charset, `Encode = true` and a custom `Encoder` (which now receives each element, not only with `EncodeValuesOnly`); the key is still encoded unless `EncodeValuesOnly` is set. A list of only `""` is the empty string, not `null`: `a=` (or `a%5B%5D=` with `CommaRoundTrip`), where `StrictNullHandling` used to write `a`
+* [FIX] with `ListFormat.Comma`, a date in a nested list is written with `DateSerializer` (or ISO 8601), like a date at the top of the list, and a list that contains itself still joins as empty
+* [FIX] a `null` entry in an `IterableFilter` is skipped below the top level, too, instead of selecting a key named `""`
+* [FIX] `Qs.Encode` returns `""` when no pair is written, also with `CharsetSentinel` (the sentinel alone) or `AddQueryPrefix` (a `?` alone), like Node `qs`
 * [FIX] write one numeric entity per code point in ISO-8859-1 (`😀` is `&#128512;`, not two surrogate-half entities), and `U+FFFD` for a lone surrogate
+
+### Upgrade notes
+
+* **`ListFormat.Comma` output changes on the wire.** `a=b%2Cc` is now `a=b,c`. Servers that split on a literal `,` are unaffected; a server that splits the already-decoded value (after percent-decoding) sees the same value either way. A comma inside an element is still escaped (`["c,d", "e"]` is `a=c%2Cd,e`), so `Qs.Decode(..., ListFormat comma)` round-trips. If a consumer compared the exact string, update the expected value. There is no option to restore `%2C`; to get it, encode the elements yourself and pass the joined value.
+* **Numeric entities** (`InterpretNumericEntities`): a reference above `U+10FFFF` or a lone surrogate half now becomes `U+FFFD` instead of being kept as text or throwing; surrogate-half pairs written as two entities are joined. ISO-8859-1 output writes one entity per code point.
+* **Empty results**: `Qs.Encode` returns `""` when nothing is written, even with `CharsetSentinel` or `AddQueryPrefix`. Callers that appended a result to a URL should not need a change; callers that checked for a leading `?` should check for `""` first.
+* **Merging**: `""`, `0`, `false` and `null` that collide with a map or list are now kept as values, and a list or map merged into a list that passed `ListLimit` appends after its highest index.
 
 ## 1.7.0
 
