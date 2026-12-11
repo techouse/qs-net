@@ -315,10 +315,10 @@ public static class Qs
             return string.Empty;
 
         // Map/Iterable → Dictionary<string, object?>
-        var obj = data switch
+        Dictionary<string, object?> obj = data switch
         {
             Dictionary<string, object?> dict => dict,
-            IDictionary<string, object?> genericDict => [with(genericDict)],
+            IDictionary<string, object?> genericDict => new Dictionary<string, object?>(genericDict),
             IDictionary map => Utils.ConvertDictionaryToStringKeyed(map),
             IEnumerable en and not string => CreateIndexDictionary(en),
             _ => []
@@ -337,7 +337,7 @@ public static class Qs
                     var filtered = ff.Function(string.Empty, obj);
                     obj = filtered switch
                     {
-                        IDictionary<string, object?> genericFiltered => [with(genericFiltered)],
+                        IDictionary<string, object?> genericFiltered => new Dictionary<string, object?>(genericFiltered),
                         IDictionary m => Utils.ConvertDictionaryToStringKeyed(m),
                         _ => obj
                     };
@@ -361,10 +361,7 @@ public static class Qs
         }
 
         // Default keys if filter didn't provide
-        if (objKeys is null)
-        {
-            objKeys = [with(obj.Count), .. obj.Keys];
-        }
+        objKeys ??= [with(obj.Count), .. obj.Keys];
 
         // Optional sort
         var filter = opts.Filter;
