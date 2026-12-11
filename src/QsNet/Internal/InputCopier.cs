@@ -28,6 +28,7 @@ internal sealed class InputCopier(bool decoderResults = false)
 {
     private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
+    private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
 
     /// <summary>
     ///     Returns a copy of <paramref name="value" /> when it is a container, or the value itself otherwise.
@@ -90,15 +91,38 @@ internal sealed class InputCopier(bool decoderResults = false)
                         targetMap[KeyOf(entry.Key)] = CopyShallow(entry.Value);
                     break;
                 case HashSet<object?> targetSet when source is IEnumerable items:
-                    foreach (var item in items)
-                        targetSet.Add(CopyShallow(item));
-                    break;
+                    {
+                        var members = new List<object?>();
+                        foreach (var item in items)
+                            members.Add(CopyShallow(item));
+                        _setFills.Add((targetSet, members));
+                        break;
+                    }
                 case List<object?> targetList when source is IEnumerable items:
                     foreach (var item in items)
                         targetList.Add(CopyShallow(item));
                     break;
             }
         }
+
+        FillSets(_setFills);
+    }
+
+    /// <summary>
+    ///     Adds the collected members to each copied set once every copy is populated: a set's comparer hashes a
+    ///     member when it is added, and may read its contents. A set is filled after the sets nested in it, which
+    ///     were reached later in the walk.
+    /// </summary>
+    internal static void FillSets(List<(HashSet<object?> Target, List<object?> Members)> fills)
+    {
+        for (var i = fills.Count - 1; i >= 0; i--)
+        {
+            var (target, members) = fills[i];
+            foreach (var member in members)
+                target.Add(member);
+        }
+
+        fills.Clear();
     }
 
     private static bool HoldsOnlyPrimitives(object value) =>

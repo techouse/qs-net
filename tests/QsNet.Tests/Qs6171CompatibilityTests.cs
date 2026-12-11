@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -79,6 +80,22 @@ public class Qs6171CompatibilityTests
             "{\"a\":{\"x\":{\"x\":{\"y\":\"new\"},\"y\":[\"old\",\"new\"]},\"y\":[\"old\",\"new\"]}}"
         );
         shared["y"].Should().Be("old");
+    }
+
+    [Fact]
+    public void ShouldReadSourceOverflowAfterAnAliasedNestedMerge()
+    {
+        // qs checks isOverflow(source) after every key. Here the source is also target["x"], so merging the
+        // overflow map at source["x"] into it marks the source as overflow part-way through the walk.
+        var overflow = Utils.MarkOverflow(new Dictionary<object, object?> { ["0"] = "p", ["1"] = "q" }, 1);
+        var source = new Dictionary<object, object?> { ["x"] = overflow, ["y"] = "s" };
+        var target = new Dictionary<object, object?> { ["x"] = source };
+
+        var merged = Utils.Merge(target, source);
+
+        Utils.IsOverflow(merged).Should().BeTrue();
+        var appended = Utils.Merge(merged, "z");
+        appended.Should().BeAssignableTo<IDictionary>().Which["2"].Should().Be("z");
     }
 
     [Theory]

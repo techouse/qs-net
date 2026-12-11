@@ -55,11 +55,14 @@ internal sealed class MergeFrame
     /// <summary>For a list source merged into a map: the list index of each entry in <see cref="SourceKeys" />.</summary>
     public List<int>? SourceKeyIndices { get; private set; }
 
-    /// <summary>Whether the source of a map merge is an overflow map.</summary>
-    public bool SourceIsOverflow { get; private set; }
+    /// <summary>
+    ///     Whether the source of a map merge is an overflow map. Read live, like qs <c>isOverflow(source)</c> after
+    ///     each key: an aliased source can become an overflow map during a nested merge of this walk.
+    /// </summary>
+    public bool SourceIsOverflow => SourceMap is not null && Utils.IsOverflow(SourceMap);
 
-    /// <summary>Tracked max index of an overflow source.</summary>
-    public long SourceMaxIndex { get; private set; }
+    /// <summary>Current tracked max index of an overflow source.</summary>
+    public long SourceMaxIndex => SourceIsOverflow ? Utils.GetOverflowMaxIndex(SourceMap!) : -1;
 
     /// <summary>Whether this frame was registered in the active-pair cycle guard.</summary>
     public bool Tracked { get; set; }
@@ -87,8 +90,6 @@ internal sealed class MergeFrame
         System.Collections.IDictionary source,
         Dictionary<object, object?> accumulator,
         List<object> sourceKeys,
-        bool sourceIsOverflow,
-        long sourceMaxIndex,
         MergeFrame? parent,
         object? slot
     ) =>
@@ -96,9 +97,7 @@ internal sealed class MergeFrame
         {
             Accumulator = accumulator,
             SourceKeys = sourceKeys,
-            SourceMap = source,
-            SourceIsOverflow = sourceIsOverflow,
-            SourceMaxIndex = sourceMaxIndex
+            SourceMap = source
         };
 
     public static MergeFrame ForListIntoMap(
@@ -116,8 +115,7 @@ internal sealed class MergeFrame
             Accumulator = accumulator,
             SourceKeys = sourceKeys,
             SourceList = source,
-            SourceKeyIndices = sourceKeyIndices,
-            SourceMaxIndex = -1
+            SourceKeyIndices = sourceKeyIndices
         };
 
     /// <summary>Reads the current source value for the key at <paramref name="position" />.</summary>

@@ -141,4 +141,19 @@ public class InputCopierTests
             public object? Value => Entry.Value;
         }
     }
+
+    [Fact]
+    public void ShouldAddSetMembersOnlyOnceTheirCopiesArePopulated()
+    {
+        var comparer = new ContentComparer();
+        var inner = new HashSet<object?>(comparer) { new Dictionary<object, object?> { ["id"] = "1" } };
+        var outer = new HashSet<object?>(comparer) { inner, new Dictionary<object, object?> { ["id"] = "2" } };
+
+        var copy = new InputCopier(decoderResults: true).Copy(outer).Should().BeOfType<HashSet<object?>>().Subject;
+
+        copy.Should().NotBeSameAs(outer).And.HaveCount(2);
+        copy.Contains(new Dictionary<object, object?> { ["id"] = "2" }).Should().BeTrue();
+        // The nested set is hashed by its size, so it must be filled before it goes into the outer set.
+        copy.Contains(new HashSet<object?> { "one member" }).Should().BeTrue();
+    }
 }

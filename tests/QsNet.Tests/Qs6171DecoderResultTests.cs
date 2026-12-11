@@ -280,6 +280,28 @@ public class Qs6171DecoderResultTests
     }
 
     [Fact]
+    public void ShouldAddMapsToADecodedSetOnlyOnceTheyArePopulated()
+    {
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value
+                    ? new HashSet<object?>(new ContentComparer())
+                    {
+                        new Dictionary<string, object?> { ["id"] = "1" },
+                        new Dictionary<string, object?> { ["id"] = "2" }
+                    }
+                    : Utils.Decode(value, charset)
+        };
+
+        var decoded = Qs.Decode("a=s", options);
+
+        var set = decoded["a"].Should().BeOfType<HashSet<object?>>().Subject;
+        set.Should().HaveCount(2);
+        set.Contains(new Dictionary<string, object?> { ["id"] = "1" }).Should().BeTrue();
+    }
+
+    [Fact]
     public void ShouldPushADecodedListAsOneBracketElement()
     {
         var options = new DecodeOptions

@@ -835,6 +835,8 @@ internal static partial class Utils
 
         var visited = new Dictionary<object, object>(ReferenceEqualityComparer.Instance);
         var stack = new Stack<(object src, object dst)>();
+        // Sets are filled once their members are converted, as their comparer may read a member's contents.
+        var setFills = new List<(HashSet<object?> Target, List<object?> Members)>();
 
         var top = new Dictionary<string, object?>(srcRoot.Count);
         visited[srcRoot] = top;
@@ -854,9 +856,13 @@ internal static partial class Utils
 
                 // Set node ➜ HashSet<object?> with the same comparer (legacy set semantics)
                 case HashSet<object?> srcSet when dst is HashSet<object?> dstSet:
-                    foreach (var item in srcSet)
-                        dstSet.Add(ConvertChild(item, visited, stack));
-                    break;
+                    {
+                        var members = new List<object?>(srcSet.Count);
+                        foreach (var item in srcSet)
+                            members.Add(ConvertChild(item, visited, stack));
+                        setFills.Add((dstSet, members));
+                        break;
+                    }
 
                 // List node ➜ List<object?>
                 case IList srcList when dst is List<object?> dstList:
@@ -866,6 +872,7 @@ internal static partial class Utils
             }
         }
 
+        InputCopier.FillSets(setFills);
         return top;
     }
 

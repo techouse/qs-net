@@ -325,18 +325,7 @@ internal static partial class Utils
             {
                 // Object.keys() order, so aliased values are read at the same point of the walk as in qs.
                 var keys = InJavaScriptKeyOrder(sourceMap.Keys);
-
-                var sourceIsOverflow = IsOverflow(sourceMap);
-                return MergeFrame.ForMap(
-                    originalTarget,
-                    sourceMap,
-                    accumulator,
-                    keys,
-                    sourceIsOverflow,
-                    sourceIsOverflow ? GetOverflowMaxIndex(sourceMap) : -1,
-                    parent,
-                    slot
-                );
+                return MergeFrame.ForMap(originalTarget, sourceMap, accumulator, keys, parent, slot);
             }
 
             // Object.keys() of a JavaScript array: the indices of its elements, skipping holes.
