@@ -55,7 +55,7 @@ internal sealed class InputCopier(bool decoderResults = false)
 
     private object? CopyShallow(object? value)
     {
-        if (value is null or string or byte[] || value is not IEnumerable)
+        if (value is string or byte[] or not IEnumerable)
             return value;
 
         if (_copies.TryGetValue(value, out var existing))

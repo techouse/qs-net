@@ -5,16 +5,10 @@ namespace QsNet.Internal;
 /// <summary>
 ///     A (target, source) pair compared by reference, for the merge cycle guard (Decision D6).
 /// </summary>
-internal readonly struct ContainerPair : System.IEquatable<ContainerPair>
+internal readonly struct ContainerPair(object target, object source) : System.IEquatable<ContainerPair>
 {
-    private readonly object _target;
-    private readonly object _source;
-
-    public ContainerPair(object target, object source)
-    {
-        _target = target;
-        _source = source;
-    }
+    private readonly object _target = target;
+    private readonly object _source = source;
 
     public bool Equals(ContainerPair other) =>
         ReferenceEquals(_target, other._target) && ReferenceEquals(_source, other._source);

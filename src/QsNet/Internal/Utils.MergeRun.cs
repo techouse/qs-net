@@ -38,18 +38,10 @@ internal static partial class Utils
     ///     One iterative merge. Each <see cref="MergeFrame" /> on the stack is a container pair whose walk is in
     ///     progress; a nested pair pushes a new frame, and a finished frame hands its result to its parent.
     /// </summary>
-    private sealed class MergeRun
+    private sealed class MergeRun(DecodeOptions options, HashSet<ContainerPair>? activePairs)
     {
-        private readonly HashSet<ContainerPair>? _activePairs;
-        private readonly DecodeOptions _options;
         private readonly Stack<MergeFrame> _stack = new();
         private object? _result;
-
-        public MergeRun(DecodeOptions options, HashSet<ContainerPair>? activePairs)
-        {
-            _options = options;
-            _activePairs = activePairs;
-        }
 
         public object? Run(object? target, object? source)
         {
@@ -108,11 +100,11 @@ internal static partial class Utils
             if (frame.ResultIsSet)
                 return ToSet(targetList);
 
-            if (CountElements(targetList) <= _options.ListLimit)
+            if (CountElements(targetList) <= options.ListLimit)
                 return targetList;
 
-            if (_options.ThrowOnLimitExceeded)
-                throw CreateListLimitExceededException(_options.ListLimit);
+            if (options.ThrowOnLimitExceeded)
+                throw CreateListLimitExceededException(options.ListLimit);
 
             return MarkOverflow(ArrayToObject(targetList), targetList.Count - 1);
         }
@@ -150,7 +142,7 @@ internal static partial class Utils
         {
             _stack.Pop();
             if (frame.Tracked)
-                _activePairs!.Remove(new ContainerPair(frame.OriginalTarget, frame.OriginalSource));
+                activePairs!.Remove(new ContainerPair(frame.OriginalTarget, frame.OriginalSource));
         }
 
         private void Deliver(MergeFrame? parent, object? slot, object? value)
@@ -224,18 +216,18 @@ internal static partial class Utils
 
             if (!IsContainer(source))
             {
-                value = MergeScalar(target, source!, _options);
+                value = MergeScalar(target, source!, options);
                 return false;
             }
 
             if (!IsContainer(target))
             {
-                value = MergeIntoScalar(target, source!, _options);
+                value = MergeIntoScalar(target, source!, options);
                 return false;
             }
 
             var pair = new ContainerPair(target!, source!);
-            if (_activePairs is not null && !_activePairs.Add(pair))
+            if (activePairs is not null && !activePairs.Add(pair))
             {
                 // This pair is already being merged further up: a cycle brought it back.
                 value = target;
@@ -245,11 +237,11 @@ internal static partial class Utils
             var frame = CreateFrame(target!, source!, parent, slot, out value);
             if (frame is null)
             {
-                _activePairs?.Remove(pair);
+                activePairs?.Remove(pair);
                 return false;
             }
 
-            frame.Tracked = _activePairs is not null;
+            frame.Tracked = activePairs is not null;
             _stack.Push(frame);
             return true;
         }

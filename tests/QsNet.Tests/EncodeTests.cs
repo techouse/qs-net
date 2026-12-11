@@ -3257,12 +3257,7 @@ public class EncodeTests
             .Be((string)stringifyOutput["repeat"]!);
     }
 
-    public static TheoryData<Dictionary<string, object?>> GetEmptyTestCases()
-    {
-        var data = new TheoryData<Dictionary<string, object?>>();
-        foreach (var testCase in EmptyTestCases.Cases) data.Add(testCase);
-        return data;
-    }
+    public static TheoryData<Dictionary<string, object?>> GetEmptyTestCases() => [.. EmptyTestCases.Cases];
 
     [Fact]
     public void Encode_EncodesEmptyKeysWithIndices()
@@ -4586,7 +4581,7 @@ public class EncodeTests
     private static string[] Parts(object encoded)
     {
         if (encoded is IEnumerable en and not string)
-            return en.Cast<object?>().Where(p => p is string { Length: > 0 }).Select(p => p!.ToString()!).ToArray();
+            return [.. en.Cast<object?>().Where(p => p is string { Length: > 0 }).Select(p => p!.ToString()!)];
         return encoded is string { Length: > 0 } s ? [s] : [];
     }
 
@@ -5178,7 +5173,7 @@ public class EncodeTests
     public void ShouldFallBackToUtf8WhenByteArrayCharsetDecoderThrows()
     {
         var res = Encoder.Encode(
-            Encoding.UTF8.GetBytes("a"),
+            "a"u8.ToArray(),
             false,
             new SideChannelFrame(),
             "a",
@@ -5207,7 +5202,7 @@ public class EncodeTests
     public void ShouldFallBackToUtf8WhenByteArrayCharsetThrowsArgumentException()
     {
         var res = Encoder.Encode(
-            Encoding.UTF8.GetBytes("a"),
+            "a"u8.ToArray(),
             false,
             new SideChannelFrame(),
             "a",
@@ -5461,7 +5456,7 @@ public class EncodeTests
     [Fact]
     public void ShouldDecodeByteArraysWithConfiguredCharsetWhenEncodeIsFalse()
     {
-        var utf8Bytes = Encoding.UTF8.GetBytes("ž");
+        var utf8Bytes = "ž"u8.ToArray();
         var latin1Bytes = new byte[] { 0xE4 };
 
         Qs.Encode(
@@ -5764,7 +5759,7 @@ public class EncodeTests
             List<string?> EncodeWithSharedSideChannel()
             {
                 var encoded = EncodeWithOptions(payload, sideChannel);
-                return ((List<object?>)encoded).Select(x => x?.ToString()).ToList();
+                return [.. ((List<object?>)encoded).Select(x => x?.ToString())];
             }
 
             var first = EncodeWithSharedSideChannel();

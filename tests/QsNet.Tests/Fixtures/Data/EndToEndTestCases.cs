@@ -8,7 +8,7 @@ internal static class EndToEndTestCases
 {
     public static readonly List<EndToEndTestCase> Cases =
     [
-        new(new Dictionary<string, object?>(), ""),
+        new([], ""),
         // simple dict with single key-value pair
         new(new Dictionary<string, object?> { { "a", "b" } }, "a=b"),
         // simple dict with multiple key-value pairs 1

@@ -108,7 +108,7 @@ public class Qs6171EncodeCompatibilityTests
         Qs.Encode(
                 new Dictionary<string, object?>
                 {
-                    ["a"] = new List<object?> { Encoding.UTF8.GetBytes("hello"), "world" }
+                    ["a"] = new List<object?> { "hello"u8.ToArray(), "world" }
                 },
                 options
             )

@@ -319,14 +319,12 @@ internal static partial class Utils
 
         encoding ??= Encoding.UTF8;
 
-        bool hasPlus;
-        bool hasPercent;
 #if NETSTANDARD2_0
-        hasPlus = str.IndexOf('+') >= 0;
-        hasPercent = str.IndexOf('%') >= 0;
+        var hasPlus = str.IndexOf('+') >= 0;
+        var hasPercent = str.IndexOf('%') >= 0;
 #else
-        hasPlus = str.Contains('+');
-        hasPercent = str.Contains('%');
+        var hasPlus = str.Contains('+');
+        var hasPercent = str.Contains('%');
 #endif
 
         if (!hasPlus && !hasPercent)

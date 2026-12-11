@@ -20,10 +20,5 @@ public class EndToEndTests
         Qs.Decode(testCase.Encoded).Should().BeEquivalentTo(testCase.Data);
     }
 
-    public static TheoryData<EndToEndTestCase> GetEndToEndTestCases()
-    {
-        var data = new TheoryData<EndToEndTestCase>();
-        foreach (var testCase in EndToEndTestCases.Cases) data.Add(testCase);
-        return data;
-    }
+    public static TheoryData<EndToEndTestCase> GetEndToEndTestCases() => [.. EndToEndTestCases.Cases];
 }

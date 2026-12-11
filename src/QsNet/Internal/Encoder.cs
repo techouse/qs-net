@@ -794,18 +794,6 @@ internal static class Encoder
     /// <returns>A list containing all source elements.</returns>
     private static List<object?> MaterializeObjectList(IEnumerable source)
     {
-        if (source is ICollection collection)
-        {
-            var list = new List<object?>(collection.Count);
-            foreach (var item in source)
-                list.Add(item);
-            return list;
-        }
-
-        var result = new List<object?>();
-        foreach (var item in source)
-            result.Add(item);
-
-        return result;
+        return source is ICollection collection ? [with(collection.Count), .. source] : [.. source];
     }
 }

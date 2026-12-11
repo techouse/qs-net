@@ -61,7 +61,7 @@ internal static class QsQueryEncoder
             start = next + actualDelimiter.Length;
         }
 
-        return pairs.ToArray();
+        return [.. pairs];
     }
 
     private static object? NormalizeValue(object? value) =>
