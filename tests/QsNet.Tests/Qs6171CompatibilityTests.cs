@@ -338,6 +338,9 @@ public class Qs6171CompatibilityTests
 
         CompatJson.ToJson(decoded).Should().Be("{\"a\":[\"two\"],\"b\":[\"two\"]}");
         decoded["a"].Should().NotBeSameAs(shared);
+        // One copier per query keeps a container the decoder returned for several values shared. (qs ends with
+        // equal but distinct arrays, because compaction rebuilds them; the contents are what match.)
+        decoded["a"].Should().BeSameAs(decoded["b"]);
     }
 
     [Fact]
