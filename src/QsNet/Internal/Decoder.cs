@@ -224,8 +224,9 @@ internal static class Decoder
                     value = DecodeValue(parsedValue as string, charset, options, ref decodedContainer);
             }
 
+            // qs `maybeMap` maps over any array, including one of another list type a custom decoder returned.
             if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
-                value = value is List<object?> values
+                value = value is IList values
                     ? InterpretNumericEntitiesInList(values)
                     : InterpretNumericEntitiesIn(value);
 
@@ -234,9 +235,10 @@ internal static class Decoder
             if (isBracketArrayKey && Utils.IsListLike(value))
                 value = new List<object?> { value };
 
-            // A comma-split list longer than the limit becomes an overflow map (or throws).
-            if (options.Comma && value is List<object?> { Count: var count } && count > options.ListLimit)
-                value = Utils.CombineWithLimit(new List<object?>(), value, options);
+            // A comma list longer than the limit, or any list a custom decoder returned in comma mode, becomes an
+            // overflow map (or throws), like qs `combine([], val)`, which copies the elements.
+            if (options.Comma && value is IList { Count: var count } longList && count > options.ListLimit)
+                value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
 
             if (hadExisting)
                 switch (options.Duplicates)
@@ -348,12 +350,23 @@ internal static class Decoder
     ///     Interprets numeric entities in each element into a new list, like qs <c>utils.maybeMap</c>. A list a
     ///     custom decoder returned for several tokens is shared, so it must not be rewritten in place.
     /// </summary>
-    private static List<object?> InterpretNumericEntitiesInList(List<object?> values)
+    private static List<object?> InterpretNumericEntitiesInList(IList values)
     {
         var interpreted = new List<object?>(values.Count);
         foreach (var value in values)
             interpreted.Add(InterpretNumericEntitiesIn(value));
         return interpreted;
+    }
+
+    private static List<object?> ToObjectList(IList values)
+    {
+        if (values is List<object?> list)
+            return list;
+
+        var copy = new List<object?>(values.Count);
+        foreach (var value in values)
+            copy.Add(value);
+        return copy;
     }
 
     /// <summary>

@@ -493,6 +493,9 @@ internal static partial class Utils
                                 case List<object?> l when visited.Add(l):
                                     stack.Push(l);
                                     break;
+                                case HashSet<object?> hs when visited.Add(hs):
+                                    stack.Push(hs);
+                                    break;
                                 case IDictionary id:
                                     {
                                         if (convertedMaps.TryGetValue(id, out var cached))
@@ -537,6 +540,9 @@ internal static partial class Utils
                                 case List<object?> l when visited.Add(l):
                                     stack.Push(l);
                                     break;
+                                case HashSet<object?> hs when visited.Add(hs):
+                                    stack.Push(hs);
+                                    break;
                                 case IDictionary id:
                                     if (convertedMaps.TryGetValue(id, out var cached))
                                     {
@@ -559,6 +565,14 @@ internal static partial class Utils
                         break;
                     }
 
+                case HashSet<object?> set:
+                    // Sets hold no holes; walk their members so nested maps and lists are compacted too.
+                    foreach (var member in set)
+                        if (member is Dictionary<object, object?> or Dictionary<string, object?> or List<object?>
+                                or HashSet<object?> && visited.Add(member!))
+                            stack.Push(member!);
+                    break;
+
                 case List<object?> list:
                     for (var i = list.Count - 1; i >= 0; i--)
                         switch (list[i])
@@ -577,6 +591,9 @@ internal static partial class Utils
                                 break;
                             case List<object?> l when visited.Add(l):
                                 stack.Push(l);
+                                break;
+                            case HashSet<object?> hs when visited.Add(hs):
+                                stack.Push(hs);
                                 break;
                             case IDictionary id:
                                 if (convertedMaps.TryGetValue(id, out var cached))
@@ -832,99 +849,69 @@ internal static partial class Utils
                 // Dictionary node ➜ Dictionary<string, object?>
                 case IDictionary sd when dst is Dictionary<string, object?> dd:
                     foreach (DictionaryEntry de in sd)
-                    {
-                        var key = StringifyKey(de.Key);
-                        var val = de.Value;
+                        dd[StringifyKey(de.Key)] = ConvertChild(de.Value, visited, stack);
+                    break;
 
-                        switch (val)
-                        {
-                            case IDictionary child:
-                                // Preserve identity for already string-keyed child maps
-                                if (child is Dictionary<string, object?> sk)
-                                {
-                                    dd[key] = sk;
-                                    if (!visited.ContainsKey(child))
-                                        visited[child] = sk;
-                                }
-                                else if (visited.TryGetValue(child, out var existing))
-                                    dd[key] = existing;
-                                else
-                                {
-                                    var newChild = new Dictionary<string, object?>(child.Count);
-                                    dd[key] = newChild;
-                                    visited[child] = newChild;
-                                    stack.Push((child, newChild));
-                                }
-
-                                break;
-
-                            case IList list:
-                                if (visited.TryGetValue(list, out var existingList))
-                                    dd[key] = existingList;
-                                else
-                                {
-                                    var newList = new List<object?>(list.Count);
-                                    dd[key] = newList;
-                                    visited[list] = newList;
-                                    stack.Push((list, newList));
-                                }
-
-                                break;
-
-                            default:
-                                dd[key] = val;
-                                break;
-                        }
-                    }
-
+                // Set node ➜ HashSet<object?> with the same comparer (legacy set semantics)
+                case HashSet<object?> srcSet when dst is HashSet<object?> dstSet:
+                    foreach (var item in srcSet)
+                        dstSet.Add(ConvertChild(item, visited, stack));
                     break;
 
                 // List node ➜ List<object?>
                 case IList srcList when dst is List<object?> dstList:
                     foreach (var item in srcList)
-                        switch (item)
-                        {
-                            case IDictionary innerDict:
-                                if (innerDict is Dictionary<string, object?> sk)
-                                {
-                                    dstList.Add(sk);
-                                    if (!visited.ContainsKey(innerDict)) visited[innerDict] = sk;
-                                }
-                                else if (visited.TryGetValue(innerDict, out var existing))
-                                    dstList.Add(existing);
-                                else
-                                {
-                                    var newDict = new Dictionary<string, object?>(innerDict.Count);
-                                    dstList.Add(newDict);
-                                    visited[innerDict] = newDict;
-                                    stack.Push((innerDict, newDict));
-                                }
-
-                                break;
-
-                            case IList innerList:
-                                if (visited.TryGetValue(innerList, out var existingList))
-                                    dstList.Add(existingList);
-                                else
-                                {
-                                    var newList = new List<object?>(innerList.Count);
-                                    dstList.Add(newList);
-                                    visited[innerList] = newList;
-                                    stack.Push((innerList, newList));
-                                }
-
-                                break;
-
-                            default:
-                                dstList.Add(item);
-                                break;
-                        }
-
+                        dstList.Add(ConvertChild(item, visited, stack));
                     break;
             }
         }
 
         return top;
+    }
+
+    /// <summary>
+    ///     Returns the converted counterpart of a child value for <see cref="ToStringKeyDeepNonRecursive" />,
+    ///     queueing a container it has not converted yet. A shared container converts to one shared result.
+    /// </summary>
+    private static object? ConvertChild(
+        object? value,
+        Dictionary<object, object> visited,
+        Stack<(object src, object dst)> stack
+    )
+    {
+        switch (value)
+        {
+            // Preserve identity for already string-keyed child maps
+            case Dictionary<string, object?> stringKeyed:
+                if (!visited.ContainsKey(stringKeyed))
+                    visited[stringKeyed] = stringKeyed;
+                return stringKeyed;
+            case IDictionary or HashSet<object?> or IList when visited.TryGetValue(value, out var existing):
+                return existing;
+            case IDictionary map:
+                {
+                    var converted = new Dictionary<string, object?>(map.Count);
+                    visited[map] = converted;
+                    stack.Push((map, converted));
+                    return converted;
+                }
+            case HashSet<object?> set:
+                {
+                    var converted = new HashSet<object?>(set.Comparer);
+                    visited[set] = converted;
+                    stack.Push((set, converted));
+                    return converted;
+                }
+            case IList list:
+                {
+                    var converted = new List<object?>(list.Count);
+                    visited[list] = converted;
+                    stack.Push((list, converted));
+                    return converted;
+                }
+            default:
+                return value;
+        }
     }
 
     /// <summary>

@@ -471,6 +471,74 @@ public class Qs6171CompatibilityTests
     }
 
     [Fact]
+    public void ShouldTreatADecodedArrayLikeAListForCommaLimitsAndEntities()
+    {
+        object? Returning(string? value, Encoding? charset, DecodeKind kind, object result) =>
+            kind == DecodeKind.Value ? result : Utils.Decode(value, charset);
+        var three = new[] { "a", "b", "c" };
+
+        FluentActions.Invoking(() => Qs.Decode("a=x", new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 2,
+            ThrowOnLimitExceeded = true,
+            DecoderWithKind = (v, c, k) => Returning(v, c, k, three)
+        }))
+            .Should().Throw<InvalidOperationException>();
+        CompatJson.ToJson(Qs.Decode("a=x", new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 2,
+            DecoderWithKind = (v, c, k) => Returning(v, c, k, three)
+        }))
+            .Should().Be("{\"a\":{\"0\":\"a\",\"1\":\"b\",\"2\":\"c\"}}");
+        CompatJson.ToJson(Qs.Decode("a=x", new DecodeOptions
+        {
+            Charset = Latin1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (v, c, k) => Returning(v, c, k, new[] { "&#65;", "&#66;" })
+        }))
+            .Should().Be("{\"a\":[\"A\",\"B\"]}");
+    }
+
+    [Fact]
+    public void ShouldNotUpdateAMapInsideANonGenericCollectionTheDecoderReturned()
+    {
+        var inner = new Dictionary<object, object?> { ["x"] = "old" };
+        var queue = new System.Collections.Queue();
+        queue.Enqueue(inner);
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value && value == "s" ? queue : Utils.Decode(value, charset)
+        };
+
+        var decoded = Qs.Decode("a=s&a[0][y]=new", options);
+
+        inner.Should().Equal(new Dictionary<object, object?> { ["x"] = "old" });
+        CompatJson.ToJson(decoded).Should().Be("{\"a\":[{\"x\":\"old\",\"y\":\"new\"}]}");
+    }
+
+    [Fact]
+    public void ShouldKeepAMapSharedBetweenAValueAndADecodedSet()
+    {
+        var map = new Dictionary<string, object?> { ["k"] = "v" };
+        var set = new HashSet<object?> { map };
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind != DecodeKind.Value ? Utils.Decode(value, charset) : value == "x" ? map : set
+        };
+
+        var decoded = Qs.Decode("a=x&b=y", options);
+
+        var member = decoded["b"].Should().BeOfType<HashSet<object?>>().Which.Should().ContainSingle().Subject;
+        member.Should().BeSameAs(decoded["a"]);
+        member.Should().BeOfType<Dictionary<string, object?>>();
+        ((object)map).Should().NotBeSameAs(decoded["a"]);
+    }
+
+    [Fact]
     public void ShouldPushADecodedListAsOneBracketElement()
     {
         var options = new DecodeOptions

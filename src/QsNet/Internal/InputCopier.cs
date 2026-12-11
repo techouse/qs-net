@@ -19,8 +19,8 @@ namespace QsNet.Internal;
 ///     </para>
 ///     <para>
 ///         For custom-decoder results, a set stays a <see cref="HashSet{T}" /> with the same comparer (merging
-///         treats sets with legacy set semantics), and a collection that cannot hold containers, such as a
-///         <c>HashSet&lt;int&gt;</c>, is kept as it is: merging never updates it.
+///         treats sets with legacy set semantics), and a generic collection of value types, such as a
+///         <c>HashSet&lt;int&gt;</c>, is kept as it is: it cannot hold containers and merging never updates it.
 ///     </para>
 /// </remarks>
 internal sealed class InputCopier(bool decoderResults = false)
@@ -58,7 +58,9 @@ internal sealed class InputCopier(bool decoderResults = false)
         if (_copies.TryGetValue(value, out var existing))
             return existing;
 
-        if (decoderResults && value is not (IDictionary or IList or IEnumerable<object?>))
+        // A generic collection of value types (HashSet<int>, a lazy IEnumerable<int>) cannot hold containers and
+        // merging never updates it. Non-generic collections (Queue, ArrayList, ...) can, so they are copied.
+        if (decoderResults && value is not (IDictionary or ICollection or IEnumerable<object?>))
             return value;
 
         object copy = value switch
