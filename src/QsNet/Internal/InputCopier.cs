@@ -20,16 +20,38 @@ namespace QsNet.Internal;
 internal sealed class InputCopier(bool keepSets = false)
 {
     private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, object> _sources = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
 
     /// <summary>
-    ///     Returns a copy of <paramref name="value" /> when it is a container, or the value itself otherwise.
+    ///     Returns a copy of <paramref name="value" /> when it is a container, or the value itself otherwise. A
+    ///     container copied before is refilled from its current contents, and its existing copy is returned.
     /// </summary>
     public object? Copy(object? value)
     {
+        if (value is not null && _copies.TryGetValue(value, out var existing))
+        {
+            Refill(value, existing);
+            Drain();
+            return existing;
+        }
+
         var copy = CopyShallow(value);
         Drain();
         return copy;
+    }
+
+    /// <summary>
+    ///     Refills <paramref name="value" /> from its source when it is a copy made by this copier, so code that
+    ///     reads it sees what the source holds now, as qs would through its live reference.
+    /// </summary>
+    public void RefreshCopy(object? value)
+    {
+        if (value is null || !_sources.TryGetValue(value, out var source))
+            return;
+
+        Refill(source, value);
+        Drain();
     }
 
     /// <summary>
@@ -59,6 +81,7 @@ internal sealed class InputCopier(bool keepSets = false)
             _ => new List<object?>(value is ICollection collection ? collection.Count : 0)
         };
         _copies[value] = copy;
+        _sources[copy] = value;
         _pending.Enqueue((value, copy));
         return copy;
     }
@@ -98,24 +121,27 @@ internal sealed class InputCopier(bool keepSets = false)
 
         var pairs = new List<KeyValuePair<object, object>>(_copies);
         foreach (var pair in pairs)
-        {
-            switch (pair.Value)
-            {
-                case Dictionary<object, object?> map:
-                    map.Clear();
-                    break;
-                case HashSet<object?> set:
-                    set.Clear();
-                    break;
-                case List<object?> list:
-                    list.Clear();
-                    break;
-            }
-
-            _pending.Enqueue((pair.Key, pair.Value));
-        }
+            Refill(pair.Key, pair.Value);
 
         Drain();
+    }
+
+    private void Refill(object source, object copy)
+    {
+        switch (copy)
+        {
+            case Dictionary<object, object?> map:
+                map.Clear();
+                break;
+            case HashSet<object?> set:
+                set.Clear();
+                break;
+            case List<object?> list:
+                list.Clear();
+                break;
+        }
+
+        _pending.Enqueue((source, copy));
     }
 
     // A custom IDictionary can yield a null key; it becomes the empty key instead of failing.

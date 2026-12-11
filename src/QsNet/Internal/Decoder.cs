@@ -203,6 +203,8 @@ internal static class Decoder
             // `[]` belongs to the key, so look for it at the split point.
             var isBracketArrayKey = pos != -1 && rawKey.EndsWith("[]", StringComparison.Ordinal);
             var hadExisting = obj.TryGetValue(key, out var existingVal);
+            // qs reads a decoder's container through a live reference; a copy must show its current contents.
+            copier?.RefreshCopy(existingVal);
             if (pos == -1)
                 value = options.StrictNullHandling ? null : "";
             else
@@ -240,6 +242,9 @@ internal static class Decoder
             // A comma-split list longer than the limit becomes an overflow map (or throws).
             if (options.Comma && value is List<object?> { Count: var count } && count > options.ListLimit)
                 value = Utils.CombineWithLimit(new List<object?>(), value, options);
+
+            // This value's decoder call may have changed the container the existing value was copied from.
+            copier?.RefreshCopy(existingVal);
 
             if (hadExisting)
                 switch (options.Duplicates)

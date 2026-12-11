@@ -105,6 +105,27 @@ public class InputCopierTests
         setCopy.Should().BeEquivalentTo(new[] { "s", "t" });
     }
 
+    [Fact]
+    public void ShouldRefillAKnownSourceAndRefreshOnlyItsOwnCopies()
+    {
+        var source = new List<object?> { "a" };
+        var copier = new InputCopier();
+        var copy = (List<object?>)copier.Copy(source)!;
+
+        source.Add("b");
+        copier.Copy(source).Should().BeSameAs(copy);
+        copy.Should().Equal("a", "b");
+
+        source.Add("c");
+        copier.RefreshCopy(copy);
+        copy.Should().Equal("a", "b", "c");
+
+        var unrelated = new List<object?> { "x" };
+        copier.RefreshCopy(unrelated);
+        copier.RefreshCopy(null);
+        unrelated.Should().Equal("x");
+    }
+
     // A custom map that, unlike Hashtable and Dictionary, can yield a null key.
     private sealed class NullKeyDictionary(params DictionaryEntry[] entries) : IDictionary
     {

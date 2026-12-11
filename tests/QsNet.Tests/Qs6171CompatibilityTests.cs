@@ -344,6 +344,36 @@ public class Qs6171CompatibilityTests
     }
 
     [Fact]
+    public void ShouldCombineDuplicatesWithTheCurrentContentsOfAReusedDecoderList()
+    {
+        // The decoder grows one list on every call. qs reads it through a live reference, so combining "a"
+        // with itself sees ["x", "y"] twice, and a limit of 3 is exceeded.
+        DecodeOptions Options(int limit, bool throwOnLimit)
+        {
+            var shared = new List<object?>();
+            return new DecodeOptions
+            {
+                ListLimit = limit,
+                ThrowOnLimitExceeded = throwOnLimit,
+                DecoderWithKind = (value, charset, kind) =>
+                {
+                    if (kind != DecodeKind.Value)
+                        return Utils.Decode(value, charset);
+                    shared.Add(value);
+                    return shared;
+                }
+            };
+        }
+
+        CompatJson.ToJson(Qs.Decode("a=x&a=y", Options(20, false)))
+            .Should().Be("{\"a\":[\"x\",\"y\",\"x\",\"y\"]}");
+        CompatJson.ToJson(Qs.Decode("a=x&a=y", Options(3, false)))
+            .Should().Be("{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"x\",\"3\":\"y\"}}");
+        FluentActions.Invoking(() => Qs.Decode("a=x&a=y", Options(3, true)))
+            .Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
     public void ShouldKeepSetSemanticsForADecodedSet()
     {
         var options = new DecodeOptions
