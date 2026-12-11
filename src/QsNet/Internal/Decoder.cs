@@ -261,6 +261,8 @@ internal static class Decoder
                 obj[key] = value;
         }
 
+        // qs holds live references to decoder results, so copies show what the decoder left in them.
+        copier?.Refresh();
         return obj;
     }
 
@@ -323,7 +325,7 @@ internal static class Decoder
     /// <summary>
     ///     Decodes a value token. A container returned by a custom decoder is copied, so merging never updates
     ///     the decoder's own objects. One copier serves the whole query, so a container the decoder returns for
-    ///     several tokens stays shared, as it is in qs.
+    ///     several tokens stays shared, as it is in qs, and the copies are refreshed once every value is decoded.
     /// </summary>
     private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref InputCopier? copier)
     {
@@ -331,7 +333,8 @@ internal static class Decoder
         if (decoded is not IDictionary && !Utils.IsListLike(decoded))
             return decoded;
 
-        copier ??= new InputCopier();
+        // A set the decoder returns keeps the legacy set merge semantics, as it did before results were copied.
+        copier ??= new InputCopier(keepSets: true);
         return copier.Copy(decoded);
     }
 

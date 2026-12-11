@@ -68,7 +68,7 @@ public static class Qs
             if (!structuredScan.HasAnyStructuredSyntax)
             {
                 var flatObj = new Dictionary<object, object?>(tempObj.Count);
-                foreach (var kv in tempObj)
+                foreach (var kv in InJavaScriptKeyOrder(tempObj))
                     flatObj[kv.Key] = kv.Value;
 
                 var compactedFlat = Utils.Compact(flatObj, opts.AllowSparseLists);

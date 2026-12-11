@@ -341,26 +341,35 @@ internal static partial class Utils
         var active = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
         var stack = new Stack<JoinFrame>();
         stack.Push(new JoinFrame(root));
-        while (stack.Count > 0)
+        try
         {
-            var frame = stack.Peek();
-            if (!frame.Items.MoveNext())
+            while (stack.Count > 0)
             {
-                stack.Pop();
-                active.Remove(frame.Sequence);
-                (frame.Items as IDisposable)?.Dispose();
-                continue;
+                var frame = stack.Peek();
+                if (!frame.Items.MoveNext())
+                {
+                    stack.Pop();
+                    active.Remove(frame.Sequence);
+                    (frame.Items as IDisposable)?.Dispose();
+                    continue;
+                }
+
+                if (frame.Started)
+                    sb.Append(',');
+                frame.Started = true;
+
+                var item = frame.Items.Current;
+                if (!TryGetJoinable(item, out var nested))
+                    sb.Append(ScalarToJsString(item));
+                else if (active.Add(nested))
+                    stack.Push(new JoinFrame(nested));
             }
-
-            if (frame.Started)
-                sb.Append(',');
-            frame.Started = true;
-
-            var item = frame.Items.Current;
-            if (!TryGetJoinable(item, out var nested))
-                sb.Append(ScalarToJsString(item));
-            else if (active.Add(nested))
-                stack.Push(new JoinFrame(nested));
+        }
+        finally
+        {
+            // An exception leaves frames on the stack; their enumerators may own resources.
+            while (stack.Count > 0)
+                (stack.Pop().Items as IDisposable)?.Dispose();
         }
 
         return sb.ToString();
@@ -577,7 +586,7 @@ internal static partial class Utils
 
     /// <summary>
     ///     Finds the entries whose keys shift (canonical indices and indices generated past <c>2^53 - 1</c>),
-    ///     ordered by index, and the keys that stay as they are.
+    ///     ordered by index and then by position, and the keys that stay as they are.
     /// </summary>
     private static List<(long OldIndex, int Position)> CollectShiftableIndices(
         IDictionary source,
@@ -597,8 +606,10 @@ internal static partial class Utils
                 fixedKeys.Add(key);
         }
 
-        // Keys are unique and both parsers reject leading zeros, so no two entries share an index.
-        shiftable.Sort((a, b) => a.OldIndex.CompareTo(b.OldIndex));
+        // A map with mixed key types can hold both 8 and "8", so the position keeps the sort stable.
+        shiftable.Sort((a, b) => a.OldIndex != b.OldIndex
+            ? a.OldIndex.CompareTo(b.OldIndex)
+            : a.Position.CompareTo(b.Position));
         return shiftable;
     }
 

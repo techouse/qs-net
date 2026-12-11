@@ -61,4 +61,83 @@ public class InputCopierTests
         copier.Copy("text").Should().Be("text");
         copier.Copy(null).Should().BeNull();
     }
+
+    [Fact]
+    public void ShouldTurnANullKeyIntoTheEmptyKey()
+    {
+        var source = new NullKeyDictionary(new DictionaryEntry(null!, "v"));
+
+        new InputCopier().CopyRoot(source).Should().Equal(new Dictionary<string, object?> { [""] = "v" });
+        new InputCopier().Copy(new List<object?> { source }).Should().BeEquivalentTo(
+            new List<object?> { new Dictionary<object, object?> { [""] = "v" } }
+        );
+    }
+
+    [Fact]
+    public void ShouldCopySetsAsSetsOnlyWhenKeepingSets()
+    {
+        var set = new HashSet<object?> { "a", "b" };
+
+        new InputCopier(keepSets: true).Copy(set)
+            .Should().BeOfType<HashSet<object?>>().Which.Should().BeEquivalentTo(new[] { "a", "b" });
+        new InputCopier().Copy(set)
+            .Should().BeOfType<List<object?>>().Which.Should().BeEquivalentTo(new[] { "a", "b" });
+    }
+
+    [Fact]
+    public void ShouldRefreshCopiesFromTheCurrentSourceContents()
+    {
+        var inner = new List<object?> { "x" };
+        var outer = new Dictionary<string, object?> { ["list"] = inner };
+        var set = new HashSet<object?> { "s" };
+        var copier = new InputCopier(keepSets: true);
+        var outerCopy = (Dictionary<object, object?>)copier.Copy(outer)!;
+        var innerCopy = outerCopy["list"];
+        var setCopy = (HashSet<object?>)copier.Copy(set)!;
+
+        inner[0] = "y";
+        outer["extra"] = new List<object?> { "z" };
+        set.Add("t");
+        copier.Refresh();
+
+        outerCopy["list"].Should().BeSameAs(innerCopy).And.BeEquivalentTo(new[] { "y" });
+        outerCopy["extra"].Should().BeEquivalentTo(new[] { "z" });
+        setCopy.Should().BeEquivalentTo(new[] { "s", "t" });
+    }
+
+    // A custom map that, unlike Hashtable and Dictionary, can yield a null key.
+    private sealed class NullKeyDictionary(params DictionaryEntry[] entries) : IDictionary
+    {
+        public object? this[object key]
+        {
+            get => null;
+            set => throw new System.NotSupportedException();
+        }
+
+        public ICollection Keys => System.Array.ConvertAll(entries, e => e.Key);
+        public ICollection Values => System.Array.ConvertAll(entries, e => e.Value);
+        public bool IsReadOnly => true;
+        public bool IsFixedSize => true;
+        public int Count => entries.Length;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        public void Add(object key, object? value) => throw new System.NotSupportedException();
+        public void Clear() => throw new System.NotSupportedException();
+        public bool Contains(object key) => false;
+        public void Remove(object key) => throw new System.NotSupportedException();
+        public void CopyTo(System.Array array, int index) => throw new System.NotSupportedException();
+        public IDictionaryEnumerator GetEnumerator() => new Enumerator(entries);
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private sealed class Enumerator(DictionaryEntry[] entries) : IDictionaryEnumerator
+        {
+            private int _index = -1;
+            public bool MoveNext() => ++_index < entries.Length;
+            public void Reset() => _index = -1;
+            public object Current => Entry;
+            public DictionaryEntry Entry => entries[_index];
+            public object Key => Entry.Key;
+            public object? Value => Entry.Value;
+        }
+    }
 }

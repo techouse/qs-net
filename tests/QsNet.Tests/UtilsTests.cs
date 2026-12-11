@@ -3252,11 +3252,11 @@ public class UtilsTests
 
     [Theory]
     [MemberData(nameof(FalsyValues))]
-    public void IsFalsy_FollowsJavaScriptFalsinessForNumbers(object? value, bool expected) =>
+    public void ShouldFollowJavaScriptFalsinessForNumbers(object? value, bool expected) =>
         Utils.IsFalsy(value).Should().Be(expected);
 
     [Fact]
-    public void ToJsString_JoinsASelfContainingListWithAnEmptyString()
+    public void ShouldJoinASelfContainingListWithAnEmptyString()
     {
         var list = new List<object?> { "a" };
         list.Add(list);
@@ -3265,7 +3265,7 @@ public class UtilsTests
     }
 
     [Fact]
-    public void ToJsString_And_ToKeyString_FallBackToToString()
+    public void ShouldFallBackToToStringForJsAndKeyStrings()
     {
         Utils.ToJsString(new PlainValue("x")).Should().Be("x");
         Utils.ToKeyString(new PlainValue("x")).Should().Be("x");
@@ -3279,7 +3279,7 @@ public class UtilsTests
     }
 
     [Fact]
-    public void StableSort_LeavesShortListsAlone()
+    public void ShouldLeaveShortListsAloneInStableSort()
     {
         var keys = new List<object?> { "b" };
 
@@ -3289,7 +3289,7 @@ public class UtilsTests
     }
 
     [Fact]
-    public void ContainerPair_ComparesBothSidesByReference()
+    public void ShouldCompareBothSidesOfAContainerPairByReference()
     {
         var a = new List<object?>();
         var b = new List<object?>();
@@ -3300,7 +3300,7 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Merge_ListItemSetWithMixedItems_UnionsInPlaceUnderTheCycleGuard()
+    public void ShouldUnionAListItemSetWithMixedItemsUnderTheCycleGuard()
     {
         var target = new List<object?> { new HashSet<object?> { "a" } };
         var source = new List<object?> { new List<object?> { "b" } };
@@ -3313,7 +3313,7 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Merge_ShiftingOverflowIntoAScalar_SkipsKeysThatStayInPlace()
+    public void ShouldSkipKeysThatStayInPlaceWhenShiftingOverflowIntoAScalar()
     {
         // Decision D9: "9007199254740992" is a plain key, so the shifted canonical index moves past it.
         var source = new Dictionary<object, object?>
@@ -3336,8 +3336,21 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Merge_ScalarIntoUndefined_ReturnsTheScalar() =>
+    public void ShouldReturnTheScalarWhenMergingIntoUndefined() =>
         Utils.Merge(Undefined.Create(), "x").Should().Be("x");
+
+    [Fact]
+    public void ShouldKeepEncounterOrderWhenMixedKeysShareAShiftIndex()
+    {
+        var source = new Dictionary<object, object?> { [8] = "a", ["8"] = "b" };
+        Utils.MarkOverflow(source, 8);
+
+        var result = Utils.Merge("z", source);
+
+        result.Should().BeAssignableTo<IDictionary<object, object?>>().Which.Should().Equal(
+            new Dictionary<object, object?> { ["0"] = "z", ["9"] = "a", ["10"] = "b" }
+        );
+    }
 
     private static void MarkAsOverflow(IDictionary map, int maxIndex) => Utils.MarkOverflow(map, maxIndex);
 

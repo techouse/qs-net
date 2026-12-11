@@ -307,7 +307,55 @@ public class Qs6171CompatibilityTests
             ["4294967294"] = "z"
         });
 
+        decoded.Keys.Should().Equal("4294967294", "b", "4294967295");
         CompatJson.ToJson(decoded).Should().Be("{\"4294967294\":\"z\",\"b\":\"y\",\"4294967295\":\"x\"}");
+    }
+
+    [Fact]
+    public void ShouldOrderFlatQueryKeysLikeJavaScript()
+    {
+        Qs.Decode("b=y&4294967295=x&4294967294=z").Keys.Should().Equal("4294967294", "b", "4294967295");
+    }
+
+    [Fact]
+    public void ShouldShowTheFinalContentsOfAListTheDecoderChangesLater()
+    {
+        // qs calls the decoder for every value first and keeps live references, so both keys see "two".
+        var shared = new List<object?> { "one" };
+        var calls = 0;
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+            {
+                if (kind != DecodeKind.Value)
+                    return Utils.Decode(value, charset);
+                shared[0] = ++calls == 1 ? "one" : "two";
+                return shared;
+            }
+        };
+
+        var decoded = Qs.Decode("a=x&b=y", options);
+
+        CompatJson.ToJson(decoded).Should().Be("{\"a\":[\"two\"],\"b\":[\"two\"]}");
+        decoded["a"].Should().NotBeSameAs(shared);
+    }
+
+    [Fact]
+    public void ShouldKeepSetSemanticsForADecodedSet()
+    {
+        var options = new DecodeOptions
+        {
+            ListLimit = 1,
+            ThrowOnLimitExceeded = true,
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value && value == "s"
+                    ? new HashSet<object?> { "x" }
+                    : Utils.Decode(value, charset)
+        };
+
+        var decoded = Qs.Decode("a=s&a[0]=x", options);
+
+        decoded["a"].Should().BeAssignableTo<ISet<object?>>().Which.Should().BeEquivalentTo(new[] { "x" });
     }
 
     [Fact]
