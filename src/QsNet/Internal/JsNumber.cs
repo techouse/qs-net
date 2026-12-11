@@ -1,0 +1,148 @@
+using System;
+using System.Globalization;
+using System.Text;
+
+namespace QsNet.Internal;
+
+/// <summary>
+///     Formats binary floating-point numbers like JavaScript <c>Number.prototype.toString()</c> (ECMAScript
+///     <c>Number::toString</c>): the shortest digits that round-trip, plain notation for 1e-7 &lt;= |x| &lt; 1e21,
+///     otherwise an exponent with a lower-case <c>e</c> and an explicit sign (<c>1e+21</c>, <c>1e-7</c>), no
+///     trailing <c>.0</c>, <c>0</c> for negative zero, and <c>NaN</c>, <c>Infinity</c>, <c>-Infinity</c>.
+///     The output never depends on the current culture.
+/// </summary>
+internal static class JsNumber
+{
+#if NETSTANDARD2_0
+    private const double MinNormalDouble = 2.2250738585072014E-308;
+    private const float MinNormalFloat = 1.17549435E-38f;
+
+#endif
+    /// <summary>Formats a <see cref="double" /> like JavaScript <c>String(x)</c>.</summary>
+    public static string Format(double value)
+    {
+        if (double.IsNaN(value))
+            return "NaN";
+        if (double.IsInfinity(value))
+            return value > 0 ? "Infinity" : "-Infinity";
+        if (value == 0)
+            return "0";
+
+        var digits = ShortestRoundTrip(Math.Abs(value));
+        return value < 0 ? "-" + Layout(digits) : Layout(digits);
+    }
+
+    /// <summary>
+    ///     Formats a <see cref="float" /> with the shortest digits that round-trip as a <see cref="float" />
+    ///     (so <c>0.1f</c> is <c>0.1</c>), laid out like JavaScript <c>String(x)</c>.
+    /// </summary>
+    public static string Format(float value)
+    {
+        if (float.IsNaN(value))
+            return "NaN";
+        if (float.IsInfinity(value))
+            return value > 0 ? "Infinity" : "-Infinity";
+        if (value == 0)
+            return "0";
+
+        var digits = ShortestRoundTrip(Math.Abs(value));
+        return value < 0 ? "-" + Layout(digits) : Layout(digits);
+    }
+
+    private static string ShortestRoundTrip(double value)
+    {
+#if NETSTANDARD2_0
+        // .NET Framework's "R" is not always the shortest round-trip form. The correctly rounded form with the fewest
+        // digits that parses back to the same value is. A normal double needs at least 15 digits; a subnormal one
+        // has fewer significant bits, so its search starts at one digit.
+        for (var precision = value < MinNormalDouble ? 1 : 15; precision < 17; precision++)
+        {
+            var candidate = value.ToString("G" + precision, CultureInfo.InvariantCulture);
+            if (double.Parse(candidate, NumberStyles.Float, CultureInfo.InvariantCulture).Equals(value))
+                return candidate;
+        }
+
+        return value.ToString("G17", CultureInfo.InvariantCulture);
+#else
+        return value.ToString("R", CultureInfo.InvariantCulture);
+#endif
+    }
+
+    private static string ShortestRoundTrip(float value)
+    {
+#if NETSTANDARD2_0
+        for (var precision = value < MinNormalFloat ? 1 : 6; precision < 9; precision++)
+        {
+            var candidate = value.ToString("G" + precision, CultureInfo.InvariantCulture);
+            if (float.Parse(candidate, NumberStyles.Float, CultureInfo.InvariantCulture).Equals(value))
+                return candidate;
+        }
+
+        return value.ToString("G9", CultureInfo.InvariantCulture);
+#else
+        return value.ToString("R", CultureInfo.InvariantCulture);
+#endif
+    }
+
+    /// <summary>
+    ///     Lays out a positive, finite, invariant-culture number (<c>123.45</c>, <c>1E+20</c>, <c>1.5E-07</c>) by the
+    ///     ECMAScript <c>Number::toString</c> rules.
+    /// </summary>
+    private static string Layout(string invariant)
+    {
+        var end = invariant.IndexOfAny(['E', 'e']);
+        var exponent = 0;
+        if (end < 0)
+            end = invariant.Length;
+        else
+            for (var i = end + 1; i < invariant.Length; i++)
+                if (invariant[i] is >= '0' and <= '9')
+                    exponent = exponent * 10 + (invariant[i] - '0');
+        if (end < invariant.Length && invariant.IndexOf('-', end) >= 0)
+            exponent = -exponent;
+
+        // Collect the significant digits; x = 0.<digits> * 10^n (ECMAScript's s, k and n).
+        var digits = new StringBuilder(end);
+        var integerDigits = 0;
+        var seenDot = false;
+        for (var i = 0; i < end; i++)
+        {
+            var c = invariant[i];
+            if (c == '.')
+            {
+                seenDot = true;
+                continue;
+            }
+
+            if (!seenDot)
+                integerDigits++;
+            if (c == '0' && digits.Length == 0)
+            {
+                // A leading zero only moves the decimal point.
+                integerDigits--;
+                continue;
+            }
+
+            digits.Append(c);
+        }
+
+        var k = digits.Length;
+        while (k > 0 && digits[k - 1] == '0')
+            k--;
+        digits.Length = k;
+        var n = integerDigits + exponent;
+
+        if (k <= n && n <= 21)
+            return digits.Append('0', n - k).ToString();
+        if (0 < n && n <= 21)
+            return digits.Insert(n, '.').ToString();
+        if (-6 < n && n <= 0)
+            return digits.Insert(0, "0." + new string('0', -n)).ToString();
+
+        if (k > 1)
+            digits.Insert(1, '.');
+        var power = n - 1;
+        return digits.Append('e').Append(power < 0 ? '-' : '+')
+            .Append(Math.Abs(power).ToString(CultureInfo.InvariantCulture)).ToString();
+    }
+}

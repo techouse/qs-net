@@ -228,7 +228,7 @@ internal static class Encoder
                                 {
                                     bool b => b ? "true" : "false",
                                     byte[] bytes => BytesToString(bytes, frame.Charset),
-                                    _ => obj?.ToString() ?? string.Empty
+                                    _ => Utils.ToJsString(obj)
                                 };
                                 FinishFrame($"{frame.Formatter(GetPathText())}={frame.Formatter(s)}");
                                 continue;
@@ -661,7 +661,7 @@ internal static class Encoder
                 {
                     bool b => b ? "true" : "false",
                     byte[] bytes => BytesToString(bytes, charset),
-                    _ => current.ToString() ?? string.Empty
+                    _ => Utils.ToJsString(current)
                 };
                 result = new List<object?>
                 {
@@ -710,7 +710,7 @@ internal static class Encoder
     /// </summary>
     /// <param name="key">The key to stringify.</param>
     /// <returns>The key text, or an empty string when the key is null.</returns>
-    private static string StringifyKey(object? key) => key?.ToString() ?? string.Empty;
+    private static string StringifyKey(object? key) => key is null ? string.Empty : Utils.ToKeyString(key);
 
     /// <summary>
     ///     Parses integer-like keys used for list/array element lookup.

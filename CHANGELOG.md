@@ -9,6 +9,8 @@
 * [FIX] coerce `ListFormat.Comma` elements like JavaScript (`true`, not `True`; maps as `[object Object]` and nested lists comma-joined, also with `EncodeValuesOnly`), pass the original elements to a custom encoder with `EncodeValuesOnly`, apply the format to strict-null keys in every mode, keep tied keys in order when `Sort` is set (stable sort), and interpret numeric entities in custom-decoded lists through their JavaScript string form
 * [FIX] recognize canonical list indices only up to `9007199254740991` (`2^53 - 1`), so larger numeric input keys stay ordinary string keys; overflow and conflict indices generated past that point (such as `9007199254740992` for `a[9007199254740991]=x&a=y`) use checked 64-bit arithmetic and skip occupied keys (Decision D9)
 * [FIX] copy structured `IDictionary` and key/value-pair input (and containers returned by custom decoders) before merging so caller-owned containers are never modified, stop merges of meeting cyclic values, including cyclic containers from custom decoders (Decision D6, derived from upstream commit `6b64e77`), and count structured numeric-root `X[]` list lengths for strict limits (Decision D10)
+* [FIX] write `double` and `float` values like JavaScript `String(x)`: `1e20` as `100000000000000000000`, `1e21` as `1e+21`, `1e-6` as `0.000001`, `1e-7` as `1e-7`, `-0.0` as `0`, and `NaN`/`Infinity` as in JavaScript; a `float` uses its own shortest digits
+* [FIX] format numbers with the invariant culture when encoding values and keys, so a culture such as `de-DE` no longer writes `0.1` as `0,1`
 * [FIX] treat a typed list a custom decoder returns (`int[]`, `List<int>`) like any list: it counts towards `ListLimit` and spreads when combined, as JavaScript `[].concat` does, and one shared between keys stays shared; read every pair of a key/value-pair sequence before copying, so a container it yields more than once has its final contents everywhere
 * [FIX] write a `byte[]` in a `ListFormat.Comma` list as text in the configured charset, not as `System.Byte[]`
 * [FIX] recognize ISO-8859-1 by its code page on every target, so `InterpretNumericEntities` also applies to a Latin-1 `Encoding` created with custom fallbacks on `net10.0`
@@ -28,6 +30,7 @@
 - **Latin-1 encoding:** `+` is now written as `%2B`, and `(`/`)` are escaped even with `Format.Rfc1738`.
 - **Comma lists of booleans:** `ListFormat.Comma` now writes `true`/`false` instead of `True`/`False`, and with `EncodeValuesOnly` a custom `Encoder` receives each original element instead of its `ToString()` text.
 - **Default encoder and containers:** the default value encoder (`EncodeOptions.GetEncoder` without a custom `Encoder`) now coerces a map to `[object Object]` and joins a sequence with commas before percent-encoding, like qs `utils.encode`, instead of returning an empty string.
+- **Floating-point output:** `double` and `float` values now follow JavaScript number formatting: `1E+20` becomes `100000000000000000000`, `1E+21` becomes `1e+21` (encoded `1e%2B21`), `1E-06` becomes `0.000001`, and `1E-07` becomes `1e-7`. Numbers no longer depend on the current culture.
 - **`Format` switches:** add a case for `Format.Whatwg` where `Format` values are matched exhaustively.
 
 ## 1.6.0
