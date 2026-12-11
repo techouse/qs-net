@@ -43,9 +43,9 @@ public class UtilsTests
         // Enum encoding
         Utils.Encode(DummyEnum.LOREM).Should().Be("LOREM");
 
-        // Values that should not be encoded (return empty string)
-        Utils.Encode(new List<int> { 1, 2 }).Should().Be("");
-        Utils.Encode(new Dictionary<string, string> { { "a", "b" } }).Should().Be("");
+        // Containers are coerced like JavaScript String() first, as qs utils.encode does
+        Utils.Encode(new List<int> { 1, 2 }).Should().Be("1%2C2");
+        Utils.Encode(new Dictionary<string, string> { { "a", "b" } }).Should().Be("%5Bobject%20Object%5D");
         Utils.Encode(Undefined.Create()).Should().Be("");
     }
 
@@ -177,10 +177,10 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Encode_ReturnsEmptyStringForUnsupportedTypes()
+    public void Encode_CoercesContainersLikeJavaScript()
     {
-        Utils.Encode(new List<int> { 1, 2, 3 }).Should().Be("");
-        Utils.Encode(new Dictionary<string, string> { { "a", "b" } }).Should().Be("");
+        Utils.Encode(new List<int> { 1, 2, 3 }).Should().Be("1%2C2%2C3");
+        Utils.Encode(new Dictionary<string, string> { { "a", "b" } }).Should().Be("%5Bobject%20Object%5D");
         Utils.Encode(Undefined.Create()).Should().Be("");
     }
 

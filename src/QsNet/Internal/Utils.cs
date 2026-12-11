@@ -179,14 +179,16 @@ internal static partial class Utils
         format ??= Format.Rfc3986;
         var fmt = format.GetValueOrDefault();
 
-        // These cannot be encoded
-        if (value is (IEnumerable and not string and not byte[]) or Undefined)
+        if (value is Undefined)
             return string.Empty;
 
+        // Like qs utils.encode, which applies String() first: maps become "[object Object]" and sequences are
+        // joined with commas.
         var str = value switch
         {
             bool boolean => boolean ? "true" : "false",
             byte[] bytes => encoding.GetString(bytes),
+            IEnumerable and not string => ToJsString(value),
             _ => value?.ToString()
         };
 

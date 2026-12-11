@@ -173,6 +173,24 @@ public class Qs6171EncodeCompatibilityTests
     }
 
     [Fact]
+    public void ShouldCoerceContainerElementsOfACommaListWithEncodeValuesOnly()
+    {
+        var data = new Dictionary<string, object?>
+        {
+            ["a"] = new List<object?>
+            {
+                new Dictionary<string, object?> { ["x"] = 1 },
+                new List<object?> { "b", "c" }
+            }
+        };
+
+        Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true })
+            .Should().Be("a=%5Bobject%20Object%5D,b%2Cc");
+        Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma })
+            .Should().Be("a=%5Bobject%20Object%5D%2Cb%2Cc");
+    }
+
+    [Fact]
     public void ShouldJoinDeeplyNestedCommaListsWithoutRecursing()
     {
         object? deep = new List<object?> { "x" };
