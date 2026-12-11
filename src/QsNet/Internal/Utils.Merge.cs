@@ -42,6 +42,9 @@ internal static partial class Utils
     private static readonly ConditionalWeakTable<object, OverflowState> OverflowTable = new();
     private static readonly ConditionalWeakTable<object, ConflictState> ConflictTable = new();
 
+    // Indices generated past 2^53 - 1 by overflow or conflict appends, so later shifts still move them (D9).
+    private static readonly ConditionalWeakTable<object, HashSet<long>> GeneratedTable = new();
+
     /// <summary>
     ///     Creates the standard exception used when list growth exceeds the configured limit.
     /// </summary>
@@ -94,13 +97,11 @@ internal static partial class Utils
         if (index <= MaxSafeArrayIndex)
             return;
 
-        var state = OverflowTable.GetOrCreateValue(obj);
-        state.Generated ??= [];
-        state.Generated.Add(index);
+        GeneratedTable.GetOrCreateValue(obj).Add(index);
     }
 
     private static bool IsGeneratedIndex(object obj, long index) =>
-        OverflowTable.TryGetValue(obj, out var state) && state.Generated?.Contains(index) == true;
+        GeneratedTable.TryGetValue(obj, out var generated) && generated.Contains(index);
 
     /// <summary>
     ///     Indicates whether a container was produced by a <see cref="DecodeOptions.StrictMerge" /> conflict.
@@ -116,17 +117,16 @@ internal static partial class Utils
         return obj;
     }
 
-    private static void CopyMetadata(object from, object to)
+    internal static void CopyMetadata(object from, object to)
     {
         if (OverflowTable.TryGetValue(from, out var overflow))
-        {
-            var state = OverflowTable.GetOrCreateValue(to);
-            state.MaxIndex = overflow.MaxIndex;
-            state.Generated = overflow.Generated is null ? null : [.. overflow.Generated];
-        }
+            MarkOverflow(to, overflow.MaxIndex);
 
         if (ConflictTable.TryGetValue(from, out var conflict))
             MarkConflict(to, conflict.MaxIndex);
+
+        if (GeneratedTable.TryGetValue(from, out var generated))
+            GeneratedTable.GetOrCreateValue(to).UnionWith(generated);
     }
 
     #endregion
@@ -688,6 +688,7 @@ internal static partial class Utils
 
                         targetMap[key] = source;
                         MarkConflict(targetMap, next);
+                        RecordGeneratedIndex(targetMap, next);
                         return targetMap;
                     }
 
@@ -753,7 +754,6 @@ internal static partial class Utils
 
     private sealed class OverflowState
     {
-        public HashSet<long>? Generated;
         public long MaxIndex;
     }
 

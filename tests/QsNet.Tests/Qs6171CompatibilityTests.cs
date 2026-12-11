@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using FluentAssertions;
 using QsNet.Enums;
@@ -199,6 +200,37 @@ public class Qs6171CompatibilityTests
         CompatJson.ToJson(plain).Should().Be("{\"a\":[{\"9007199254740992\":\"x\"},\"y\"]}");
     }
 
+    [Theory]
+    [InlineData(
+        "99",
+        "98",
+        "{\"v\":{\"0\":\"before\",\"1\":{\"k\":\"initial\"},\"2\":\"s1\",\"99\":\"i\",\"100\":\"original\",\"101\":\"s2\"}}"
+    )]
+    [InlineData(
+        "9007199254740991",
+        "9007199254740990",
+        "{\"v\":{\"0\":\"before\",\"1\":{\"k\":\"initial\"},\"2\":\"s1\",\"9007199254740992\":\"original\",\"9007199254740993\":\"s2\",\"9007199254740991\":\"i\"}}"
+    )]
+    public void ShouldShiftIndicesAConflictMapGenerated(string top, string below, string expectedZ)
+    {
+        // The in-range case is qs 6.17.1's output; Decision D9 keeps the same shift past 2^53 - 1 (where keys are
+        // not array indices, so they keep insertion order).
+        var shared = new Dictionary<string, object?> { ["v"] = new Dictionary<string, object?> { ["k"] = "initial" } };
+
+        var decoded = Qs.Decode(new Dictionary<string, object?>
+        {
+            ["a"] = shared,
+            ["a[v]"] = "s1",
+            ["a[v]tail"] = new Dictionary<string, object?> { [top] = "original" },
+            ["a[v]tail2"] = "s2",
+            [$"a[v][{below}]"] = "i",
+            ["z"] = new Dictionary<string, object?> { ["v"] = "before" },
+            ["[z]"] = shared
+        });
+
+        CompatJson.ToJson(decoded["z"]).Should().Be(expectedZ);
+    }
+
     [Fact]
     public void ShouldSkipOccupiedKeysWhenGrowingPastTwoToThe53MinusOne()
     {
@@ -374,6 +406,92 @@ public class Qs6171CompatibilityTests
     }
 
     [Fact]
+    public void ShouldInterpretEntitiesInADecoderListAfterTheWholeCommaGroupIsDecoded()
+    {
+        // qs decodes every comma value before it interprets entities, so it sees the list the decoder changed.
+        var inner = new List<object?> { "&#65;" };
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            Charset = Latin1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (value, charset, kind) =>
+            {
+                if (kind != DecodeKind.Value)
+                    return Utils.Decode(value, charset);
+                if (value == "x")
+                    return inner;
+                inner[0] = "&#66;";
+                return "&#67;";
+            }
+        };
+
+        CompatJson.ToJson(Qs.Decode("a=x,y", options)).Should().Be("{\"a\":[\"B\",\"C\"]}");
+    }
+
+    [Fact]
+    public void ShouldReadADecodedSequenceOnce()
+    {
+        var sequence = new CountingSequence(3);
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value ? sequence : Utils.Decode(value, charset)
+        };
+
+        var query = string.Join("&", Enumerable.Range(0, 200).Select(i => $"k{i}=x"));
+        var decoded = Qs.Decode(query, options);
+
+        decoded.Should().HaveCount(200);
+        CompatJson.ToJson(decoded["k0"]).Should().Be("[\"v\",\"v\",\"v\"]");
+        sequence.Enumerations.Should().Be(1);
+    }
+
+    [Fact]
+    public void ShouldKeepADecodedSetWithItsComparerAndAsOneBracketElement()
+    {
+        DecodeOptions Returning(object result) => new()
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value ? result : Utils.Decode(value, charset)
+        };
+        var byReference = new HashSet<object?>(System.Collections.Generic.ReferenceEqualityComparer.Instance)
+        {
+            new string('x', 1),
+            new string('x', 1)
+        };
+        var ints = new HashSet<int> { 1, 2 };
+
+        Qs.Decode("a=x", Returning(byReference))["a"]
+            .Should().BeOfType<HashSet<object?>>().Which.Should().HaveCount(2);
+        Qs.Decode("a=x", Returning(ints))["a"].Should().BeSameAs(ints);
+        var pushed = Qs.Decode("a[]=x", Returning(new HashSet<object?> { "x", "y" }))["a"]
+            .Should().BeOfType<List<object?>>().Subject;
+        pushed.Should().ContainSingle().Which.Should().BeOfType<HashSet<object?>>();
+    }
+
+    [Fact]
+    public void ShouldPushADecodedListAsOneBracketElement()
+    {
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value ? (value == "x" ? new[] { "x", "y" } : value) : Utils.Decode(value, charset)
+        };
+
+        CompatJson.ToJson(Qs.Decode("a[]=x&a[]=z", options)).Should().Be("{\"a\":[[\"x\",\"y\"],\"z\"]}");
+    }
+
+    [Fact]
+    public void ShouldRecognizeLatin1WithCustomFallbacks()
+    {
+        var latin1 = Encoding.GetEncoding(28591, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+
+        Qs.Decode("a=%26%2365%3B", new DecodeOptions { Charset = latin1, InterpretNumericEntities = true })
+            .Should().Equal(new Dictionary<string, object?> { ["a"] = "A" });
+    }
+
+    [Fact]
     public void ShouldKeepSetSemanticsForADecodedSet()
     {
         var options = new DecodeOptions
@@ -470,4 +588,18 @@ public class Qs6171CompatibilityTests
     }
 
     #endregion
+
+    private sealed class CountingSequence(int count) : IEnumerable<object?>
+    {
+        public int Enumerations { get; private set; }
+
+        public IEnumerator<object?> GetEnumerator()
+        {
+            Enumerations++;
+            for (var i = 0; i < count; i++)
+                yield return "v";
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 }

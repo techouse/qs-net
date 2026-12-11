@@ -27,12 +27,7 @@ internal static class Decoder
     /// </summary>
     /// <param name="e">The encoding to inspect.</param>
     /// <returns><see langword="true" /> when the encoding is Latin-1; otherwise <see langword="false" />.</returns>
-    private static bool IsLatin1(Encoding e) =>
-#if NETSTANDARD2_0
-        e is { CodePage: 28591 };
-#else
-        Equals(e, Encoding.Latin1);
-#endif
+    private static bool IsLatin1(Encoding e) => e.CodePage == 28591;
 
 
     /// <summary>
@@ -153,7 +148,7 @@ internal static class Decoder
 
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
-        InputCopier? copier = null;
+        var decodedContainer = false;
 
         for (var i = 0; i < parts.Count; i++)
         {
@@ -203,8 +198,6 @@ internal static class Decoder
             // `[]` belongs to the key, so look for it at the split point.
             var isBracketArrayKey = pos != -1 && rawKey.EndsWith("[]", StringComparison.Ordinal);
             var hadExisting = obj.TryGetValue(key, out var existingVal);
-            // qs reads a decoder's container through a live reference; a copy must show its current contents.
-            copier?.RefreshCopy(existingVal);
             if (pos == -1)
                 value = options.StrictNullHandling ? null : "";
             else
@@ -224,11 +217,11 @@ internal static class Decoder
                 if (parsedValue is List<object?> parsedList)
                 {
                     for (var listIndex = 0; listIndex < parsedList.Count; listIndex++)
-                        parsedList[listIndex] = DecodeValue(parsedList[listIndex] as string, charset, options, ref copier);
+                        parsedList[listIndex] = DecodeValue(parsedList[listIndex] as string, charset, options, ref decodedContainer);
                     value = parsedList;
                 }
                 else
-                    value = DecodeValue(parsedValue as string, charset, options, ref copier);
+                    value = DecodeValue(parsedValue as string, charset, options, ref decodedContainer);
             }
 
             if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
@@ -236,15 +229,14 @@ internal static class Decoder
                     ? InterpretNumericEntitiesInList(values)
                     : InterpretNumericEntitiesIn(value);
 
-            if (isBracketArrayKey && value is List<object?>)
+            // Like qs `isArray(val) ? [val] : val`: a list (including one a custom decoder returned, of any list
+            // type, or a set) stays one element of the `[]` list instead of being spread into it.
+            if (isBracketArrayKey && Utils.IsListLike(value))
                 value = new List<object?> { value };
 
             // A comma-split list longer than the limit becomes an overflow map (or throws).
             if (options.Comma && value is List<object?> { Count: var count } && count > options.ListLimit)
                 value = Utils.CombineWithLimit(new List<object?>(), value, options);
-
-            // This value's decoder call may have changed the container the existing value was copied from.
-            copier?.RefreshCopy(existingVal);
 
             if (hadExisting)
                 switch (options.Duplicates)
@@ -266,8 +258,10 @@ internal static class Decoder
                 obj[key] = value;
         }
 
-        // qs holds live references to decoder results, so copies show what the decoder left in them.
-        copier?.Refresh();
+        // Parsing reads decoder results through live references, as qs does; merging is what updates
+        // containers, so copy them once, before merging, with what the decoder left in them.
+        if (decodedContainer)
+            CopyDecoderResults(obj);
         return obj;
     }
 
@@ -328,19 +322,26 @@ internal static class Decoder
     }
 
     /// <summary>
-    ///     Decodes a value token. A container returned by a custom decoder is copied, so merging never updates
-    ///     the decoder's own objects. One copier serves the whole query, so a container the decoder returns for
-    ///     several tokens stays shared, as it is in qs, and the copies are refreshed once every value is decoded.
+    ///     Decodes a value token and notes whether a custom decoder returned a container.
     /// </summary>
-    private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref InputCopier? copier)
+    private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref bool decodedContainer)
     {
         var decoded = options.DecodeValue(token, charset);
-        if (decoded is not IDictionary && !Utils.IsListLike(decoded))
-            return decoded;
+        if (decoded is IDictionary || Utils.IsListLike(decoded))
+            decodedContainer = true;
+        return decoded;
+    }
 
-        // A set the decoder returns keeps the legacy set merge semantics, as it did before results were copied.
-        copier ??= new InputCopier(keepSets: true);
-        return copier.Copy(decoded);
+    /// <summary>
+    ///     Copies every parsed value, so merging never updates a container a custom decoder returned. One copier
+    ///     serves the whole query, so a container returned for several tokens stays shared, and each one is read
+    ///     once, with its final contents.
+    /// </summary>
+    private static void CopyDecoderResults(Dictionary<string, object?> obj)
+    {
+        var copier = new InputCopier(decoderResults: true);
+        foreach (var key in new List<string>(obj.Keys))
+            obj[key] = copier.Copy(obj[key]);
     }
 
     /// <summary>

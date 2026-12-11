@@ -9,6 +9,7 @@
 * [FIX] coerce `ListFormat.Comma` elements like JavaScript (`true`, not `True`; maps as `[object Object]` and nested lists comma-joined, also with `EncodeValuesOnly`), pass the original elements to a custom encoder with `EncodeValuesOnly`, apply the format to strict-null keys in every mode, keep tied keys in order when `Sort` is set (stable sort), and interpret numeric entities in custom-decoded lists through their JavaScript string form
 * [FIX] recognize canonical list indices only up to `9007199254740991` (`2^53 - 1`), so larger numeric input keys stay ordinary string keys; overflow and conflict indices generated past that point (such as `9007199254740992` for `a[9007199254740991]=x&a=y`) use checked 64-bit arithmetic and skip occupied keys (Decision D9)
 * [FIX] copy structured `IDictionary` and key/value-pair input (and containers returned by custom decoders) before merging so caller-owned containers are never modified, stop merges of meeting cyclic values, including cyclic containers from custom decoders (Decision D6, derived from upstream commit `6b64e77`), and count structured numeric-root `X[]` list lengths for strict limits (Decision D10)
+* [FIX] recognize ISO-8859-1 by its code page on every target, so `InterpretNumericEntities` also applies to a Latin-1 `Encoding` created with custom fallbacks on `net10.0`
 * [CHORE] update the comparison baseline to `qs` 6.17.1 and add 6.17.1 parity regression coverage
 * [DOCS] document `qs` 6.17.1 parity, `Format.Whatwg`, and the D4/D6/D9/D10 decisions
 

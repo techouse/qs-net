@@ -74,56 +74,36 @@ public class InputCopierTests
     }
 
     [Fact]
-    public void ShouldCopySetsAsSetsOnlyWhenKeepingSets()
+    public void ShouldKeepDecodedSetsAndTheirComparer()
     {
-        var set = new HashSet<object?> { "a", "b" };
+        var set = new HashSet<object?>(System.Collections.Generic.ReferenceEqualityComparer.Instance) { new string('x', 1), new string('x', 1) };
 
-        new InputCopier(keepSets: true).Copy(set)
-            .Should().BeOfType<HashSet<object?>>().Which.Should().BeEquivalentTo(new[] { "a", "b" });
-        new InputCopier().Copy(set)
-            .Should().BeOfType<List<object?>>().Which.Should().BeEquivalentTo(new[] { "a", "b" });
+        new InputCopier(decoderResults: true).Copy(set)
+            .Should().BeOfType<HashSet<object?>>().Which.Comparer.Should().BeSameAs(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+        new InputCopier(decoderResults: true).Copy(set).Should().BeAssignableTo<ISet<object?>>()
+            .Which.Should().HaveCount(2);
+        new InputCopier().Copy(set).Should().BeOfType<List<object?>>().Which.Should().HaveCount(2);
     }
 
     [Fact]
-    public void ShouldRefreshCopiesFromTheCurrentSourceContents()
+    public void ShouldKeepDecodedCollectionsThatCannotHoldContainers()
     {
-        var inner = new List<object?> { "x" };
-        var outer = new Dictionary<string, object?> { ["list"] = inner };
-        var set = new HashSet<object?> { "s" };
-        var copier = new InputCopier(keepSets: true);
-        var outerCopy = (Dictionary<object, object?>)copier.Copy(outer)!;
-        var innerCopy = outerCopy["list"];
-        var setCopy = (HashSet<object?>)copier.Copy(set)!;
+        var ints = new HashSet<int> { 1, 2 };
 
-        inner[0] = "y";
-        outer["extra"] = new List<object?> { "z" };
-        set.Add("t");
-        copier.Refresh();
-
-        outerCopy["list"].Should().BeSameAs(innerCopy).And.BeEquivalentTo(new[] { "y" });
-        outerCopy["extra"].Should().BeEquivalentTo(new[] { "z" });
-        setCopy.Should().BeEquivalentTo(new[] { "s", "t" });
+        new InputCopier(decoderResults: true).Copy(ints).Should().BeSameAs(ints);
+        new InputCopier().Copy(ints).Should().BeOfType<List<object?>>();
     }
 
     [Fact]
-    public void ShouldRefillAKnownSourceAndRefreshOnlyItsOwnCopies()
+    public void ShouldCarryOverflowMetadataToTheCopy()
     {
-        var source = new List<object?> { "a" };
-        var copier = new InputCopier();
-        var copy = (List<object?>)copier.Copy(source)!;
+        var overflow = new Dictionary<object, object?> { ["0"] = "a", ["1"] = "b" };
+        Utils.MarkOverflow(overflow, 1);
 
-        source.Add("b");
-        copier.Copy(source).Should().BeSameAs(copy);
-        copy.Should().Equal("a", "b");
+        var copy = new InputCopier().Copy(overflow);
 
-        source.Add("c");
-        copier.RefreshCopy(copy);
-        copy.Should().Equal("a", "b", "c");
-
-        var unrelated = new List<object?> { "x" };
-        copier.RefreshCopy(unrelated);
-        copier.RefreshCopy(null);
-        unrelated.Should().Equal("x");
+        copy.Should().NotBeSameAs(overflow);
+        Utils.IsOverflow(copy).Should().BeTrue();
     }
 
     // A custom map that, unlike Hashtable and Dictionary, can yield a null key.

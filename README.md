@@ -1008,6 +1008,19 @@ QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared wi
   whose value is an empty string (`{ a: "", b: 1 }` encodes as `b=1`; Node `qs` writes `a=&b=1`). This predates
   v6.17.1 and is unchanged.
 
+These .NET-specific differences also predate v6.17.1 and are unchanged:
+
+- **Keys named like JavaScript prototype members** (`toString`, `hasOwnProperty`, ...) are ordinary keys.
+  `a[toString]=x&a[0]=y` decodes to `{ "a": { "toString": "x", "0": "y" } }`; Node `qs` drops the key unless
+  `allowPrototypes` is set and returns `{ a: ["y"] }`.
+- **Encoding keeps a dictionary's own key order.** `{ "1": "y", "0": "x" }` encodes as `1=y&0=x`; a JavaScript object
+  lists array-index keys first, so Node `qs` writes `0=x&1=y`. Set `Sort` to choose an order.
+- **`Dictionary<string, object?>` input is a key/value sequence.** Its keys are percent-decoded and keys that decode
+  to the same name are combined, as for any `IEnumerable<KeyValuePair<string?, object?>>`: `{ "a": "one", "%61":
+  "two" }` decodes to `{ "a": ["one", "two"] }`. Other `IDictionary` types are taken as structured input, keys
+  unchanged, like a JavaScript object passed to Node `qs`.
+- **Numbers are formatted by .NET** when encoding (`1E+20`, where JavaScript writes `100000000000000000000`).
+
 ---
 
 ## Other ports
