@@ -26,8 +26,8 @@ namespace QsNet.Internal;
 /// </remarks>
 internal sealed class InputCopier(bool decoderResults = false)
 {
-    private readonly Dictionary<object, object> _copies = [with(ReferenceEqualityComparer.Instance)];
-    private readonly HashSet<object> _created = [with(ReferenceEqualityComparer.Instance)];
+    private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<object> _created = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
     private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
 
@@ -55,7 +55,7 @@ internal sealed class InputCopier(bool decoderResults = false)
 
     private object? CopyShallow(object? value)
     {
-        if (value is null or string or byte[] || value is not IEnumerable)
+        if (value is string or byte[] or not IEnumerable)
             return value;
 
         if (_copies.TryGetValue(value, out var existing))

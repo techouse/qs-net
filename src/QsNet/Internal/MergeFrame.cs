@@ -35,7 +35,7 @@ internal sealed class MergeFrame
     public List<object?>? TargetList { get; private set; }
 
     /// <summary>Source items for list merges, read when each position is visited.</summary>
-    public IList<object?>? SourceList { get; private set; }
+    public IList<object?>? SourceList { get; private init; }
 
     /// <summary>Number of source items to visit, fixed when the walk starts.</summary>
     public int SourceCount { get; private set; }
@@ -47,13 +47,13 @@ internal sealed class MergeFrame
     public Dictionary<object, object?>? Accumulator { get; private set; }
 
     /// <summary>Snapshot of the source keys for map merges (qs <c>Object.keys(source)</c>).</summary>
-    public List<object>? SourceKeys { get; private set; }
+    public List<object>? SourceKeys { get; private init; }
 
     /// <summary>Source map of a map merge; each value is read when its key is visited.</summary>
-    public System.Collections.IDictionary? SourceMap { get; private set; }
+    private System.Collections.IDictionary? SourceMap { get; init; }
 
     /// <summary>For a list source merged into a map: the list index of each entry in <see cref="SourceKeys" />.</summary>
-    public List<int>? SourceKeyIndices { get; private set; }
+    private List<int>? SourceKeyIndices { get; init; }
 
     /// <summary>
     ///     Whether the source of a map merge is an overflow map. Read live, like qs <c>isOverflow(source)</c> after
@@ -120,5 +120,5 @@ internal sealed class MergeFrame
 
     /// <summary>Reads the current source value for the key at <paramref name="position" />.</summary>
     public object? SourceValueAt(int position) =>
-        SourceMap is { } map ? map[SourceKeys![position]] : SourceList![SourceKeyIndices![position]];
+        SourceMap is not null ? SourceMap[SourceKeys![position]] : SourceList![SourceKeyIndices![position]];
 }

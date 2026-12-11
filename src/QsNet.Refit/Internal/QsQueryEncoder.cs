@@ -65,7 +65,7 @@ internal static class QsQueryEncoder
     }
 
     private static object? NormalizeValue(object? value) =>
-        NormalizeValue(value, [with(ReferenceEqualityComparer.Instance)]);
+        NormalizeValue(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
 
     private static object? NormalizeValue(object? value, HashSet<object> activePath)
     {

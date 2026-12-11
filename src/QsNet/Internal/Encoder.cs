@@ -264,7 +264,7 @@ internal static class Encoder
                             List<object?> itemsForJoin;
                             if (frame.CompactNulls)
                             {
-                                itemsForJoin = [with(commaItems.Count)];
+                                itemsForJoin = new List<object?>(commaItems.Count);
                                 foreach (var item in commaItems)
                                     if (item is not null)
                                         itemsForJoin.Add(item);
@@ -315,17 +315,17 @@ internal static class Encoder
                                     objKeys = MaterializeObjectList(map.Keys);
                                     break;
                                 case Array arr:
-                                    objKeys = [with(arr.Length)];
+                                    objKeys = new List<object?>(arr.Length);
                                     for (var i = 0; i < arr.Length; i++) objKeys.Add(i);
                                     break;
                                 case IList list:
-                                    objKeys = [with(list.Count)];
+                                    objKeys = new List<object?>(list.Count);
                                     for (var i = 0; i < list.Count; i++) objKeys.Add(i);
                                     break;
                                 default:
                                     if (frame is { IsSeq: true, SeqList: not null })
                                     {
-                                        objKeys = [with(frame.SeqList.Count)];
+                                        objKeys = new List<object?>(frame.SeqList.Count);
                                         for (var i = 0; i < frame.SeqList.Count; i++) objKeys.Add(i);
                                     }
                                     else
@@ -513,7 +513,7 @@ internal static class Encoder
                     {
                         if (listResult.Count != 0)
                         {
-                            values ??= [with(listResult.Count)];
+                            values ??= new List<object?>(listResult.Count);
                             foreach (var item in listResult)
                                 values.Add(item);
                         }
@@ -794,18 +794,6 @@ internal static class Encoder
     /// <returns>A list containing all source elements.</returns>
     private static List<object?> MaterializeObjectList(IEnumerable source)
     {
-        if (source is ICollection collection)
-        {
-            var list = new List<object?>(collection.Count);
-            foreach (var item in source)
-                list.Add(item);
-            return list;
-        }
-
-        var result = new List<object?>();
-        foreach (var item in source)
-            result.Add(item);
-
-        return result;
+        return source is ICollection collection ? [with(collection.Count), .. source] : [.. source];
     }
 }

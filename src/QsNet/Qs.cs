@@ -171,8 +171,8 @@ public static class Qs
             if (splitAt < 0)
                 continue;
 
-            structuredRoots ??= [with(StringComparer.Ordinal)];
-            structuredKeys ??= [with(StringComparer.Ordinal)];
+            structuredRoots ??= new HashSet<string>(StringComparer.Ordinal);
+            structuredKeys ??= new HashSet<string>(StringComparer.Ordinal);
             structuredKeys.Add(key);
 
             structuredRoots.Add(splitAt == 0 ? LeadingStructuredRoot(key, options) : key.Substring(0, splitAt));
@@ -351,7 +351,7 @@ public static class Qs
 
             case IterableFilter wl:
                 objKeys = wl.Iterable is ICollection collection
-                    ? [with(collection.Count)]
+                    ? new List<object?>(collection.Count)
                     : [];
 
                 foreach (var item in wl.Iterable)

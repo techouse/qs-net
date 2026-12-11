@@ -553,7 +553,7 @@ public class CoverageHardeningTests
         return encoded switch
         {
             null => [],
-            string s when s.Length == 0 => [],
+            "" => [],
             string s => new[] { s },
             IEnumerable en => en.Cast<object?>().Where(x => x != null).Select(x => x!.ToString()!).ToList(),
             _ => []

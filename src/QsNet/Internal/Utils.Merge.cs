@@ -211,7 +211,7 @@ internal static partial class Utils
         index = -1;
         if (s.Length == 0 || s.Length > maxDigits)
             return false;
-        if (s.Length == 1 && s[0] == '0')
+        if (s is "0")
         {
             index = 0;
             return true;
@@ -716,9 +716,7 @@ internal static partial class Utils
                         if (options.ThrowOnLimitExceeded)
                             throw CreateListLimitExceededException(options.ListLimit);
 
-                        var appended = new List<object?>(targetList.Count + 1);
-                        appended.AddRange(targetList);
-                        appended.Add(source);
+                        List<object?> appended = [with(targetList.Count + 1), .. targetList, source];
                         return MarkOverflow(ArrayToObject(appended), targetList.Count);
                     }
 

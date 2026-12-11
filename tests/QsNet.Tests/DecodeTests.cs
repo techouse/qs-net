@@ -2707,12 +2707,7 @@ public partial class DecodeTest
         Qs.Decode(testCase["input"]).Should().BeEquivalentTo(testCase["noEmptyKeys"]);
     }
 
-    public static TheoryData<Dictionary<string, object?>> GetEmptyTestCases()
-    {
-        var data = new TheoryData<Dictionary<string, object?>>();
-        foreach (var testCase in EmptyTestCases.Cases) data.Add(testCase);
-        return data;
-    }
+    public static TheoryData<Dictionary<string, object?>> GetEmptyTestCases() => [.. EmptyTestCases.Cases];
 
     [Fact]
     public void Decode_Duplicates_Default_Combine()
@@ -6132,7 +6127,7 @@ public partial class DecodeTest
             ParameterLimit = 1,
             ThrowOnLimitExceeded = true,
             DecoderWithKind = (value, _, kind) =>
-                kind == DecodeKind.Key && (value == "a" || value == "b") ? "" : value
+                kind == DecodeKind.Key && value is "a" or "b" ? "" : value
         };
 
         var decoded = Qs.Decode("a=1&b=2&c=3", opts);

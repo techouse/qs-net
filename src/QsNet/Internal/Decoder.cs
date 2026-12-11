@@ -291,8 +291,8 @@ internal static class Decoder
         var delimiterLength = delimiter.Length;
         var singleCharDelimiter = delimiterLength == 1;
         var delimiterChar = singleCharDelimiter ? delimiter[0] : '\0';
-        List<string> parts = singleCharDelimiter
-            ? [with(CountCharOccurrences(input, delimiterChar) + 1)]
+        var parts = singleCharDelimiter
+            ? new List<string>(CountCharOccurrences(input, delimiterChar) + 1)
             : [];
 
         while (true)
@@ -364,10 +364,7 @@ internal static class Decoder
         if (values is List<object?> list)
             return list;
 
-        var copy = new List<object?>(values.Count);
-        foreach (var value in values)
-            copy.Add(value);
-        return copy;
+        return [with(values.Count), .. values];
     }
 
     /// <summary>
@@ -383,8 +380,8 @@ internal static class Decoder
 
     private static List<string> CollectNonEmptyEnumerableParts(IEnumerable<string> parts)
     {
-        List<string> outParts = parts is ICollection<string> collection
-            ? [with(collection.Count)]
+        var outParts = parts is ICollection<string> collection
+            ? new List<string>(collection.Count)
             : [];
 
         foreach (var part in parts)
@@ -472,14 +469,13 @@ internal static class Decoder
                 var cleanRoot = root.StartsWith('[') && root.EndsWith(']') ? root[1..^1] : root;
 #endif
 
-                string decodedRoot;
 #if NETSTANDARD2_0
-                decodedRoot = options.DecodeDotInKeys &&
+                var decodedRoot = options.DecodeDotInKeys &&
                               cleanRoot.IndexOf("%2E", StringComparison.OrdinalIgnoreCase) >= 0
                     ? ReplaceOrdinalIgnoreCase(cleanRoot, "%2E", ".")
                     : cleanRoot;
 #else
-                decodedRoot = options.DecodeDotInKeys &&
+                var decodedRoot = options.DecodeDotInKeys &&
                               cleanRoot.Contains("%2E", StringComparison.OrdinalIgnoreCase)
                     ? cleanRoot.Replace("%2E", ".", StringComparison.OrdinalIgnoreCase)
                     : cleanRoot;
