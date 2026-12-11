@@ -4,6 +4,8 @@
 * [FIX] a `[]` key without `=` (`a[]&a[]=1`) always combines, whatever `Duplicates` is set to
 * [FIX] recognize the `utf8` charset sentinels with lowercase percent escapes (`utf8=%e2%9c%93`, `utf8=%26%2310003%3b`)
 * [FIX] with `DecodeDotInKeys`, keys that differ only in the hex case of a `%2e`/`%2E` escape are the same key for `Duplicates`
+* [FIX] decode numeric entities like Node `qs` 6.17.2 (Decision A, replacing D4): with `InterpretNumericEntities`, a reference above `U+10FFFF` (any number of digits) and a lone surrogate-half reference (`&#55357;` on its own) become `U+FFFD`, while a high half directly followed by a low half still combines into one character
+* [FIX] write one numeric entity per code point in ISO-8859-1 (`😀` is `&#128512;`, not two surrogate-half entities), and `U+FFFD` for a lone surrogate
 
 ## 1.7.0
 

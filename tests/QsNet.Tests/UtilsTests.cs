@@ -120,7 +120,8 @@ public class UtilsTests
     public void Encode_UnicodeWithIso88591Charset()
     {
         var latin1 = Encoding.GetEncoding("ISO-8859-1");
-        Utils.Encode("abc 123 💩", latin1).Should().Be("abc%20123%20%26%2355357%3B%26%2356489%3B");
+        // One numeric entity per code point, as browsers write it (qs 6.17.2).
+        Utils.Encode("abc 123 💩", latin1).Should().Be("abc%20123%20%26%23128169%3B");
     }
 
     [Fact]
@@ -161,7 +162,7 @@ public class UtilsTests
     public void Encode_EmojiWithIso88591Charset()
     {
         var latin1 = Encoding.GetEncoding("ISO-8859-1");
-        Utils.Encode("💩", latin1).Should().Be("%26%2355357%3B%26%2356489%3B");
+        Utils.Encode("💩", latin1).Should().Be("%26%23128169%3B");
     }
 
     [Fact]
@@ -1918,10 +1919,10 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_OutOfRangeCodePointsRemainUnchanged()
+    public void InterpretNumericEntities_OutOfRangeCodePointsBecomeReplacementCharacter()
     {
-        // Max valid is 0x10FFFF (1114111). One above should be left as literal.
-        Utils.InterpretNumericEntities("&#1114112;").Should().Be("&#1114112;");
+        // Max valid is 0x10FFFF (1114111). One above is not a code point, so it becomes U+FFFD (Decision A).
+        Utils.InterpretNumericEntities("&#1114112;").Should().Be("\uFFFD");
     }
 
     [Fact]
@@ -1935,12 +1936,12 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_AcceptsMaxValidDecimalAndRejectsBeyond()
+    public void InterpretNumericEntities_AcceptsMaxValidDecimalAndReplacesBeyond()
     {
         Utils.InterpretNumericEntities("&#1114111;").Should().Be(char.ConvertFromUtf32(0x10FFFF));
-        Utils.InterpretNumericEntities("&#1114112;").Should().Be("&#1114112;");
-        // Bounded parsing: a huge digit run stays literal instead of overflowing.
-        Utils.InterpretNumericEntities("&#99999999999999999999;").Should().Be("&#99999999999999999999;");
+        Utils.InterpretNumericEntities("&#1114112;").Should().Be("\uFFFD");
+        // Bounded parsing: a huge digit run becomes U+FFFD instead of overflowing.
+        Utils.InterpretNumericEntities("&#99999999999999999999;").Should().Be("\uFFFD");
     }
 
     [Fact]
@@ -1963,8 +1964,8 @@ public class UtilsTests
     {
         // U+1F4A9 as surrogate halves: 0xD83D, 0xDCA9
         Utils.InterpretNumericEntities("&#55357;&#56489;").Should().Be("💩");
-        // A lone half stays a lone UTF-16 code unit, as in qs.
-        Utils.InterpretNumericEntities("&#55357;").Should().Be("\uD83D");
+        // A lone half is not a character, so it becomes U+FFFD (Decision A).
+        Utils.InterpretNumericEntities("&#55357;").Should().Be("\uFFFD");
     }
 
     [Fact]
@@ -2942,10 +2943,10 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_OverflowDigitsAreLeftAlone()
+    public void InterpretNumericEntities_OverflowDigitsBecomeReplacementCharacter()
     {
         const string input = "&#99999999999999;";
-        Utils.InterpretNumericEntities(input).Should().Be(input);
+        Utils.InterpretNumericEntities(input).Should().Be("\uFFFD");
     }
 
     private sealed class ThrowingEncoding : Encoding

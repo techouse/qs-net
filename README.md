@@ -463,10 +463,13 @@ Qs.Decode(
 // => { "a": "☺" }
 ```
 
-As in `qs` 6.17.1, only decimal references are interpreted (`&#x41;` stays
+As in `qs` 6.17.2, only decimal references are interpreted (`&#x41;` stays
 literal), code points above `U+FFFF` become surrogate pairs, and each value of a
-comma-split list is interpreted on its own. A reference above `U+10FFFF` stays
-literal instead of wrapping around (Decision D4).
+comma-split list is interpreted on its own. A reference above `U+10FFFF`, however
+many digits it has, and a lone surrogate-half reference (`&#55357;` on its own)
+become `U+FFFD` (Decision A); a high-half reference directly followed by a
+low-half one (what older ISO-8859-1 output wrote for an astral character) still
+combines into that character.
 
 ### Lists
 
@@ -1019,7 +1022,8 @@ QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared wi
   and skip keys that are already taken. When a value is put in front of an overflow map, only those indices move up
   by one; other keys such as `01` keep their name, where Node `qs` passes every key through `parseInt` (`01` becomes
   `2`, a non-numeric key becomes `NaN`).
-- **Numeric entities above `U+10FFFF` (Decision D4):** stay literal instead of wrapping around.
+- **Numeric entities (Decision A):** a reference above `U+10FFFF` or a lone surrogate half decodes to `U+FFFD`, like
+  Node `qs` 6.17.2; digit runs of any length are parsed with a bound, so they cannot overflow.
 - **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
   already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after
   v6.17.1.
