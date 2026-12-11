@@ -1,7 +1,6 @@
-#if NETSTANDARD2_0
 using System;
-#endif
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace QsNet.Internal;
@@ -15,11 +14,6 @@ namespace QsNet.Internal;
 /// </summary>
 internal static class JsNumber
 {
-#if NETSTANDARD2_0
-    private const double MinNormalDouble = 2.2250738585072014E-308;
-    private const float MinNormalFloat = 1.17549435E-38f;
-
-#endif
     /// <summary>Formats a <see cref="double" /> like JavaScript <c>String(x)</c>.</summary>
     public static string Format(double value)
     {
@@ -51,82 +45,132 @@ internal static class JsNumber
         return value < 0 ? "-" + Layout(digits) : Layout(digits);
     }
 
-    private static string ShortestRoundTrip(double value)
-    {
 #if NETSTANDARD2_0
-        // .NET Framework's "R" is not always the shortest round-trip form. Search for the fewest digits that parse
-        // back to the same value instead. A normal double needs at least 15 digits; a subnormal one has fewer
-        // significant bits, so its search starts at one digit.
-        for (var precision = value < MinNormalDouble ? 1 : 15; precision < 17; precision++)
-        {
-            var nearest = value.ToString("E" + (precision - 1), CultureInfo.InvariantCulture);
-            if (!double.TryParse(nearest, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
-                continue;
-            if (parsed.Equals(value))
-                return nearest;
+    // .NET Framework's "R" is not always the shortest round-trip form, its "E" formatting rounds exact ties away
+    // from zero, and its parser is not always correctly rounded, so netstandard2.0 computes the digits exactly.
+    private static string ShortestRoundTrip(double value) => ExactShortest(value);
 
-            // At a power of two the values that round to this double reach further on one side than the other, so
-            // the nearest decimal can miss while its neighbour on the far side still round-trips.
-            var neighbour = Neighbour(nearest, parsed < value);
-            if (double.TryParse(neighbour, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) &&
-                parsed.Equals(value))
-                return neighbour;
-        }
-
-        return value.ToString("E16", CultureInfo.InvariantCulture);
+    private static string ShortestRoundTrip(float value) => ExactShortest(value);
 #else
-        return value.ToString("R", CultureInfo.InvariantCulture);
+    private static string ShortestRoundTrip(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+    private static string ShortestRoundTrip(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 #endif
-    }
 
-    private static string ShortestRoundTrip(float value)
-    {
-#if NETSTANDARD2_0
-        for (var precision = value < MinNormalFloat ? 1 : 6; precision < 9; precision++)
-        {
-            var nearest = value.ToString("E" + (precision - 1), CultureInfo.InvariantCulture);
-            if (!float.TryParse(nearest, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
-                continue;
-            if (parsed.Equals(value))
-                return nearest;
-
-            var neighbour = Neighbour(nearest, parsed < value);
-            if (float.TryParse(neighbour, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) &&
-                parsed.Equals(value))
-                return neighbour;
-        }
-
-        return value.ToString("E8", CultureInfo.InvariantCulture);
-#else
-        return value.ToString("R", CultureInfo.InvariantCulture);
-#endif
-    }
-
-#if NETSTANDARD2_0
     /// <summary>
-    ///     The decimal one unit in the last digit above (<paramref name="up" />) or below an invariant-culture
-    ///     <c>E</c>-format number such as <c>5.684341886080801E-014</c>, written as digits and an exponent
-    ///     (<c>5684341886080802E-29</c>).
+    ///     The shortest digits that read back as a positive, finite <paramref name="value" />, the closest to it when
+    ///     several have that many digits (ties to even), as <c>digitsEexponent</c> (<c>5684341886080802E-29</c>).
+    ///     Computed with exact integer arithmetic, so it does not depend on the runtime's formatting or parsing.
     /// </summary>
-    private static string Neighbour(string scientific, bool up)
+    internal static string ExactShortest(double value)
     {
-        var e = scientific.IndexOf('E');
-        var dot = scientific.IndexOf('.');
-        var fractionDigits = dot < 0 ? 0 : e - dot - 1;
-        var mantissa = long.Parse(scientific.Substring(0, e).Replace(".", ""), CultureInfo.InvariantCulture);
-        var exponent = int.Parse(scientific.Substring(e + 1), NumberStyles.AllowLeadingSign,
-            CultureInfo.InvariantCulture) - fractionDigits;
-        return (up ? mantissa + 1 : mantissa - 1).ToString(CultureInfo.InvariantCulture) + "E" +
-               exponent.ToString(CultureInfo.InvariantCulture);
+        var bits = BitConverter.DoubleToInt64Bits(value);
+        var biasedExponent = (int)((bits >> 52) & 0x7FF);
+        var fraction = bits & 0xFFFFFFFFFFFFFL;
+        return biasedExponent == 0
+            ? ExactShortest(fraction, -1074, false, 1, 17)
+            // A normal double needs at least 15 digits to be told apart from its neighbours.
+            : ExactShortest(fraction | (1L << 52), biasedExponent - 1075, fraction == 0 && biasedExponent > 1, 15,
+                17);
     }
 
-#endif
+    /// <inheritdoc cref="ExactShortest(double)" />
+    internal static string ExactShortest(float value)
+    {
+        var bits = BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
+        var biasedExponent = (bits >> 23) & 0xFF;
+        var fraction = bits & 0x7FFFFF;
+        return biasedExponent == 0
+            ? ExactShortest(fraction, -149, false, 1, 9)
+            : ExactShortest(fraction | (1L << 23), biasedExponent - 150, fraction == 0 && biasedExponent > 1, 6, 9);
+    }
+
+    /// <summary>
+    ///     The shortest digits for <c>mantissa * 2^exponent</c>, searching <paramref name="minPrecision" /> to
+    ///     <paramref name="maxPrecision" /> significant digits. A decimal reads back as the value when it lies inside
+    ///     the value's rounding interval, whose ends count when the mantissa is even (ties to even on parsing). At a
+    ///     power of two the interval below is half as wide (<paramref name="narrowBelow" />).
+    /// </summary>
+    private static string ExactShortest(long mantissa, int exponent, bool narrowBelow, int minPrecision,
+        int maxPrecision)
+    {
+        var m = new BigInteger(mantissa);
+        var inclusive = mantissa % 2 == 0;
+        var high = 2 * m + 1; // high * 2^(exponent - 1)
+        var low = narrowBelow ? 4 * m - 1 : 2 * m - 1; // low * 2^(exponent - 1 or 2)
+        var lowExponent = narrowBelow ? exponent - 2 : exponent - 1;
+
+        bool ReadsBack(BigInteger digits, int power10)
+        {
+            var belowHigh = Compare(digits, power10, high, exponent - 1);
+            var aboveLow = Compare(digits, power10, low, lowExponent);
+            return (belowHigh < 0 || (belowHigh == 0 && inclusive)) && (aboveLow > 0 || (aboveLow == 0 && inclusive));
+        }
+
+        // n: the decimal exponent with 10^(n-1) <= value < 10^n.
+        var n = (int)Math.Floor(BigInteger.Log10(m) + exponent * Math.Log10(2)) + 1;
+        while (Compare(BigInteger.One, n - 1, m, exponent) > 0)
+            n--;
+        while (Compare(BigInteger.One, n, m, exponent) <= 0)
+            n++;
+
+        BigInteger nearest = 0;
+        var power = 0;
+        for (var precision = minPrecision; precision <= maxPrecision; precision++)
+        {
+            power = n - precision;
+            nearest = RoundHalfEven(m, exponent, power);
+            if (ReadsBack(nearest, power))
+                break;
+
+            // At a power of two the nearest decimal can miss the narrow side while its neighbour on the far side
+            // still reads back.
+            var neighbour = Compare(nearest, power, m, exponent) > 0 ? nearest - 1 : nearest + 1;
+            if (ReadsBack(neighbour, power))
+            {
+                nearest = neighbour;
+                break;
+            }
+        }
+
+        return nearest.ToString(CultureInfo.InvariantCulture) + "E" + power.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary><c>mantissa * 2^exponent / 10^power</c>, rounded to the nearest integer, ties to even.</summary>
+    private static BigInteger RoundHalfEven(BigInteger mantissa, int exponent, int power)
+    {
+        var numerator = exponent >= 0 ? mantissa << exponent : mantissa;
+        var denominator = exponent >= 0 ? BigInteger.One : BigInteger.One << -exponent;
+        if (power >= 0)
+            denominator *= BigInteger.Pow(10, power);
+        else
+            numerator *= BigInteger.Pow(10, -power);
+
+        var quotient = BigInteger.DivRem(numerator, denominator, out var remainder);
+        var twice = (remainder * 2).CompareTo(denominator);
+        return twice > 0 || (twice == 0 && !quotient.IsEven) ? quotient + 1 : quotient;
+    }
+
+    /// <summary>Compares <c>a * 10^power10</c> with <c>b * 2^power2</c>.</summary>
+    private static int Compare(BigInteger a, int power10, BigInteger b, int power2)
+    {
+        if (power10 >= 0)
+            a *= BigInteger.Pow(10, power10);
+        else
+            b *= BigInteger.Pow(10, -power10);
+        if (power2 >= 0)
+            b <<= power2;
+        else
+            a <<= -power2;
+        return a.CompareTo(b);
+    }
+
     /// <summary>
     ///     Lays out a positive, finite, invariant-culture number (<c>123.45</c>, <c>1E+20</c>, <c>1.5E-007</c>,
     ///     <c>15E-8</c>) by the
     ///     ECMAScript <c>Number::toString</c> rules.
     /// </summary>
-    private static string Layout(string invariant)
+    internal static string Layout(string invariant)
     {
         var end = invariant.IndexOfAny(['E', 'e']);
         var exponent = 0;

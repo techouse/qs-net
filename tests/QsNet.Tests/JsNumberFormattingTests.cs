@@ -53,6 +53,52 @@ public class JsNumberFormattingTests
         JsNumber.Format(value).Should().Be(expected);
     }
 
+    [Theory]
+    // Exactly halfway between two shortest candidates: JavaScript takes the even one.
+    [InlineData(600000000000000.25, "600000000000000.2")]
+    [InlineData(5.684341886080802e-14, "5.684341886080802e-14")]
+    [InlineData(5e-324, "5e-324")]
+    [InlineData(2.2250738585072014E-308, "2.2250738585072014e-308")]
+    [InlineData(1.7976931348623157e308, "1.7976931348623157e+308")]
+    [InlineData(1e23, "1e+23")]
+    public void ExactSearchFormatsLikeJavaScript(double value, string expected)
+    {
+        // netstandard2.0 uses the exact search; check it on every target.
+        JsNumber.Layout(JsNumber.ExactShortest(value)).Should().Be(expected);
+        JsNumber.Format(value).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ExactSearchMatchesTheRuntimeShortestForm()
+    {
+        // .NET Core's "R" is the shortest, closest round-trip form; the exact search used on netstandard2.0 must
+        // agree with it on every power of two and on random bit patterns.
+        var doubles = new List<double>();
+        for (var e = -1074; e <= 1023; e++)
+            doubles.Add(Math.Pow(2, e));
+        var floats = new List<float> { float.MaxValue, float.Epsilon, 1.00390625f };
+        for (var e = -149; e <= 127; e++)
+            floats.Add((float)Math.Pow(2, e));
+
+        var random = new Random(20261211);
+        var bytes = new byte[8];
+        for (var i = 0; i < 20000; i++)
+        {
+            random.NextBytes(bytes);
+            var d = Math.Abs(BitConverter.ToDouble(bytes, 0));
+            if (!double.IsNaN(d) && !double.IsInfinity(d) && d != 0)
+                doubles.Add(d);
+            var f = Math.Abs(BitConverter.ToSingle(bytes, 0));
+            if (!float.IsNaN(f) && !float.IsInfinity(f) && f != 0)
+                floats.Add(f);
+        }
+
+        foreach (var d in doubles)
+            JsNumber.Layout(JsNumber.ExactShortest(d)).Should().Be(JsNumber.Format(d), "for {0:R}", d);
+        foreach (var f in floats)
+            JsNumber.Layout(JsNumber.ExactShortest(f)).Should().Be(JsNumber.Format(f), "for {0:R}", f);
+    }
+
     [Fact]
     public void FormatsNegativeZeroAsZero()
     {
@@ -72,6 +118,8 @@ public class JsNumberFormattingTests
     // 2^87, a power of two whose shortest form is not the nearest 8-digit decimal.
     [InlineData(1.5474251e26f, "1.5474251e+26")]
     [InlineData(1e-45f, "1e-45")]
+    // 1.00390625 lies halfway between 1.0039062 and 1.0039063; the even one wins.
+    [InlineData(1.00390625f, "1.0039062")]
     [InlineData(float.NaN, "NaN")]
     [InlineData(float.NegativeInfinity, "-Infinity")]
     public void FormatsFloatsWithTheirOwnShortestDigits(float value, string expected)
