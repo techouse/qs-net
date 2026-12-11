@@ -146,16 +146,15 @@ public partial class DecodeTest
     }
 
     [Fact]
-    public void ParseKeys_ConvertsHashtableLeafToObjectKeyedDictionary()
+    public void Decode_CopiesHashtableValueIntoStringKeyedDictionary()
     {
         var hashtable = new Hashtable { ["inner"] = "value" };
-        var result = InternalDecoder.ParseKeys("root", hashtable, new DecodeOptions(), false);
+        var result = Qs.Decode(new Dictionary<string, object?> { ["root"] = hashtable });
 
-        result.Should().BeOfType<Dictionary<object, object?>>();
-        var dict = (Dictionary<object, object?>)result;
-        dict.Should().ContainKey("root");
-        dict["root"].Should().BeOfType<Dictionary<object, object?>>()
+        result.Should().ContainKey("root");
+        result["root"].Should().BeOfType<Dictionary<string, object?>>()
             .Which.Should().ContainKey("inner").WhoseValue.Should().Be("value");
+        hashtable.Count.Should().Be(1);
     }
 
     [Fact]
@@ -2310,7 +2309,11 @@ public partial class DecodeTest
         fooValue.Should().ContainKey("bar");
         fooValue.Should().ContainKey("baz");
         fooValue["bar"].Should().Be("baz");
-        fooValue["baz"].Should().BeSameAs(a);
+        // Like qs 6.17.1, the input is copied: the cycle survives in the copy and the input is untouched.
+        var baz = fooValue["baz"].Should().BeAssignableTo<IDictionary>().Subject;
+        baz.Should().NotBeSameAs(a);
+        baz["b"].Should().BeSameAs(baz);
+        a.Should().ContainSingle().Which.Value.Should().BeSameAs(a);
     }
 
     [Fact]
@@ -2666,7 +2669,7 @@ public partial class DecodeTest
                 new Dictionary<string, object?>
                 {
                     ["b"] = "",
-                    ["a"] = new List<object?> { "1,☺" }
+                    ["a"] = new List<object?> { new List<object?> { "1", "☺" } }
                 }
             );
     }
@@ -5430,11 +5433,11 @@ public partial class DecodeTest
     public void MixedCase_EncodedBrackets_TopLevelDotThenBracket_AllowDotsTrue()
     {
         var opt = new DecodeOptions { AllowDots = true, DecodeDotInKeys = true };
-        // a%2E[b] = x  => a.[b] then dot-split at top level → { a: { b: x }}
+        // a%2E[b] = x  => a.[b]; qs 6.17.1 keeps a dot before '[' literally → { "a.": { b: x }}
         Qs.Decode("a%2E[b]=x", opt)
             .Should().BeEquivalentTo(new Dictionary<string, object?>
             {
-                ["a"] = new Dictionary<string, object?>
+                ["a."] = new Dictionary<string, object?>
                 {
                     ["b"] = "x"
                 }
@@ -5506,7 +5509,7 @@ public partial class DecodeTest
         Qs.Decode("a%2e[b]=x", opt)
             .Should().BeEquivalentTo(new Dictionary<string, object?>
             {
-                ["a"] = new Dictionary<string, object?> { ["b"] = "x" }
+                ["a."] = new Dictionary<string, object?> { ["b"] = "x" }
             });
     }
 
@@ -5517,7 +5520,7 @@ public partial class DecodeTest
         Qs.Decode("a.[b]=x", opt)
             .Should().BeEquivalentTo(new Dictionary<string, object?>
             {
-                ["a"] = new Dictionary<string, object?> { ["b"] = "x" }
+                ["a."] = new Dictionary<string, object?> { ["b"] = "x" }
             });
     }
 
@@ -5573,13 +5576,14 @@ public partial class DecodeTest
     }
 
     [Fact]
-    public void DepthZero_DisablesTopLevelDotSplitting()
+    public void DepthZero_ConvertsTopLevelDotsButKeepsTheKeyWhole()
     {
         var opt = new DecodeOptions { AllowDots = true, Depth = 0 };
 
+        // qs 6.17.1 converts dots before applying the depth, then keeps the converted key as one segment.
         Qs.Decode("a.b=c", opt)
             .Should()
-            .BeEquivalentTo(new Dictionary<string, object?> { ["a.b"] = "c" });
+            .BeEquivalentTo(new Dictionary<string, object?> { ["a[b]"] = "c" });
     }
 
     [Fact]
@@ -5669,7 +5673,7 @@ public partial class DecodeTest
             .Should()
             .BeEquivalentTo(new Dictionary<string, object?>
             {
-                ["a."] = new Dictionary<string, object?> { ["b"] = "x" }
+                ["a.."] = new Dictionary<string, object?> { ["b"] = "x" }
             });
     }
 
@@ -5681,7 +5685,7 @@ public partial class DecodeTest
             .Should()
             .BeEquivalentTo(new Dictionary<string, object?>
             {
-                ["b"] = "x"
+                ["."] = new Dictionary<string, object?> { ["b"] = "x" }
             });
     }
 
@@ -5899,7 +5903,7 @@ public partial class DecodeTest
                 1,
                 new Dictionary<string, object?>
                 {
-                    ["0"] = new List<object?> { "1", "x" },
+                    ["0"] = new Dictionary<string, object?> { ["0"] = "1", ["1"] = "x" },
                     ["1"] = "2"
                 }
             ),
@@ -5908,7 +5912,7 @@ public partial class DecodeTest
                 1,
                 new Dictionary<string, object?>
                 {
-                    ["0"] = new List<object?> { "x", "1" },
+                    ["0"] = new Dictionary<string, object?> { ["0"] = "x", ["1"] = "1" },
                     ["1"] = "2"
                 }
             ),
@@ -5917,7 +5921,7 @@ public partial class DecodeTest
                 1,
                 new Dictionary<string, object?>
                 {
-                    ["0"] = new List<object?> { "x", "x" },
+                    ["0"] = new Dictionary<string, object?> { ["0"] = "x", ["1"] = "x" },
                     ["1"] = "x"
                 }
             ),
@@ -6028,14 +6032,18 @@ public partial class DecodeTest
         c["d"] = a;
 
         var decoded = Qs.Decode(new Dictionary<string, object?> { ["foo"] = a });
-        decoded["foo"].Should().BeSameAs(a);
+        // The input is copied, so none of the caller's maps is returned, but the cycle is kept in the copy.
+        decoded["foo"].Should().NotBeSameAs(a);
         var decodedA = (IDictionary)decoded["foo"]!;
-        decodedA["b"].Should().BeSameAs(b);
+        decodedA["b"].Should().NotBeSameAs(b);
         var decodedB = (IDictionary)decodedA["b"]!;
-        decodedB["c"].Should().BeSameAs(c);
+        decodedB["c"].Should().NotBeSameAs(c);
         var decodedC = (IDictionary)decodedB["c"]!;
 
         decodedC["d"].Should().BeSameAs(decodedA);
+        a.Should().ContainSingle().Which.Value.Should().BeSameAs(b);
+        b.Should().ContainSingle().Which.Value.Should().BeSameAs(c);
+        c.Should().ContainSingle().Which.Value.Should().BeSameAs(a);
     }
 
     [Fact]
@@ -6196,7 +6204,7 @@ public partial class DecodeTest
     }
 
     [Fact]
-    public void Decode_InterpretNumericEntities_CommaList_InterpretsJoinedValues()
+    public void Decode_InterpretNumericEntities_CommaList_InterpretsEachValue()
     {
         var opts = new DecodeOptions
         {
@@ -6207,7 +6215,9 @@ public partial class DecodeTest
 
         var decoded = Qs.Decode("a=%26%2397%3B,%26%2398%3B", opts);
 
-        decoded.Should().BeEquivalentTo(new Dictionary<string, object?> { ["a"] = "a,b" });
+        decoded.Should().BeEquivalentTo(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { "a", "b" } }
+        );
     }
 
     [Fact]

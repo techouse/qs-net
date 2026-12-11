@@ -450,6 +450,8 @@ Use these options with `Qs.Encode(data, new EncodeOptions { ... })`:
 - Emit empty lists as `foo[]`: `AllowEmptyLists = true`.
 - Legacy form spaces as `+`: `Format = Format.Rfc1738`; the default is
   `Format.Rfc3986`, which emits spaces as `%20`.
+- `URLSearchParams`-compatible output (UTF-8 charset): `Format = Format.Whatwg`
+  (spaces as `+`, `*` unencoded, `~`, `(` and `)` percent-encoded).
 - Legacy charset output: `Charset = Encoding.Latin1` on modern TFMs or
   `Encoding.GetEncoding("iso-8859-1")` where needed; use
   `CharsetSentinel = true` to prepend the `utf8=...` sentinel.

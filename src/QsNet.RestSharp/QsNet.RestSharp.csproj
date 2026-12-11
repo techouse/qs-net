@@ -51,4 +51,9 @@
         <PackageReference Include="RestSharp" Version="114.1.0" />
         <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.403" PrivateAssets="all" />
     </ItemGroup>
+
+    <!-- RestSharp brings System.Text.Json 10.0.0 into netstandard2.0; 10.0.16 fixes GHSA-jhxf-6qff-p2jg. -->
+    <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+        <PackageReference Include="System.Text.Json" Version="10.0.16" />
+    </ItemGroup>
 </Project>

@@ -8,7 +8,6 @@ namespace QsNet.Internal;
 /// </summary>
 internal sealed class KeyPathNode
 {
-    private KeyPathNode? _dotEncoded;
     private string? _materialized;
 
     private KeyPathNode(KeyPathNode? parent, string segment)
@@ -27,32 +26,6 @@ internal sealed class KeyPathNode
     public static KeyPathNode FromMaterialized(string value) => new(null, value);
 
     public KeyPathNode Append(string segment) => segment.Length == 0 ? this : new KeyPathNode(this, segment);
-
-    /// <summary>
-    ///     Returns a cached view with every literal dot replaced by "%2E".
-    ///     This mirrors legacy prefix.Replace(".", "%2E") behavior without rebuilding full path strings per frame.
-    /// </summary>
-    public KeyPathNode AsDotEncoded()
-    {
-        if (_dotEncoded is not null)
-            return _dotEncoded;
-
-        var encodedSegment = ReplaceDots(Segment);
-        if (Parent is null)
-        {
-            _dotEncoded = ReferenceEquals(encodedSegment, Segment)
-                ? this
-                : new KeyPathNode(null, encodedSegment);
-            return _dotEncoded;
-        }
-
-        var encodedParent = Parent.AsDotEncoded();
-        _dotEncoded = ReferenceEquals(encodedParent, Parent) && ReferenceEquals(encodedSegment, Segment)
-            ? this
-            : new KeyPathNode(encodedParent, encodedSegment);
-
-        return _dotEncoded;
-    }
 
     /// <summary>
     ///     Materializes the full path once and caches it for subsequent calls.

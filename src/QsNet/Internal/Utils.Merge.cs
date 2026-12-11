@@ -1,0 +1,770 @@
+#if NETSTANDARD2_0
+using System;
+using System.Collections.Generic;
+#endif
+using System.Collections;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using QsNet.Models;
+
+namespace QsNet.Internal;
+
+/// <summary>
+///     The merge, combine, overflow, and conflict helpers used while decoding. They follow qs 6.17.1
+///     <c>utils.merge</c> and <c>utils.combine</c>: containers produced by the decoder are updated in place,
+///     <see cref="Undefined" /> entries stand for the holes of a sparse JavaScript array, and every limit check
+///     counts elements, not holes.
+/// </summary>
+/// <remarks>
+///     <para>
+///         Canonical numeric indices (Decision D9) are ASCII decimal strings without leading zeros in
+///         <c>0..2^53-1</c>. Larger numeric-looking keys stay ordinary map keys instead of reproducing the
+///         precision loss JavaScript numbers suffer at <c>2^53</c>. Overflow appends and scalar-first shifts use
+///         checked 64-bit arithmetic, skip keys that are already occupied, and remember the indices above
+///         <c>2^53-1</c> they generate so later shifts still move them.
+///     </para>
+///     <para>
+///         For structured input, merges skip a (target, source) pair that is already being merged, so cyclic
+///         values that meet terminate (Decision D6, derived from upstream commit <c>6b64e77</c>).
+///     </para>
+/// </remarks>
+// S2333 sees one file at a time; Utils is split across Utils.cs, Utils.Merge.cs and Utils.MergeRun.cs.
+#pragma warning disable S2333
+internal static partial class Utils
+#pragma warning restore S2333
+{
+    /// <summary>
+    ///     The largest canonical array, overflow, or conflict index: <c>2^53 - 1</c>, the largest integer a
+    ///     JavaScript number holds exactly.
+    /// </summary>
+    internal const long MaxSafeArrayIndex = 9_007_199_254_740_991L;
+
+    private static readonly ConditionalWeakTable<object, OverflowState> OverflowTable = new();
+    private static readonly ConditionalWeakTable<object, ConflictState> ConflictTable = new();
+
+    // Indices generated past 2^53 - 1 by overflow or conflict appends, so later shifts still move them (D9).
+    private static readonly ConditionalWeakTable<object, HashSet<long>> GeneratedTable = new();
+
+    /// <summary>
+    ///     Creates the standard exception used when list growth exceeds the configured limit.
+    /// </summary>
+    /// <param name="listLimit">Configured maximum list size.</param>
+    /// <returns>The exception to throw.</returns>
+    internal static InvalidOperationException CreateListLimitExceededException(int listLimit) =>
+        new(
+            $"List limit exceeded. Only {listLimit} element{(listLimit == 1 ? "" : "s")} allowed in a list."
+        );
+
+    #region overflow and conflict metadata
+
+    /// <summary>
+    ///     Indicates whether an object has been marked as a list-overflow dictionary.
+    /// </summary>
+    /// <param name="obj">Candidate object.</param>
+    /// <returns><see langword="true" /> when overflow metadata is associated with <paramref name="obj" />.</returns>
+    internal static bool IsOverflow(object? obj) => obj is not null && OverflowTable.TryGetValue(obj, out _);
+
+    /// <summary>
+    ///     Gets the tracked maximum numeric index for an overflow-marked dictionary.
+    /// </summary>
+    /// <param name="obj">Overflow-marked object.</param>
+    /// <returns>The tracked max index, or <c>-1</c> when not tracked.</returns>
+    internal static long GetOverflowMaxIndex(object obj) =>
+        OverflowTable.TryGetValue(obj, out var state) ? state.MaxIndex : -1;
+
+    /// <summary>
+    ///     Marks an object as overflowed and stores its current maximum numeric index.
+    /// </summary>
+    /// <param name="obj">Object to mark.</param>
+    /// <param name="maxIndex">Current maximum index.</param>
+    /// <returns>The same object instance for fluent call sites.</returns>
+    internal static object MarkOverflow(object obj, long maxIndex)
+    {
+        OverflowTable.GetOrCreateValue(obj).MaxIndex = maxIndex;
+        return obj;
+    }
+
+    /// <summary>
+    ///     Converts a positional list into an overflow-marked dictionary keyed by numeric-string indices.
+    /// </summary>
+    /// <param name="list">List to convert.</param>
+    /// <returns>An overflow dictionary keeping every element at its index, with the last index tracked.</returns>
+    internal static Dictionary<object, object?> MarkListOverflow(List<object?> list) =>
+        (Dictionary<object, object?>)MarkOverflow(ArrayToObject(list), list.Count - 1);
+
+    private static void RecordGeneratedIndex(object obj, long index)
+    {
+        if (index <= MaxSafeArrayIndex)
+            return;
+
+        GeneratedTable.GetOrCreateValue(obj).Add(index);
+    }
+
+    private static bool IsGeneratedIndex(object obj, long index) =>
+        GeneratedTable.TryGetValue(obj, out var generated) && generated.Contains(index);
+
+    /// <summary>
+    ///     Indicates whether a container was produced by a <see cref="DecodeOptions.StrictMerge" /> conflict.
+    /// </summary>
+    internal static bool IsConflict(object? obj) => obj is not null && ConflictTable.TryGetValue(obj, out _);
+
+    private static long GetConflictIndex(object obj) =>
+        ConflictTable.TryGetValue(obj, out var state) ? state.MaxIndex : -1;
+
+    private static object MarkConflict(object obj, long maxIndex)
+    {
+        ConflictTable.GetOrCreateValue(obj).MaxIndex = maxIndex;
+        return obj;
+    }
+
+    internal static void CopyMetadata(object from, object to)
+    {
+        if (OverflowTable.TryGetValue(from, out var overflow))
+            MarkOverflow(to, overflow.MaxIndex);
+
+        if (ConflictTable.TryGetValue(from, out var conflict))
+            MarkConflict(to, conflict.MaxIndex);
+
+        if (GeneratedTable.TryGetValue(from, out var generated))
+            GeneratedTable.GetOrCreateValue(to).UnionWith(generated);
+    }
+
+    #endregion
+
+    #region index helpers
+
+    /// <summary>
+    ///     Parses a canonical array index: <c>"0"</c> or an ASCII decimal without leading zeros, at most
+    ///     <see cref="MaxSafeArrayIndex" />.
+    /// </summary>
+    /// <param name="key">Candidate key.</param>
+    /// <param name="index">The parsed index when the method returns <see langword="true" />.</param>
+    /// <returns><see langword="true" /> when <paramref name="key" /> is a canonical index.</returns>
+    internal static bool TryParseCanonicalIndex(object? key, out long index)
+    {
+        switch (key)
+        {
+            case string s:
+                return TryParseCanonicalIndex(s, out index);
+            case int i and >= 0:
+                index = i;
+                return true;
+            case long l and >= 0 and <= MaxSafeArrayIndex:
+                index = l;
+                return true;
+            default:
+                index = -1;
+                return false;
+        }
+    }
+
+    /// <inheritdoc cref="TryParseCanonicalIndex(object?, out long)" />
+    internal static bool TryParseCanonicalIndex(string s, out long index) =>
+        TryParseDecimalIndex(s, 16, out index) && index <= MaxSafeArrayIndex
+            || Fail(out index);
+
+    /// <summary>
+    ///     Parses a JavaScript array-index key (a canonical integer up to <c>2^32 - 2</c>). Object.keys lists
+    ///     these keys first, in ascending order, before the other keys in insertion order.
+    /// </summary>
+    internal static bool TryParseArrayIndex(string key, out uint index)
+    {
+        index = 0;
+        if (!TryParseDecimalIndex(key, 10, out var value) || value > 4_294_967_294L)
+            return false;
+
+        index = (uint)value;
+        return true;
+    }
+
+    /// <summary>
+    ///     Orders map keys like JavaScript <c>Object.keys</c>: array-index keys ascending, then the other keys in
+    ///     insertion order.
+    /// </summary>
+    internal static List<object> InJavaScriptKeyOrder(ICollection keys)
+    {
+        var others = new List<object>(keys.Count);
+        List<(uint Index, int Position, object Key)>? indexed = null;
+        foreach (var key in keys)
+            if (TryParseArrayIndex(ToKeyString(key), out var index))
+            {
+                indexed ??= [];
+                indexed.Add((index, indexed.Count, key));
+            }
+            else
+                others.Add(key);
+
+        if (indexed is null)
+            return others;
+
+        // Keys such as 1 and "1" share an index, so the position keeps the sort stable.
+        indexed.Sort((a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Position.CompareTo(b.Position));
+        var ordered = new List<object>(keys.Count);
+        foreach (var (_, _, key) in indexed)
+            ordered.Add(key);
+        ordered.AddRange(others);
+        return ordered;
+    }
+
+    private static bool TryParseDecimalIndex(string s, int maxDigits, out long index)
+    {
+        index = -1;
+        if (s.Length == 0 || s.Length > maxDigits)
+            return false;
+        if (s.Length == 1 && s[0] == '0')
+        {
+            index = 0;
+            return true;
+        }
+
+        if (s[0] is < '1' or > '9')
+            return false;
+
+        long value = 0;
+        foreach (var ch in s)
+        {
+            if (ch is < '0' or > '9')
+                return false;
+            value = value * 10 + (ch - '0');
+        }
+
+        index = value;
+        return true;
+    }
+
+    private static bool Fail(out long index)
+    {
+        index = -1;
+        return false;
+    }
+
+    private static string IndexKey(long index) => index.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    ///     Returns the largest canonical index among the keys of <paramref name="map" />, or <paramref name="min" />.
+    /// </summary>
+    private static long MaxNumericIndex(IDictionary map, long min)
+    {
+        var max = min;
+        foreach (DictionaryEntry entry in map)
+            if (TryParseCanonicalIndex(entry.Key, out var idx) && idx > max)
+                max = idx;
+        return max;
+    }
+
+    /// <summary>
+    ///     Finds the first index after <paramref name="maxIndex" /> whose key is not already present.
+    /// </summary>
+    private static long NextFreeIndex(IDictionary map, long maxIndex, out string key)
+    {
+        var next = Increment(maxIndex);
+        key = IndexKey(next);
+        while (map.Contains(key))
+        {
+            next = Increment(next);
+            key = IndexKey(next);
+        }
+
+        return next;
+    }
+
+    /// <summary>
+    ///     Adds one to an index, failing instead of wrapping around past <see cref="long.MaxValue" /> (D9).
+    /// </summary>
+    private static long Increment(long index) =>
+        index < long.MaxValue
+            ? index + 1
+            : throw new OverflowException("The list index cannot grow past Int64.MaxValue.");
+
+    #endregion
+
+    #region value classification
+
+    /// <summary>
+    ///     Mirrors JavaScript falsiness for the values a decoder can produce, so merging one keeps the target.
+    /// </summary>
+    internal static bool IsFalsy(object? value) =>
+        value switch
+        {
+            null or Undefined => true,
+            string s => s.Length == 0,
+            bool b => !b,
+            int i => i == 0,
+            long l => l == 0,
+            short s => s == 0,
+            sbyte sb => sb == 0,
+            byte b => b == 0,
+            uint ui => ui == 0,
+            ulong ul => ul == 0,
+            ushort us => us == 0,
+            double d => double.IsNaN(d) || Math.Abs(d) < double.Epsilon,
+            float f => float.IsNaN(f) || Math.Abs(f) < float.Epsilon,
+            decimal m => m == 0,
+            _ => false
+        };
+
+    /// <summary>
+    ///     Whether a value is list-like for merging: any non-string, non-map, non-byte-array sequence.
+    /// </summary>
+    internal static bool IsListLike(object? value) =>
+        value is IEnumerable and not string and not IDictionary and not byte[];
+
+    private static bool IsContainer(object? value) => value is IDictionary || IsListLike(value);
+
+    /// <summary>
+    ///     Stringifies a scalar the way a JavaScript property key would read it.
+    /// </summary>
+    internal static string ToKeyString(object value) =>
+        value switch
+        {
+            string s => s,
+            bool b => b ? "true" : "false",
+            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? string.Empty
+        };
+
+    /// <summary>
+    ///     Converts a value to a string the way JavaScript <c>String()</c> and <c>Array.prototype.join</c> would
+    ///     for the values a decoder or encoder sees: <see langword="null" /> and <see cref="Undefined" /> become an
+    ///     empty string (as join elements), booleans are lower-case, maps become <c>[object Object]</c>, and
+    ///     sequences are joined with commas (a sequence that contains itself contributes an empty string).
+    /// </summary>
+    internal static string ToJsString(object? value)
+    {
+        if (!TryGetJoinable(value, out var root))
+            return ScalarToJsString(value);
+
+        // Join nested sequences with an explicit stack, so deep nesting cannot overflow the call stack. The
+        // sequences being joined form the active path: a back-edge to one of them contributes an empty string,
+        // while a sequence shared by siblings is joined in full each time.
+        var sb = new System.Text.StringBuilder();
+        var active = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
+        var stack = new Stack<JoinFrame>();
+        stack.Push(new JoinFrame(root));
+        try
+        {
+            while (stack.Count > 0)
+            {
+                var frame = stack.Peek();
+                if (!frame.Items.MoveNext())
+                {
+                    stack.Pop();
+                    active.Remove(frame.Sequence);
+                    (frame.Items as IDisposable)?.Dispose();
+                    continue;
+                }
+
+                if (frame.Started)
+                    sb.Append(',');
+                frame.Started = true;
+
+                var item = frame.Items.Current;
+                if (!TryGetJoinable(item, out var nested))
+                    sb.Append(ScalarToJsString(item));
+                else if (active.Add(nested))
+                    stack.Push(new JoinFrame(nested));
+            }
+        }
+        finally
+        {
+            // An exception leaves frames on the stack; their enumerators may own resources.
+            while (stack.Count > 0)
+                (stack.Pop().Items as IDisposable)?.Dispose();
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool TryGetJoinable(object? value, out IEnumerable sequence)
+    {
+        if (value is IEnumerable enumerable and not (string or IDictionary or byte[]))
+        {
+            sequence = enumerable;
+            return true;
+        }
+
+        sequence = Array.Empty<object>();
+        return false;
+    }
+
+    private static string ScalarToJsString(object? value) =>
+        value switch
+        {
+            null or Undefined => string.Empty,
+            string s => s,
+            bool b => b ? "true" : "false",
+            IDictionary => "[object Object]",
+            IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            _ => value.ToString() ?? string.Empty
+        };
+
+    private sealed class JoinFrame(IEnumerable sequence)
+    {
+        public IEnumerable Sequence { get; } = sequence;
+        public IEnumerator Items { get; } = sequence.GetEnumerator();
+        public bool Started { get; set; }
+    }
+
+    /// <summary>
+    ///     Sorts keys stably, like JavaScript <c>Array.prototype.sort</c>: keys the comparison treats as equal keep
+    ///     their order. <see cref="List{T}.Sort(Comparison{T})" /> is not stable.
+    /// </summary>
+    internal static void StableSort(List<object?> keys, Comparison<object?> comparison)
+    {
+        if (keys.Count < 2)
+            return;
+
+        var decorated = new List<(object? Key, int Position)>(keys.Count);
+        for (var i = 0; i < keys.Count; i++)
+            decorated.Add((keys[i], i));
+
+        decorated.Sort((a, b) =>
+        {
+            var order = comparison(a.Key, b.Key);
+            return order != 0 ? order : a.Position.CompareTo(b.Position);
+        });
+
+        for (var i = 0; i < keys.Count; i++)
+            keys[i] = decorated[i].Key;
+    }
+
+    #endregion
+
+    #region container helpers
+
+    /// <summary>
+    ///     Counts the elements of a list, skipping the <see cref="Undefined" /> holes of a sparse list.
+    /// </summary>
+    internal static int CountElements(IList<object?> list)
+    {
+        var count = 0;
+        for (var i = 0; i < list.Count; i++)
+            if (list[i] is not Undefined)
+                count++;
+        return count;
+    }
+
+    /// <summary>
+    ///     Converts a list into a map keyed by index strings, skipping holes.
+    /// </summary>
+    private static Dictionary<object, object?> ArrayToObject(List<object?> list)
+    {
+        var map = new Dictionary<object, object?>(list.Count);
+        for (var i = 0; i < list.Count; i++)
+            if (list[i] is not Undefined)
+                map[IndexKey(i)] = list[i];
+        return map;
+    }
+
+    private static IList<object?> AsReadOnlyList(object value) =>
+        value as IList<object?> ?? MaterializeList((IEnumerable)value);
+
+    private static List<object?> AsMutableList(object value)
+    {
+        if (value is List<object?> list)
+            return list;
+
+        var copy = MaterializeList((IEnumerable)value);
+        CopyMetadata(value, copy);
+        return copy;
+    }
+
+    private static List<object?> MaterializeList(IEnumerable source)
+    {
+        var list = source is ICollection collection ? new List<object?>(collection.Count) : [];
+        foreach (var item in source)
+            list.Add(item);
+        return list;
+    }
+
+    private static Dictionary<object, object?> AsMutableMap(IDictionary value)
+    {
+        if (value is Dictionary<object, object?> map)
+            return map;
+
+        var copy = ToObjectKeyedDictionary(value);
+        CopyMetadata(value, copy);
+        return copy;
+    }
+
+    private static void SetAt(List<object?> list, int index, object? value)
+    {
+        while (list.Count < index)
+            list.Add(Undefined.Instance);
+
+        if (index == list.Count)
+            list.Add(value);
+        else
+            list[index] = value;
+    }
+
+    /// <summary>
+    ///     Keeps an in-limit list, throws in strict mode, or converts the list to an overflow map.
+    /// </summary>
+    private static object EnforceListLimit(List<object?> values, DecodeOptions options)
+    {
+        if (values.Count <= options.ListLimit)
+            return values;
+
+        return options.ThrowOnLimitExceeded
+            ? throw CreateListLimitExceededException(options.ListLimit)
+            : MarkListOverflow(values);
+    }
+
+    /// <summary>
+    ///     Builds the two-element list for colliding values, applying the list limit to it.
+    /// </summary>
+    private static object LimitedPair(object? first, object? second, DecodeOptions options)
+    {
+        var pair = new List<object?>(2) { first, second };
+        if (pair.Count <= options.ListLimit)
+            return pair;
+
+        if (options.ThrowOnLimitExceeded)
+            throw CreateListLimitExceededException(options.ListLimit);
+
+        return MarkListOverflow(pair);
+    }
+
+    /// <summary>
+    ///     Appends a value at the next free index of an overflow map.
+    /// </summary>
+    private static void AppendOverflow(Dictionary<object, object?> map, object? value)
+    {
+        var next = NextFreeIndex(map, GetOverflowMaxIndex(map), out var key);
+        map[key] = value;
+        MarkOverflow(map, next);
+        RecordGeneratedIndex(map, next);
+    }
+
+    /// <summary>
+    ///     Puts a scalar target at index 0 of a copy of an overflow source, shifting the source's indices by one.
+    /// </summary>
+    /// <remarks>
+    ///     Canonical indices and indices generated past <c>2^53 - 1</c> move up by one, in order and never onto
+    ///     an occupied key; any other key is kept as it is.
+    /// </remarks>
+    private static Dictionary<object, object?> ShiftOverflow(object? target, IDictionary source)
+    {
+        var entries = new List<KeyValuePair<object, object?>>(source.Count);
+        foreach (DictionaryEntry entry in source)
+            entries.Add(new KeyValuePair<object, object?>(entry.Key, entry.Value));
+
+        var shiftable = CollectShiftableIndices(source, entries, out var fixedKeys);
+        var destinations = new string?[entries.Count];
+        var resultMax = Increment(GetOverflowMaxIndex(source));
+        var generated = new List<long>();
+        var last = -1L;
+        foreach (var (oldIndex, position) in shiftable)
+        {
+            // Move up by one, stay above the previous destination, and skip keys that are kept as they are.
+            var dest = Increment(Math.Max(oldIndex, last));
+            var destKey = IndexKey(dest);
+            while (fixedKeys.Contains(destKey))
+            {
+                dest = Increment(dest);
+                destKey = IndexKey(dest);
+            }
+
+            destinations[position] = destKey;
+            last = dest;
+            resultMax = Math.Max(resultMax, dest);
+            if (dest > MaxSafeArrayIndex)
+                generated.Add(dest);
+        }
+
+        var result = new Dictionary<object, object?>(entries.Count + 1) { ["0"] = target };
+        for (var i = 0; i < entries.Count; i++)
+            result[destinations[i] ?? entries[i].Key] = entries[i].Value;
+
+        MarkOverflow(result, resultMax);
+        foreach (var index in generated)
+            RecordGeneratedIndex(result, index);
+
+        return result;
+    }
+
+    /// <summary>
+    ///     Finds the entries whose keys shift (canonical indices and indices generated past <c>2^53 - 1</c>),
+    ///     ordered by index and then by position, and the keys that stay as they are.
+    /// </summary>
+    private static List<(long OldIndex, int Position)> CollectShiftableIndices(
+        IDictionary source,
+        List<KeyValuePair<object, object?>> entries,
+        out HashSet<object> fixedKeys
+    )
+    {
+        var shiftable = new List<(long OldIndex, int Position)>(entries.Count);
+        fixedKeys = [];
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var key = entries[i].Key;
+            if (TryParseCanonicalIndex(key, out var idx)
+                || key is string s && TryParseDecimalIndex(s, 19, out idx) && IsGeneratedIndex(source, idx))
+                shiftable.Add((idx, i));
+            else
+                fixedKeys.Add(key);
+        }
+
+        // A map with mixed key types can hold both 8 and "8", so the position keeps the sort stable.
+        shiftable.Sort((a, b) => a.OldIndex != b.OldIndex
+            ? a.OldIndex.CompareTo(b.OldIndex)
+            : a.Position.CompareTo(b.Position));
+        return shiftable;
+    }
+
+    #endregion
+
+    #region combine
+
+    /// <summary>
+    ///     Combines two values while enforcing <see cref="DecodeOptions.ListLimit" /> semantics, like qs
+    ///     <c>utils.combine</c>.
+    /// </summary>
+    /// <param name="a">Existing value.</param>
+    /// <param name="b">Incoming value.</param>
+    /// <param name="options">Decode options controlling list-limit behavior.</param>
+    /// <returns>A combined list or overflow map, depending on limit and options.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when combining exceeds the configured limit and <see cref="DecodeOptions.ThrowOnLimitExceeded" />
+    ///     is enabled.
+    /// </exception>
+    internal static object CombineWithLimit(object? a, object? b, DecodeOptions options)
+    {
+        // qs `[].concat(a, b)` spreads any array, so a typed list (int[], List<int>) spreads too.
+        a = AsSpreadable(a);
+        b = AsSpreadable(b);
+        if (!IsOverflow(a) || a is not IDictionary overflow)
+            return EnforceListLimit(Combine<object?>(a, b), options);
+
+        if (options.ThrowOnLimitExceeded)
+            throw CreateListLimitExceededException(options.ListLimit);
+
+        var target = AsMutableMap(overflow);
+        // Match Combine<object?>: spread one level, retaining nested list elements.
+        if (b is IEnumerable<object?> values)
+            foreach (var value in values)
+                AppendOverflow(target, value);
+        else
+            AppendOverflow(target, b);
+
+        return target;
+    }
+
+    private static object? AsSpreadable(object? value) =>
+        value is IList list and not (byte[] or IEnumerable<object?>) ? MaterializeList(list) : value;
+
+    #endregion
+
+    #region scalar merges
+
+    private static HashSet<object?> ToSet(List<object?> list)
+    {
+        var set = new HashSet<object?>();
+        foreach (var item in list)
+            if (item is not Undefined)
+                set.Add(item);
+        return set;
+    }
+
+    /// <summary>
+    ///     Merges a truthy scalar source into any target.
+    /// </summary>
+    private static object? MergeScalar(object? target, object source, DecodeOptions options)
+    {
+        switch (target)
+        {
+            case ISet<object?> set:
+                return new HashSet<object?>(set) { source };
+
+            case IDictionary map:
+                {
+                    var targetMap = AsMutableMap(map);
+                    if (IsOverflow(targetMap))
+                    {
+                        AppendOverflow(targetMap, source);
+                        return targetMap;
+                    }
+
+                    if (options.StrictMerge && IsConflict(targetMap))
+                    {
+                        var next = NextFreeIndex(targetMap, GetConflictIndex(targetMap), out var key);
+                        if (options.ThrowOnLimitExceeded && next >= options.ListLimit)
+                            throw CreateListLimitExceededException(options.ListLimit);
+
+                        targetMap[key] = source;
+                        MarkConflict(targetMap, next);
+                        RecordGeneratedIndex(targetMap, next);
+                        return targetMap;
+                    }
+
+                    if (options.StrictMerge)
+                    {
+                        var conflict = LimitedPair(targetMap, source, options);
+                        return conflict is List<object?> ? MarkConflict(conflict, 1) : conflict;
+                    }
+
+                    targetMap[ToKeyString(source)] = true;
+                    return targetMap;
+                }
+
+            case not null when IsListLike(target):
+                {
+                    var targetList = AsMutableList(target);
+                    if (CountElements(targetList) >= options.ListLimit)
+                    {
+                        if (options.ThrowOnLimitExceeded)
+                            throw CreateListLimitExceededException(options.ListLimit);
+
+                        var appended = new List<object?>(targetList.Count + 1);
+                        appended.AddRange(targetList);
+                        appended.Add(source);
+                        return MarkOverflow(ArrayToObject(appended), targetList.Count);
+                    }
+
+                    targetList.Add(source);
+                    return targetList;
+                }
+
+            case Undefined:
+                return source;
+
+            default:
+                return LimitedPair(target, source, options);
+        }
+    }
+
+    /// <summary>
+    ///     Merges a container source into a scalar, <see langword="null" />, or <see cref="Undefined" /> target.
+    /// </summary>
+    private static object MergeIntoScalar(object? target, object source, DecodeOptions options)
+    {
+        // An Undefined target is a neutral slot, not a value to keep.
+        if (target is Undefined)
+            return source;
+
+        if (source is IDictionary sourceMap && IsOverflow(sourceMap))
+            return ShiftOverflow(target, sourceMap);
+
+        var combined = new List<object?> { target };
+        if (IsListLike(source))
+            foreach (var item in (IEnumerable)source)
+                combined.Add(item);
+        else
+            combined.Add(source);
+
+        return EnforceListLimit(combined, options);
+    }
+
+    #endregion
+
+    private sealed class OverflowState
+    {
+        public long MaxIndex;
+    }
+
+    private sealed class ConflictState
+    {
+        public long MaxIndex;
+    }
+}

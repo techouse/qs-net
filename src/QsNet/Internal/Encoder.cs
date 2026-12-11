@@ -208,9 +208,11 @@ internal static class Encoder
                         {
                             if (frame.StrictNullHandling)
                             {
-                                var keyOnly = frame is { Encoder: not null, EncodeValuesOnly: false }
-                                    ? frame.Formatter(frame.Encoder(GetPathText(), frame.Charset, frame.Format))
-                                    : GetPathText();
+                                var keyOnly = frame.Formatter(
+                                    frame is { Encoder: not null, EncodeValuesOnly: false }
+                                        ? frame.Encoder(GetPathText(), frame.Charset, frame.Format)
+                                        : GetPathText()
+                                );
                                 FinishFrame(keyOnly);
                                 continue;
                             }
@@ -273,23 +275,20 @@ internal static class Encoder
                             commaEffectiveLength = itemsForJoin.Count;
 
                             var strings = new List<string>(itemsForJoin.Count);
+                            // Like qs, the encoder sees each original element, and the join coerces like JavaScript.
                             if (frame is { EncodeValuesOnly: true, Encoder: not null })
                                 foreach (var el in itemsForJoin)
-                                {
-                                    if (el is null)
-                                    {
-                                        strings.Add(string.Empty);
-                                        continue;
-                                    }
-
-                                    strings.Add(frame.Encoder(el.ToString(), frame.Charset, frame.Format));
-                                }
+                                    strings.Add(
+                                        el is null
+                                            ? string.Empty
+                                            : frame.Encoder(el, frame.Charset, frame.Format)
+                                    );
                             else
                                 foreach (var el in itemsForJoin)
                                     strings.Add(
-                                        frame.Encoder == null && el is byte[] bytes
+                                        el is byte[] bytes
                                             ? BytesToString(bytes, frame.Charset)
-                                            : el?.ToString() ?? string.Empty
+                                            : Utils.ToJsString(el)
                                     );
 
                             if (strings.Count != 0)
@@ -336,25 +335,26 @@ internal static class Encoder
                             }
 
                             if (frame.Sort != null)
-                                objKeys.Sort(Comparer<object?>.Create(frame.Sort));
+                                Utils.StableSort(objKeys, frame.Sort);
                         }
 
                         frame.ObjKeys = objKeys;
 
-                        // Dot-encoding is applied as a cached path view so descendants can reuse it.
-                        var pathForChildren = frame.EncodeDotInKeys
-                            ? frame.Path.AsDotEncoded()
-                            : frame.Path;
+                        // Keys are dot-encoded once, where they join the path (top-level key or child segment),
+                        // so the separator dots that allowDots adds stay literal.
                         var shouldAppendRoundTrip =
                             frame is { CommaRoundTrip: true, IsSeq: true } && commaEffectiveLength == 1;
 
                         frame.AdjustedPath = shouldAppendRoundTrip
-                            ? pathForChildren.Append("[]")
-                            : pathForChildren;
+                            ? frame.Path.Append("[]")
+                            : frame.Path;
 
                         if (frame is { AllowEmptyLists: true, IsSeq: true } && frame.SeqList!.Count == 0)
                         {
-                            FinishFrame(frame.AdjustedPath!.Append("[]").Materialize());
+                            var emptyListKey = frame.AdjustedPath!.Materialize();
+                            if (frame is { Encoder: not null, EncodeValuesOnly: false })
+                                emptyListKey = frame.Encoder(emptyListKey, frame.Charset, frame.Format);
+                            FinishFrame(frame.Formatter(emptyListKey) + "[]");
                             continue;
                         }
 
@@ -472,8 +472,8 @@ internal static class Encoder
                         else
                             keyPath = frame.AdjustedPath!.Append(GetBracketSegment(encodedKey));
 
-                        var childEncoder = frame is
-                        { IsCommaGenerator: true, EncodeValuesOnly: true, Obj: IEnumerable and not string }
+                        // Comma lists already joined their encoded values; maps below a comma list still encode.
+                        var childEncoder = frame is { IsCommaGenerator: true, EncodeValuesOnly: true, IsSeq: true }
                             ? null
                             : frame.Encoder;
 

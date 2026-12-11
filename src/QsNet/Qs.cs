@@ -51,7 +51,8 @@ public static class Qs
         {
             string qs => Decoder.ParseQueryStringValues(qs, opts),
             IEnumerable<KeyValuePair<string?, object?>> gen => ConvertEnumerableKeyValueInput(gen, opts),
-            IDictionary dict => Utils.ConvertNestedDictionary(dict),
+            // Merging updates containers in place, so work on a copy of the caller's containers.
+            IDictionary dict => new InputCopier().CopyRoot(dict),
             _ => new Dictionary<string, object?>()
         };
 
@@ -67,7 +68,7 @@ public static class Qs
             if (!structuredScan.HasAnyStructuredSyntax)
             {
                 var flatObj = new Dictionary<object, object?>(tempObj.Count);
-                foreach (var kv in tempObj)
+                foreach (var kv in InJavaScriptKeyOrder(tempObj))
                     flatObj[kv.Key] = kv.Value;
 
                 var compactedFlat = Utils.Compact(flatObj, opts.AllowSparseLists);
@@ -77,8 +78,11 @@ public static class Qs
 
         // keep internal work in object-keyed maps
         var obj = new Dictionary<object, object?>(tempObj.Count);
+        // Structured input, or containers from a custom decoder, can hold cycles; skip a merge pair that is
+        // already in progress (Decision D6).
+        var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
 
-        foreach (var kv in tempObj)
+        foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
             var key = kv.Key;
             var value = kv.Value;
@@ -90,7 +94,7 @@ public static class Qs
             )
             {
                 obj[key] = obj.TryGetValue(key, out var existing)
-                    ? Utils.Merge(existing, value, opts)
+                    ? Utils.Merge(existing, value, opts, activePairs)
                     : value;
 
                 continue;
@@ -101,22 +105,42 @@ public static class Qs
             if (parsed is null)
                 continue;
 
-            if (obj.Count == 0 && parsed is IDictionary first)
-            {
-                obj = Utils.ToObjectKeyedDictionary(first);
-
-                continue;
-            }
-
-            obj = NormalizeObjectMap(
-                Utils.Merge(obj, parsed, opts)
-            );
+            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs));
         }
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
         return Utils.ToStringKeyDeepNonRecursive(
             Utils.Compact(obj, opts.AllowSparseLists)
         );
+    }
+
+    /// <summary>
+    ///     Enumerates the pairs in the order JavaScript visits an object's keys: array-index keys
+    ///     (canonical decimals up to <c>2^32 - 2</c>) in ascending order, then the others in insertion order.
+    ///     qs merges its parsed pairs in that order, which decides the order of colliding values
+    ///     (<c>[0]=a&amp;0=b</c> decodes to <c>{ "0": ["b", "a"] }</c>).
+    /// </summary>
+    private static IEnumerable<KeyValuePair<string, object?>> InJavaScriptKeyOrder(Dictionary<string, object?> pairs)
+    {
+        List<(uint Index, KeyValuePair<string, object?> Pair)>? indexed = null;
+        foreach (var pair in pairs)
+            if (Utils.TryParseArrayIndex(pair.Key, out var index))
+            {
+                indexed ??= [];
+                indexed.Add((index, pair));
+            }
+
+        if (indexed is null)
+            return pairs;
+
+        indexed.Sort((a, b) => a.Index.CompareTo(b.Index));
+        var ordered = new List<KeyValuePair<string, object?>>(pairs.Count);
+        foreach (var (_, pair) in indexed)
+            ordered.Add(pair);
+        foreach (var pair in pairs)
+            if (!Utils.TryParseArrayIndex(pair.Key, out _))
+                ordered.Add(pair);
+        return ordered;
     }
 
     private static Dictionary<object, object?> NormalizeObjectMap(object? merged) =>
@@ -222,11 +246,9 @@ public static class Qs
         DecodeOptions options
     )
     {
-        var result = new Dictionary<string, object?>();
-        // Decoded key token -> representative raw key stored in `result`.
-        // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
-        var decodedKeyBuckets = new Dictionary<string, string>();
-
+        // Read every pair first, then copy: a sequence may yield the same container more than once and change
+        // it in between, and like qs reading an object, every place that holds it sees its final contents.
+        var pairs = new List<(string RawKey, string DecodedKey, object? Value)>();
         foreach (var kv in input)
         {
             var rawKey = kv.Key ?? string.Empty;
@@ -234,10 +256,20 @@ public static class Qs
                 continue;
 
             var decodedKey = options.DecodeKey(rawKey, options.Charset) ?? string.Empty;
-            if (decodedKey.Length == 0)
-                continue;
+            if (decodedKey.Length != 0)
+                pairs.Add((rawKey, decodedKey, kv.Value));
+        }
 
-            var value = Utils.ConvertNestedValues(kv.Value);
+        var result = new Dictionary<string, object?>();
+        // Decoded key token -> representative raw key stored in `result`.
+        // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
+        var decodedKeyBuckets = new Dictionary<string, string>();
+        // One copier for every pair, so values shared between pairs stay shared in the copy.
+        var copier = new InputCopier();
+
+        foreach (var (rawKey, decodedKey, rawValue) in pairs)
+        {
+            var value = copier.Copy(rawValue);
 
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
             {
@@ -342,8 +374,15 @@ public static class Qs
         }
 
         // Optional sort
+        var filter = opts.Filter;
         if (opts.Sort != null)
-            objKeys.Sort(Comparer<object?>.Create(opts.Sort));
+        {
+            Utils.StableSort(objKeys, opts.Sort);
+            // Like qs, nested levels take their key order from the sorted copy of an iterable filter,
+            // which never reorders the caller's collection.
+            if (filter is IterableFilter)
+                filter = new IterableFilter(objKeys);
+        }
 
         var isCommaFormat = opts.ListFormat == ListFormat.Comma;
         var commaRoundTrip = isCommaFormat && opts.CommaRoundTrip == true;
@@ -395,7 +434,7 @@ public static class Qs
                 valueEncoder,
                 opts.GetDateSerializer,
                 opts.Sort,
-                opts.Filter,
+                filter,
                 opts.AllowDots,
                 opts.Format,
                 opts.Formatter,

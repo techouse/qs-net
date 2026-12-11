@@ -234,6 +234,11 @@ public sealed class DecodeOptions
     public object? DecodeValue(string? value, Encoding? encoding = null) => Decode(value, encoding);
 
     /// <summary>
+    ///     Whether a custom decoder is set. Such a decoder can return containers, including cyclic ones.
+    /// </summary>
+    internal bool HasCustomDecoder => DecoderWithKind is not null || Decoder is not null;
+
+    /// <summary>
     ///     Default decoder when no custom decoder is supplied. Keys are decoded identically
     ///     to values using <see cref="Utils.Decode" /> with the provided encoding.
     /// </summary>

@@ -4,7 +4,7 @@
 
 A query string encoding and decoding library for C#/.NET.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript.
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.1).
 
 [![Targets](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftechouse%2Fqs-net%2Fmain%2Fsrc%2FQsNet%2FQsNet.csproj&query=string(//TargetFrameworks%7C//TargetFramework)&label=targets&logo=dotnet&color=512BD4&labelColor=222222&logoColor=white&style=flat-square)](https://www.nuget.org/packages/QsNet)
 [![DocFX Docs](https://img.shields.io/badge/DocFX-docs-512BD4?logo=dotnet&logoColor=white&labelColor=222222&style=flat-square)](https://techouse.github.io/qs-net/)
@@ -320,6 +320,11 @@ Qs.Decode("foo[bar][baz]=foobarbaz");
 // => { "foo": { "bar": { "baz": "foobarbaz" } } }
 ```
 
+`Qs.Decode` also accepts an `IDictionary` or key/value pairs whose values are
+already structured. It copies the dictionaries and sequences it is given before
+merging them, so the caller's containers are never modified; shared values and
+cycles are kept within the copy.
+
 ### Depth (default: 5)
 
 Beyond the configured depth, remaining bracket content is kept as literal text:
@@ -377,6 +382,10 @@ Qs.Decode(
 );
 // => { "name.obj": { "first": "John", "last": "Doe" } }
 ```
+
+Dots are converted before `Depth` applies, so `Depth = 0` keeps `a.b` as the
+single key `a[b]`. A dot directly before `[` stays part of the key:
+`a.[b]=x` decodes to `{ "a.": { "b": "x" } }`.
 
 ### Empty lists
 
@@ -450,6 +459,11 @@ Qs.Decode(
 );
 // => { "a": "☺" }
 ```
+
+As in `qs` 6.17.1, only decimal references are interpreted (`&#x41;` stays
+literal), code points above `U+FFFF` become surrogate pairs, and each value of a
+comma-split list is interpreted on its own. A reference above `U+10FFFF` stays
+literal instead of wrapping around (Decision D4).
 
 ### Lists
 
@@ -706,7 +720,8 @@ Qs.Encode(
 ```
 
 With `EncodeDotInKeys = true`, a function filter receives the dot-escaped
-top-level prefix (for example `name%2Eobj`), matching Node `qs` 6.16.
+top-level prefix (for example `name%2Eobj`), matching Node `qs` 6.17. Dots are
+encoded once per key, so the separators between nested keys stay literal.
 
 Allow empty lists:
 
@@ -951,7 +966,16 @@ Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c" }, new EncodeOptions {
 
 Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c" }, new EncodeOptions { Format = Format.Rfc1738 });
 // => "a=b+c"
+
+Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c*~" }, new EncodeOptions { Format = Format.Whatwg });
+// => "a=b+c*%7E"
 ```
+
+`Format.Whatwg` follows the WHATWG `application/x-www-form-urlencoded` serializer
+used by `URLSearchParams`: spaces become `+`, `*` stays as it is, and `~`, `(`
+and `)` are percent-encoded. Output matches `URLSearchParams` only with the
+default UTF-8 charset; with Latin-1, QsNet (like Node `qs`) escapes characters
+its own way, so `{ a: "é@/" }` becomes `a=%E9@/`.
 
 ---
 
@@ -963,6 +987,45 @@ Qs.Encode(new Dictionary<string, object?> { ["a"] = "b c" }, new EncodeOptions {
   fully trust the source.
 - **Interop:** Exposes knobs similar to qs (filters, sorters, custom encoders/decoders) to make migrations
   straightforward.
+
+### Node `qs` v6.17.1 parity and intentional divergences
+
+QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared with the sibling ports:
+
+- **Safe list-index cap (`2^53 - 1`, Decision D9):** a numeric key is recognized as a canonical list index only if it
+  is an ASCII decimal without leading zeros up to `9007199254740991`. Larger numeric-looking input keys stay ordinary
+  string keys instead of reproducing JavaScript's precision-loss overwrites at `2^53`. Overflow and conflict indices
+  generated past that point (`a[9007199254740991]=x&a=y` appends at `9007199254740992`) use checked 64-bit arithmetic
+  and skip keys that are already taken. When a value is put in front of an overflow map, only those indices move up
+  by one; other keys such as `01` keep their name, where Node `qs` passes every key through `parseInt` (`01` becomes
+  `2`, a non-numeric key becomes `NaN`).
+- **Numeric entities above `U+10FFFF` (Decision D4):** stay literal instead of wrapping around.
+- **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
+  already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after
+  v6.17.1.
+- **Structured `X[]` list lengths (Decision D10):** with `ThrowOnLimitExceeded = true`, a structured key such as
+  `0[]` counts the length of the list (or the UTF-16 length of the string) at that index of a list value; dictionary
+  `length` keys and JavaScript `Array.prototype` members are not treated as lengths.
+- **`SkipNulls` and empty strings:** like the Kotlin, Dart, and Python ports, `SkipNulls = true` also omits keys
+  whose value is an empty string (`{ a: "", b: 1 }` encodes as `b=1`; Node `qs` writes `a=&b=1`). This predates
+  v6.17.1 and is unchanged.
+
+These .NET-specific differences also predate v6.17.1 and are unchanged:
+
+- **Keys named like JavaScript prototype members** (`toString`, `hasOwnProperty`, ...) are ordinary keys.
+  `a[toString]=x&a[0]=y` decodes to `{ "a": { "toString": "x", "0": "y" } }`; Node `qs` drops the key unless
+  `allowPrototypes` is set and returns `{ a: ["y"] }`.
+- **Encoding keeps a dictionary's own key order.** `{ "1": "y", "0": "x" }` encodes as `1=y&0=x`; a JavaScript object
+  lists array-index keys first, so Node `qs` writes `0=x&1=y`. Set `Sort` to choose an order.
+- **`Dictionary<string, object?>` input is a key/value sequence.** Its keys are percent-decoded and keys that decode
+  to the same name are combined, as for any `IEnumerable<KeyValuePair<string?, object?>>`: `{ "a": "one", "%61":
+  "two" }` decodes to `{ "a": ["one", "two"] }`. Other `IDictionary` types are taken as structured input, keys
+  unchanged, like a JavaScript object passed to Node `qs`.
+- **Numbers are formatted by .NET** when encoding (`1E+20`, where JavaScript writes `100000000000000000000`).
+
+A list a custom decoder returns for several keys is compacted once for all of them: when a sparse index is merged
+into it, every key sees the compacted list, where Node `qs` compacts only the first place it reaches and leaves the
+hole in the others.
 
 ---
 

@@ -24,7 +24,16 @@ public enum Format
     /// <summary>
     ///     RFC 1738 format https://datatracker.ietf.org/doc/html/rfc1738
     /// </summary>
-    Rfc1738
+    Rfc1738,
+
+    /// <summary>
+    ///     WHATWG <c>application/x-www-form-urlencoded</c> format, matching <c>URLSearchParams</c> with UTF-8
+    ///     https://url.spec.whatwg.org/#concept-urlencoded-serializer
+    /// </summary>
+    /// <remarks>
+    ///     Spaces become <c>+</c>, <c>*</c> stays literal, and <c>~</c> is percent-encoded.
+    /// </remarks>
+    Whatwg
 }
 
 /// <summary>
@@ -42,6 +51,7 @@ public static class FormatExtensions
         {
             Format.Rfc3986 => value => value,
             Format.Rfc1738 => value => value.Replace("%20", "+"),
+            Format.Whatwg => value => value.Replace("%20", "+"),
             _ => throw new ArgumentOutOfRangeException(nameof(format))
         };
 }

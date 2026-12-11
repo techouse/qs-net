@@ -27,30 +27,24 @@ internal static class Decoder
     /// </summary>
     /// <param name="e">The encoding to inspect.</param>
     /// <returns><see langword="true" /> when the encoding is Latin-1; otherwise <see langword="false" />.</returns>
-    private static bool IsLatin1(Encoding e) =>
-#if NETSTANDARD2_0
-        e is { CodePage: 28591 };
-#else
-        Equals(e, Encoding.Latin1);
-#endif
+    private static bool IsLatin1(Encoding e) => e.CodePage == 28591;
 
 
     /// <summary>
-    ///     Parses a list value from a string or any other type, applying the options provided.
+    ///     Splits a comma-separated value when <see cref="DecodeOptions.Comma" /> is on, and otherwise applies the
+    ///     strict list-limit check for a value about to be appended to an existing list.
     /// </summary>
-    /// <param name="value">The value to parse, which can be a string or any other type.</param>
+    /// <param name="value">The raw value, which can be a string or, for structured input, any other value.</param>
     /// <param name="options">The decoding options that affect how the value is parsed.</param>
-    /// <param name="currentListLength">The current length of the list being parsed, used for limit checks.</param>
-    /// <param name="isFlatListValue">Whether this value is a flat comma list rather than a bracket-array group.</param>
-    /// <returns>The parsed value, which may be a List or the original value if no parsing is needed.</returns>
-    private static object? ParseListValue(
-        object? value,
-        DecodeOptions options,
-        int currentListLength,
-        bool isFlatListValue = true
-    )
+    /// <param name="currentListLength">The length of the list the value will be appended to, or 0.</param>
+    /// <returns>The split list, or the original value.</returns>
+    /// <remarks>
+    ///     Like qs 6.17.1 <c>parseArrayValue</c>, the split list is never converted to an overflow map here; callers
+    ///     apply the list limit after decoding the elements.
+    /// </remarks>
+    private static object? ParseListValue(object? value, DecodeOptions options, int currentListLength)
     {
-        if (value is string str && options.Comma && str.Length != 0)
+        if (value is string { Length: > 0 } str && options.Comma)
         {
             var idx = str.IndexOf(',');
             if (idx >= 0)
@@ -84,17 +78,12 @@ internal static class Decoder
                     idx = str.IndexOf(',', start);
                 }
 
-                if (
-                    isFlatListValue
-                    && list.Count > options.ListLimit
-                )
-                    return Utils.MarkListOverflow(list);
-
                 return list;
             }
         }
 
-        if (options.ThrowOnLimitExceeded && currentListLength >= options.ListLimit)
+        // Only a value that joins a non-empty list can exceed the limit.
+        if (options.ThrowOnLimitExceeded && currentListLength > 0 && currentListLength >= options.ListLimit)
             throw Utils.CreateListLimitExceededException(options.ListLimit);
 
         return value;
@@ -159,6 +148,7 @@ internal static class Decoder
 
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
+        var decodedContainer = false;
 
         for (var i = 0; i < parts.Count; i++)
         {
@@ -205,64 +195,51 @@ internal static class Decoder
                 break;
             }
 
+            // `[]` belongs to the key, so look for it at the split point.
             var isBracketArrayKey = pos != -1 && rawKey.EndsWith("[]", StringComparison.Ordinal);
             var hadExisting = obj.TryGetValue(key, out var existingVal);
             if (pos == -1)
                 value = options.StrictNullHandling ? null : "";
             else
             {
-                // Only count existing when combining; Last/First do not increase length.
-                var currentLength = 0;
-                if (hadExisting && (options.Duplicates == Duplicates.Combine || isBracketArrayKey))
-                    if (existingVal is IList<object?> l) currentLength = l.Count;
-                    else if (!Utils.IsEmpty(existingVal)) currentLength = 1;
+                // Only a list being combined into counts; Last/First do not grow it.
+                // Like qs `isArray(obj[key]) ? obj[key].length : 0`, for a list of any element type.
+                var currentLength =
+                    existingVal is IList existingList and not byte[]
+                    && (options.Duplicates == Duplicates.Combine || isBracketArrayKey)
+                        ? existingList.Count
+                        : 0;
 
-                object? parsedValue;
 #if NETSTANDARD2_0
-                parsedValue = ParseListValue(part.Substring(pos + 1), options, currentLength, !isBracketArrayKey);
+                var parsedValue = ParseListValue(part.Substring(pos + 1), options, currentLength);
 #else
-                parsedValue = ParseListValue(part[(pos + 1)..], options, currentLength, !isBracketArrayKey);
+                var parsedValue = ParseListValue(part[(pos + 1)..], options, currentLength);
 #endif
-                switch (parsedValue)
+                if (parsedValue is List<object?> parsedList)
                 {
-                    // ParseListValue uses Undefined.Instance as a drop sentinel when non-throw list capacity is exhausted.
-                    case Undefined:
-                        continue;
-                    case IList<object?> parsedList:
-                        var decodedList = new List<object?>(parsedList.Count);
-                        for (var listIndex = 0; listIndex < parsedList.Count; listIndex++)
-                            decodedList.Add(options.DecodeValue(parsedList[listIndex] as string, charset));
-                        value = decodedList;
-                        break;
-                    case IDictionary parsedMap:
-                        var decodedMap = new Dictionary<object, object?>(parsedMap.Count);
-                        foreach (DictionaryEntry entry in parsedMap)
-                            decodedMap[entry.Key] = options.DecodeValue(entry.Value as string, charset);
-                        if (Utils.IsOverflow(parsedMap))
-                            Utils.MarkOverflow(decodedMap, GetMaxIndex(decodedMap));
-                        value = decodedMap;
-                        break;
-                    default:
-                        value = options.DecodeValue(parsedValue as string, charset);
-                        break;
+                    for (var listIndex = 0; listIndex < parsedList.Count; listIndex++)
+                        parsedList[listIndex] = DecodeValue(parsedList[listIndex] as string, charset, options, ref decodedContainer);
+                    value = parsedList;
                 }
+                else
+                    value = DecodeValue(parsedValue as string, charset, options, ref decodedContainer);
             }
 
-            if (
-                value != null
-                && !Utils.IsEmpty(value)
-                && options.InterpretNumericEntities
-                && isLatin1
-            )
-            {
-                var tmpStr = value is IEnumerable enumerable and not string
-                    ? JoinAsCommaSeparatedStrings(enumerable)
-                    : value.ToString() ?? string.Empty;
-                value = Utils.InterpretNumericEntities(tmpStr);
-            }
+            // qs `maybeMap` maps over any array, including one of another list type a custom decoder returned.
+            // A byte[] is one scalar value, as in Utils.IsListLike.
+            if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
+                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values)
+                    : InterpretNumericEntitiesIn(value);
 
-            if (isBracketArrayKey)
-                value = value is IEnumerable and not string ? new List<object?> { value } : value;
+            // Like qs `isArray(val) ? [val] : val`: a list (including one a custom decoder returned, of any list
+            // type, or a set) stays one element of the `[]` list instead of being spread into it.
+            if (isBracketArrayKey && Utils.IsListLike(value))
+                value = new List<object?> { value };
+
+            // A comma list longer than the limit, or any list a custom decoder returned in comma mode, becomes an
+            // overflow map (or throws), like qs `combine([], val)`, which copies the elements.
+            if (options.Comma && value is IList { Count: var count } longList and not byte[] && count > options.ListLimit)
+                value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
 
             if (hadExisting)
                 switch (options.Duplicates)
@@ -284,6 +261,10 @@ internal static class Decoder
                 obj[key] = value;
         }
 
+        // Parsing reads decoder results through live references, as qs does; merging is what updates
+        // containers, so copy them once, before merging, with what the decoder left in them.
+        if (decodedContainer)
+            CopyDecoderResults(obj);
         return obj;
     }
 
@@ -343,15 +324,62 @@ internal static class Decoder
         return count;
     }
 
-    private static int GetMaxIndex(IDictionary map)
+    /// <summary>
+    ///     Decodes a value token and notes whether a custom decoder returned a container.
+    /// </summary>
+    private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref bool decodedContainer)
     {
-        var max = -1;
-        foreach (DictionaryEntry entry in map)
-            if (int.TryParse(entry.Key?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx)
-                && idx > max)
-                max = idx;
-        return max;
+        var decoded = options.DecodeValue(token, charset);
+        if (decoded is IDictionary || Utils.IsListLike(decoded))
+            decodedContainer = true;
+        return decoded;
     }
+
+    /// <summary>
+    ///     Copies every parsed value, so merging never updates a container a custom decoder returned. One copier
+    ///     serves the whole query, so a container returned for several tokens stays shared, and each one is read
+    ///     once, with its final contents.
+    /// </summary>
+    private static void CopyDecoderResults(Dictionary<string, object?> obj)
+    {
+        var copier = new InputCopier(decoderResults: true);
+        foreach (var key in new List<string>(obj.Keys))
+            obj[key] = copier.Copy(obj[key]);
+    }
+
+    /// <summary>
+    ///     Interprets numeric entities in each element into a new list, like qs <c>utils.maybeMap</c>. A list a
+    ///     custom decoder returned for several tokens is shared, so it must not be rewritten in place.
+    /// </summary>
+    private static List<object?> InterpretNumericEntitiesInList(IList values)
+    {
+        var interpreted = new List<object?>(values.Count);
+        foreach (var value in values)
+            interpreted.Add(InterpretNumericEntitiesIn(value));
+        return interpreted;
+    }
+
+    private static List<object?> ToObjectList(IList values)
+    {
+        if (values is List<object?> list)
+            return list;
+
+        var copy = new List<object?>(values.Count);
+        foreach (var value in values)
+            copy.Add(value);
+        return copy;
+    }
+
+    /// <summary>
+    ///     Applies <see cref="Utils.InterpretNumericEntities" /> to the JavaScript string form of a truthy value,
+    ///     like qs <c>value ? interpretNumericEntities(String(value)) : value</c>; a nested list is joined with
+    ///     commas first.
+    /// </summary>
+    // qs applies String(): a byte[] joins its numbers like a Uint8Array, as QsNet did before.
+    private static object? InterpretNumericEntitiesIn(object? value) =>
+        Utils.IsFalsy(value)
+            ? value
+            : Utils.InterpretNumericEntities(value is byte[] bytes ? string.Join(",", bytes) : Utils.ToJsString(value));
 
     private static List<string> CollectNonEmptyEnumerableParts(IEnumerable<string> parts)
     {
@@ -410,59 +438,7 @@ internal static class Decoder
         bool valuesParsed
     )
     {
-        var currentListLength = 0;
-        if (
-#if NETSTANDARD2_0
-                chain[chain.Count - 1] == "[]"
-#else
-                chain[^1] == "[]"
-#endif
-            )
-            // Look only at the immediate parent segment, e.g. "[0]" in ["a", "[0]", "[]"]
-            if (chain.Count > 1)
-            {
-                string? parentSeg;
-#if NETSTANDARD2_0
-                parentSeg = chain[chain.Count - 2];
-                if (parentSeg.Length >= 2 && parentSeg[0] == '[' && parentSeg[parentSeg.Length - 1] == ']')
-#else
-                parentSeg = chain[^2];
-                if (parentSeg is ['[', _, ..] && parentSeg[^1] == ']')
-#endif
-                {
-#if NETSTANDARD2_0
-                    var idxStr = parentSeg.Substring(1, parentSeg.Length - 2);
-#else
-                    var idxStr = parentSeg[1..^1];
-#endif
-                    if (int.TryParse(idxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parentIndex)
-                        && value is IList<object?> incomingList
-                        && parentIndex >= 0
-                        && parentIndex < incomingList.Count)
-                        currentListLength = (incomingList[parentIndex] as IList<object?>)?.Count ?? 0;
-                }
-            }
-
-        var leaf = valuesParsed ? value : ParseListValue(value, options, currentListLength);
-
-        if (
-            leaf is IDictionary id and not Dictionary<object, object?>
-            && (valuesParsed || id is not Dictionary<string, object?>)
-        )
-        {
-            // Preserve identity for self-referencing maps
-            var selfRef = false;
-            if (id is Dictionary<string, object?> strDict)
-                foreach (var k in strDict.Keys)
-                    if (ReferenceEquals(strDict[k], strDict))
-                    {
-                        selfRef = true;
-                        break;
-                    }
-
-            if (!selfRef)
-                leaf = Utils.ToObjectKeyedDictionary(id);
-        }
+        var leaf = valuesParsed ? value : ParseListValue(value, options, StructuredListLength(chain, value));
 
         for (var i = chain.Count - 1; i >= 0; i--)
         {
@@ -509,45 +485,69 @@ internal static class Decoder
                     : cleanRoot;
 #endif
 
-                // Bracketed numeric like "[1]"?
-                var isPureNumeric =
-                    int.TryParse(decodedRoot, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx) &&
-                    !string.IsNullOrEmpty(decodedRoot);
-                var isBracketedNumeric =
-                    isPureNumeric && root != decodedRoot && idx.ToString(CultureInfo.InvariantCulture) == decodedRoot;
+                // A bracketed canonical index like "[1]" addresses a list element.
+                var index = -1L;
+                var isListIndex =
+                    options.ParseLists
+                    && root != decodedRoot
+                    && Utils.TryParseCanonicalIndex(decodedRoot, out index);
 
-                if (!options.ParseLists)
-                    obj = new Dictionary<object, object?> { [decodedRoot] = leaf };
+                if (!options.ParseLists && decodedRoot.Length == 0)
+                    obj = new Dictionary<object, object?> { ["0"] = leaf };
+                else if (isListIndex && index < options.ListLimit)
+                {
+                    // Build a sparse list up to index; Undefined marks the holes.
+                    var size = (int)index + 1;
+                    var list = new List<object?>(size);
+                    for (var j = 0; j < size; j++)
+                        list.Add(j == index ? leaf : Undefined.Instance);
+                    obj = list;
+                }
+                else if (isListIndex && options.ThrowOnLimitExceeded)
+                    throw Utils.CreateListLimitExceededException(options.ListLimit);
+                else if (isListIndex)
+                    obj = Utils.MarkOverflow(new Dictionary<object, object?> { [decodedRoot] = leaf }, index);
                 else
-                    switch (isBracketedNumeric)
-                    {
-                        case true when idx >= 0 && idx < options.ListLimit:
-                            // Build a list up to idx.
-                            var list = new List<object?>(idx + 1);
-                            for (var j = 0; j <= idx; j++)
-                                list.Add(j == idx ? leaf : Undefined.Instance);
-                            obj = list;
-                            break;
-                        case true when idx >= 0 && options.ThrowOnLimitExceeded:
-                            throw Utils.CreateListLimitExceededException(options.ListLimit);
-                        case true:
-                            // Not a list (e.g., idx > ListLimit) → map with the string key (e.g., "2", "99999999")
-                            obj = Utils.MarkOverflow(
-                                new Dictionary<object, object?> { [decodedRoot] = leaf },
-                                idx
-                            );
-                            break;
-                        default:
-                            // Non-numeric or non-bracketed → map with string key
-                            obj = new Dictionary<object, object?> { [decodedRoot] = leaf };
-                            break;
-                    }
+                    obj = new Dictionary<object, object?> { [decodedRoot] = leaf };
             }
 
             leaf = obj;
         }
 
         return leaf;
+    }
+
+    /// <summary>
+    ///     The length of the existing list a structured <c>X[]</c> value joins, for the strict list-limit check
+    ///     (Decision D10).
+    /// </summary>
+    /// <remarks>
+    ///     qs 6.17.1 reads <c>val[chain.slice(0, -1).join('')].length</c> when the value is an array. Only a
+    ///     canonical index into the list is honoured: a list element counts its elements, including holes, and a
+    ///     string element counts its UTF-16 code units, the way a JavaScript <c>length</c> would. Anything else
+    ///     counts as 0.
+    /// </remarks>
+    private static int StructuredListLength(List<string> chain, object? value)
+    {
+        if (chain.Count < 2 || value is not IList<object?> list ||
+#if NETSTANDARD2_0
+            chain[chain.Count - 1] != "[]"
+#else
+            chain[^1] != "[]"
+#endif
+           )
+            return 0;
+
+        var parentKey = chain.Count == 2 ? chain[0] : string.Concat(chain.GetRange(0, chain.Count - 1));
+        if (!Utils.TryParseCanonicalIndex(parentKey, out var index) || index >= list.Count)
+            return 0;
+
+        return list[(int)index] switch
+        {
+            IList<object?> element => element.Count,
+            string s => s.Length,
+            _ => 0
+        };
     }
 
     /// <summary>
@@ -587,7 +587,7 @@ internal static class Decoder
     ///     "a[.].c"          -> remains "a[.][c]" (dot inside brackets is preserved)
     ///     - double dots: the first dot is preserved literally ("a..b" → "a.[b]")
     ///     - trailing dot: preserved literally ("a." → "a.")
-    ///     - ".[" degenerate: the dot is skipped ("a.[b]" → "a[b]")
+    ///     - ".[": the dot is preserved literally ("a.[b]" → "a.[b]")
     /// </summary>
     private static string DotToBracketTopLevel(string key)
     {
@@ -620,13 +620,8 @@ internal static class Decoder
                     var hasNext = i + 1 < key.Length;
                     var nextCh = hasNext ? key[i + 1] : '\0';
 
-                    if (nextCh == '[')
-                    {
-                        // Degenerate ".[" → skip the dot so "a.[b]" behaves like "a[b]".
-                        // Do nothing here; the next loop iteration will see '['.
-                    }
-                    else if (!hasNext || nextCh == '.')
-                        // Trailing dot, or first of a double dot: preserve the literal dot.
+                    if (!hasNext || nextCh is '.' or '[')
+                        // Trailing dot, first of a double dot, or a dot before '[': preserve the literal dot.
                         sb.Append('.');
                     else
                     {
@@ -664,28 +659,25 @@ internal static class Decoder
         bool strictDepth
     )
     {
-        // Depth 0 semantics: use the original key as a single segment; never throw.
-        if (maxDepth <= 0)
-            return [originalKey];
-
-        // Apply dot→bracket *before* splitting (only when depth > 0).
         var key = allowDots ? DotToBracketTopLevel(originalKey) : originalKey;
+
+        // Depth 0 keeps the whole (dot-converted) key as one segment and never throws.
+        if (maxDepth <= 0)
+            return [key];
 
         var segments = new List<string>();
 
         var first = key.IndexOf('[');
-        string parent;
 #if NETSTANDARD2_0
-        parent = first >= 0 ? key.Substring(0, first) : key;
+        var parent = first >= 0 ? key.Substring(0, first) : key;
 #else
-        parent = first >= 0 ? key[..first] : key;
+        var parent = first >= 0 ? key[..first] : key;
 #endif
-        if (!string.IsNullOrEmpty(parent))
+        if (parent.Length > 0)
             segments.Add(parent);
 
         var open = first;
         var depth = 0;
-        var brokeUnterminated = false;
         while (open >= 0 && depth < maxDepth)
         {
             var level = 1;
@@ -711,9 +703,14 @@ internal static class Decoder
 
             if (close < 0)
             {
-                // Unterminated group: stop collecting; do not treat as strictDepth overflow.
-                brokeUnterminated = true;
-                break;
+                // Unterminated group: wrap the raw remainder in one bracket pair so it stays a single literal
+                // segment ("[[]b" -> "[[[]b]"). This is not a depth overflow, so strictDepth does not apply.
+#if NETSTANDARD2_0
+                segments.Add("[" + key.Substring(open) + "]");
+#else
+                segments.Add("[" + key[open..] + "]");
+#endif
+                return segments;
             }
 #if NETSTANDARD2_0
             segments.Add(key.Substring(open, close + 1 - open)); // balanced group, e.g. "[b[c]]"
@@ -724,39 +721,21 @@ internal static class Decoder
             open = key.IndexOf('[', close + 1);
         }
 
-        // If we broke early (either due to strict depth overflow or unterminated group),
-        // `open` will be >= 0 and points at the next '[' to process. In that case,
-        // treat the remainder starting at `open` as a single opaque segment by wrapping
-        // it in ONE extra pair of brackets (e.g., "[c][d]" → "[[c][d]]", "[b[c" → "[[b[c]").
-        // Important:
-        // - For an unterminated key that *starts* with '[', like "[", "[[", "[hello[",
-        //   return the *entire* original key as a single literal segment to preserve
-        //   existing semantics (qs/Kotlin/C# parity).
-        if (open >= 0)
-        {
-            // Well-formed overflow remainder: still subject to strictDepth
-            if (strictDepth && !brokeUnterminated)
-                throw new InvalidOperationException(
-                    $"Input depth exceeded depth option of {maxDepth} and strictDepth is true"
-                );
-
-            // Unterminated starting bracket (e.g., "[", "[[", "[hello[") → single literal segment.
-            if (brokeUnterminated && first == 0)
-                return [originalKey];
-
-            string remainderFromOpen;
-#if NETSTANDARD2_0
-            remainderFromOpen = key.Substring(open);
-#else
-            remainderFromOpen = key[open..];
-#endif
-
-            // Wrap once: "[b[c" → "[[b[c]" (so downstream unwrapping yields "[b[c")
-            segments.Add("[" + remainderFromOpen + "]");
+        if (open < 0)
+            // qs ignores text after the final balanced bracket group (for example, "a[b]extra").
             return segments;
-        }
 
-        // qs ignores text after the final balanced bracket group (for example, "a[b]extra").
+        if (strictDepth)
+            throw new InvalidOperationException(
+                $"Input depth exceeded depth option of {maxDepth} and strictDepth is true"
+            );
+
+        // Keep the remainder past the depth limit as one segment, wrapped once: "[c][d]" -> "[[c][d]]".
+#if NETSTANDARD2_0
+        segments.Add("[" + key.Substring(open) + "]");
+#else
+        segments.Add("[" + key[open..] + "]");
+#endif
         return segments;
     }
 
@@ -808,36 +787,5 @@ internal static class Decoder
             return true;
 
         return options.StrictNullHandling && leaf == null;
-    }
-
-    /// <summary>
-    ///     Helper for joining IEnumerable as comma-separated strings (avoiding LINQ)
-    /// </summary>
-    /// <param name="enumerable"></param>
-    /// <returns></returns>
-    private static string JoinAsCommaSeparatedStrings(IEnumerable enumerable)
-    {
-        var e = enumerable.GetEnumerator();
-        var sb = new StringBuilder();
-        var hasAny = false;
-        try
-        {
-            while (e.MoveNext())
-            {
-                if (hasAny)
-                    sb.Append(',');
-                else
-                    hasAny = true;
-
-                sb.Append(e.Current);
-            }
-        }
-        finally
-        {
-            if (e is IDisposable d)
-                d.Dispose();
-        }
-
-        return hasAny ? sb.ToString() : string.Empty;
     }
 }

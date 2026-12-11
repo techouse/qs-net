@@ -140,7 +140,7 @@ public sealed class EncodeOptions
     /// <summary>
     ///     The encoding format to use. The default format is Format.Rfc3986 which encodes ' ' to %20
     ///     which is backward compatible. You can also set format to Format.Rfc1738 which encodes ' '
-    ///     to +.
+    ///     to +, or Format.Whatwg which matches URLSearchParams with UTF-8 (' ' to +, '*' kept, '~' encoded).
     /// </summary>
     public Format Format { get; init; } = Format.Rfc3986;
 

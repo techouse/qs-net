@@ -17,23 +17,13 @@ namespace QsNet.Internal;
 /// <summary>
 ///     A collection of utility methods used by the library.
 /// </summary>
-#if NETSTANDARD2_0
-internal static class Utils
-#else
 internal static partial class Utils
-#endif
 {
     /// <summary>
     ///     The maximum length of a segment to encode in a single pass.
     /// </summary>
     private const int SegmentLimit = 1024;
 
-    private sealed class OverflowState
-    {
-        public int MaxIndex { get; set; }
-    }
-
-    private static readonly ConditionalWeakTable<object, OverflowState> OverflowTable = new();
     private static readonly Encoding StrictUtf8Encoding = new UTF8Encoding(false, true);
 
     // Regex for "%XX" percent-encoded bytes.
@@ -71,461 +61,6 @@ internal static partial class Utils
     [GeneratedRegex("%u[0-9a-f]{4}", RegexOptions.IgnoreCase, "en-GB")]
     private static partial Regex MyRegex1();
 #endif
-
-    /// <summary>
-    ///     Merges two objects, where the source object overrides or extends the target.
-    ///     Implemented iteratively to avoid stack overflows on deep structures.
-    /// </summary>
-    /// <param name="target">The target object to merge into.</param>
-    /// <param name="source">The source object to merge from.</param>
-    /// <param name="options">Optional decode options for merging behavior.</param>
-    /// <returns>The merged object.</returns>
-    internal static object? Merge(object? target, object? source, DecodeOptions? options = null)
-    {
-        options ??= new DecodeOptions();
-
-        object? result = null;
-        var stack = new Stack<MergeFrame>();
-        stack.Push(new MergeFrame(target, source, options));
-
-        while (stack.Count > 0)
-        {
-            var frame = stack.Peek();
-
-            switch (frame.Phase)
-            {
-                case MergePhase.Start:
-                    {
-                        var currentTarget = frame.Target;
-                        var currentSource = frame.Source;
-                        var opts = frame.Options;
-
-                        if (currentSource is null)
-                        {
-                            Complete(frame, currentTarget);
-                            continue;
-                        }
-
-                        if (currentSource is not IDictionary sourceMap)
-                            switch (currentTarget)
-                            {
-                                case IEnumerable<object?> targetEnum:
-                                    var targetList = targetEnum as IList<object?> ?? CopyToList(targetEnum);
-
-                                    // Target already has holes -> treat as index map first.
-                                    if (ContainsUndefined(targetList))
-                                    {
-                                        var indexMap = new Dictionary<object, object?>(targetList.Count);
-                                        for (var i = 0; i < targetList.Count; i++)
-                                            indexMap[i] = targetList[i];
-
-                                        if (currentSource is IEnumerable<object?> srcEnum)
-                                        {
-                                            var i = 0;
-                                            foreach (var item in srcEnum)
-                                            {
-                                                if (item is not Undefined)
-                                                    indexMap[i] = item;
-                                                i++;
-                                            }
-                                        }
-                                        else
-                                            indexMap[indexMap.Count] = currentSource;
-
-                                        if (!opts.ParseLists && ContainsUndefined(indexMap.Values))
-                                        {
-                                            var filtered = new Dictionary<object, object?>(indexMap.Count);
-                                            foreach (var kv in indexMap)
-                                                if (kv.Value is not Undefined)
-                                                    filtered[kv.Key] = kv.Value;
-                                            indexMap = filtered;
-                                        }
-
-                                        Complete(
-                                            frame,
-                                            currentTarget is ISet<object?>
-                                                ? new HashSet<object?>(indexMap.Values)
-                                                : EnforceListLimit(CopyToList(indexMap.Values), opts)
-                                        );
-                                        continue;
-                                    }
-
-                                    if (currentSource is IEnumerable<object?> srcIt)
-                                    {
-                                        var srcList = srcIt as IList<object?> ?? CopyToList(srcIt);
-                                        var targetAllMaps = AreAllDictionaryOrUndefined(targetList);
-                                        var srcAllMaps = AreAllDictionaryOrUndefined(srcList);
-
-                                        if (targetAllMaps && srcAllMaps)
-                                        {
-                                            var indexed = new SortedDictionary<int, object?>();
-                                            for (var i = 0; i < targetList.Count; i++)
-                                                indexed[i] = targetList[i];
-
-                                            frame.IndexedTarget = indexed;
-                                            frame.SourceList = srcList;
-                                            frame.ListIndex = 0;
-                                            frame.TargetIsSet = currentTarget is ISet<object?>;
-                                            frame.Phase = MergePhase.ListIter;
-                                            continue;
-                                        }
-
-                                        if (currentTarget is ISet<object?>)
-                                        {
-                                            var set = new HashSet<object?>(targetList);
-                                            foreach (var v in srcList)
-                                                if (v is not Undefined)
-                                                    set.Add(v);
-                                            Complete(frame, set);
-                                            continue;
-                                        }
-
-                                        var res = new List<object?>(targetList.Count + srcList.Count);
-                                        res.AddRange(targetList);
-                                        foreach (var v in srcList)
-                                            if (v is not Undefined)
-                                                res.Add(v);
-
-                                        Complete(frame, EnforceListLimit(res, opts));
-                                        continue;
-                                    }
-
-                                    if (currentTarget is ISet<object?> targetSet)
-                                    {
-                                        var set = new HashSet<object?>(targetSet) { currentSource };
-                                        Complete(frame, set);
-                                        continue;
-                                    }
-
-                                    var appended = new List<object?>(targetList.Count + 1);
-                                    appended.AddRange(targetList);
-                                    appended.Add(currentSource);
-                                    Complete(frame, EnforceListLimit(appended, opts));
-                                    continue;
-
-                                case IDictionary targetMap:
-                                    var mutable = ToDictionary(targetMap);
-                                    var targetMapOverflow = IsOverflow(targetMap);
-                                    if (targetMapOverflow && !ReferenceEquals(mutable, targetMap))
-                                        SetOverflowMaxIndex(mutable, GetOverflowMaxIndex(targetMap));
-
-                                    if (targetMapOverflow)
-                                    {
-                                        var targetMaxIndex = GetOverflowMaxIndex(mutable);
-                                        switch (currentSource)
-                                        {
-                                            case IEnumerable<object?> srcIter:
-                                                var indexedSource = new Dictionary<object, object?>();
-                                                var sourceIndex = 0;
-                                                foreach (var item in srcIter)
-                                                {
-                                                    if (item is not Undefined)
-                                                        indexedSource[
-                                                            sourceIndex.ToString(CultureInfo.InvariantCulture)
-                                                        ] = item;
-                                                    sourceIndex++;
-                                                }
-
-                                                frame.Source = indexedSource;
-                                                continue;
-                                            case Undefined:
-                                                Complete(frame, mutable);
-                                                continue;
-                                        }
-
-                                        var nextIndex = targetMaxIndex + 1;
-                                        mutable[nextIndex.ToString(CultureInfo.InvariantCulture)] = currentSource;
-                                        SetOverflowMaxIndex(mutable, nextIndex);
-                                        Complete(frame, mutable);
-                                        continue;
-                                    }
-
-                                    switch (currentSource)
-                                    {
-                                        case IEnumerable<object?> srcIter:
-                                            var i = 0;
-                                            foreach (var item in srcIter)
-                                            {
-                                                if (item is not Undefined)
-                                                    mutable[i.ToString(CultureInfo.InvariantCulture)] = item;
-                                                i++;
-                                            }
-
-                                            Complete(frame, mutable);
-                                            continue;
-                                        case Undefined:
-                                            Complete(frame, mutable);
-                                            continue;
-                                    }
-
-                                    var k = StringifyKey(currentSource);
-                                    if (k.Length > 0)
-                                    {
-                                        if (opts.StrictMerge)
-                                        {
-                                            Complete(frame, new List<object?> { mutable, currentSource });
-                                            continue;
-                                        }
-
-                                        mutable[k] = true;
-                                    }
-
-                                    Complete(frame, mutable);
-                                    continue;
-
-                                default:
-                                    if (currentSource is not IEnumerable<object?> src2)
-                                    {
-                                        Complete(frame, new List<object?> { currentTarget, currentSource });
-                                        continue;
-                                    }
-
-                                    var list = new List<object?> { currentTarget };
-                                    foreach (var v in src2)
-                                        if (v is not Undefined)
-                                            list.Add(v);
-
-                                    Complete(frame, EnforceListLimit(list, opts));
-                                    continue;
-                            }
-
-                        // Source is a map
-                        var sourceOverflow = IsOverflow(sourceMap);
-                        switch (currentTarget)
-                        {
-                            case IDictionary tmap:
-                                {
-                                    var mergeTarget = ToDictionary(tmap);
-                                    var targetOverflow = IsOverflow(tmap);
-
-                                    if (targetOverflow && !ReferenceEquals(mergeTarget, tmap))
-                                        SetOverflowMaxIndex(mergeTarget, GetOverflowMaxIndex(tmap));
-
-                                    frame.MergeTarget = mergeTarget;
-                                    frame.TrackOverflow = targetOverflow || sourceOverflow;
-                                    frame.MaxIndex = targetOverflow ? GetOverflowMaxIndex(mergeTarget) : -1;
-
-                                    if (frame.TrackOverflow)
-                                    {
-                                        if (!targetOverflow)
-                                            frame.MaxIndex = Math.Max(frame.MaxIndex, GetMaxIndexFromMap(mergeTarget));
-                                        if (sourceOverflow)
-                                            frame.MaxIndex = Math.Max(frame.MaxIndex, GetOverflowMaxIndex(sourceMap));
-                                    }
-
-                                    break;
-                                }
-
-                            case IEnumerable<object?> tEnum:
-                                {
-                                    var mergeTarget = new Dictionary<object, object?>();
-                                    var i = 0;
-                                    foreach (var v in tEnum)
-                                    {
-                                        if (v is not Undefined)
-                                            mergeTarget[i.ToString(CultureInfo.InvariantCulture)] = v;
-                                        i++;
-                                    }
-
-                                    frame.MergeTarget = mergeTarget;
-                                    frame.TrackOverflow = sourceOverflow;
-                                    frame.MaxIndex = i > 0 ? i - 1 : -1;
-                                    if (frame.TrackOverflow)
-                                        frame.MaxIndex = Math.Max(frame.MaxIndex, GetOverflowMaxIndex(sourceMap));
-
-                                    break;
-                                }
-
-                            default:
-                                if (currentTarget is null or Undefined)
-                                {
-                                    var normalized = NormalizeForTarget(sourceMap);
-                                    if (sourceOverflow && normalized is IDictionary normalizedMap)
-                                        SetOverflowMaxIndex(normalizedMap, GetOverflowMaxIndex(sourceMap));
-                                    Complete(frame, normalized);
-                                    continue;
-                                }
-
-                                if (sourceOverflow)
-                                {
-                                    var overflowShifted = new Dictionary<object, object?>(sourceMap.Count + 1)
-                                    {
-                                        ["0"] = currentTarget
-                                    };
-                                    foreach (DictionaryEntry entry in sourceMap)
-                                        if (TryGetArrayIndex(entry.Key, out var idx))
-                                            overflowShifted[(idx + 1).ToString(CultureInfo.InvariantCulture)] = entry.Value;
-                                        else
-                                            overflowShifted[entry.Key] = entry.Value;
-
-                                    var sourceMaxIndex = GetOverflowMaxIndex(sourceMap);
-                                    SetOverflowMaxIndex(
-                                        overflowShifted,
-                                        sourceMaxIndex >= 0 ? sourceMaxIndex + 1 : 0
-                                    );
-                                    Complete(frame, overflowShifted);
-                                    continue;
-                                }
-
-                                Complete(
-                                    frame,
-                                    EnforceListLimit(
-                                        [currentTarget, ToObjectKeyedDictionary(sourceMap)],
-                                        opts
-                                    )
-                                );
-                                continue;
-                        }
-
-                        var entries = new List<KeyValuePair<object, object?>>(sourceMap.Count);
-                        foreach (DictionaryEntry entry in sourceMap)
-                            entries.Add(new KeyValuePair<object, object?>(entry.Key, entry.Value));
-
-                        frame.SourceEntries = entries;
-                        frame.EntryIndex = 0;
-                        frame.Phase = MergePhase.MapIter;
-                        break;
-                    }
-                case MergePhase.MapIter:
-                    {
-                        var mergeTarget = frame.MergeTarget!;
-                        var entries = frame.SourceEntries!;
-
-                        if (frame.EntryIndex >= entries.Count)
-                        {
-                            if (frame.TrackOverflow)
-                                SetOverflowMaxIndex(mergeTarget, frame.MaxIndex);
-
-                            Complete(frame, mergeTarget);
-                            continue;
-                        }
-
-                        var entry = entries[frame.EntryIndex++];
-                        var key = entry.Key;
-                        var value = entry.Value;
-
-                        if (frame.TrackOverflow && TryGetArrayIndex(key, out var idx) && idx > frame.MaxIndex)
-                            frame.MaxIndex = idx;
-
-                        if (mergeTarget.TryGetValue(key, out var existing))
-                        {
-                            // Defer nested merge and write-back to completion; this avoids per-node closure allocations.
-                            stack.Push(new MergeFrame(existing, value, frame.Options, frame, key));
-                            continue;
-                        }
-
-                        mergeTarget[key] = value;
-                        break;
-                    }
-                case MergePhase.ListIter:
-                    {
-                        var indexed = frame.IndexedTarget!;
-                        var sourceList = frame.SourceList!;
-
-                        if (frame.ListIndex >= sourceList.Count)
-                        {
-                            if (!frame.Options.ParseLists && ContainsUndefined(indexed.Values))
-                            {
-                                var normalized = new Dictionary<string, object?>();
-                                foreach (var kv in indexed)
-                                    if (kv.Value is not Undefined)
-                                        normalized[kv.Key.ToString(CultureInfo.InvariantCulture)] = kv.Value;
-
-                                Complete(frame, normalized);
-                                continue;
-                            }
-
-                            Complete(
-                                frame,
-                                frame.TargetIsSet
-                                    ? new HashSet<object?>(indexed.Values)
-                                    : EnforceListLimit(CopyToList(indexed.Values), frame.Options)
-                            );
-                            continue;
-                        }
-
-                        var index = frame.ListIndex++;
-                        var item = sourceList[index];
-
-                        if (indexed.TryGetValue(index, out var childTarget))
-                        {
-                            if (item is Undefined)
-                                continue;
-
-                            // Child frame records parent/index so completion can assign back without callbacks.
-                            stack.Push(new MergeFrame(childTarget, item, frame.Options, frame, index));
-                            continue;
-                        }
-
-                        indexed[index] = item;
-                        break;
-                    }
-                default:
-                    throw new InvalidOperationException("Unknown merge phase.");
-            }
-        }
-
-        return result;
-
-        void Complete(MergeFrame frame, object? value)
-        {
-            stack.Pop();
-            switch (frame.Assignment)
-            {
-                case MergeAssignment.Root:
-                    result = value;
-                    break;
-                case MergeAssignment.MapKey:
-                    frame.Parent!.MergeTarget![frame.AssignmentKey!] = value;
-                    break;
-                case MergeAssignment.ListIndex:
-                    frame.Parent!.IndexedTarget![frame.AssignmentIndex] = value;
-                    break;
-                default:
-                    throw new InvalidOperationException("Unknown merge assignment.");
-            }
-        }
-    }
-
-    /// <summary>
-    ///     Checks whether a sequence contains any <see cref="Undefined" /> sentinel values.
-    /// </summary>
-    /// <param name="source">The sequence to inspect.</param>
-    /// <returns><see langword="true" /> when an undefined sentinel is present.</returns>
-    private static bool ContainsUndefined(IEnumerable<object?> source)
-    {
-        foreach (var item in source)
-            if (item is Undefined)
-                return true;
-
-        return false;
-    }
-
-    /// <summary>
-    ///     Checks whether all list elements are dictionaries or undefined sentinels.
-    /// </summary>
-    /// <param name="source">The list to inspect.</param>
-    /// <returns>
-    ///     <see langword="true" /> when every element is <see cref="IDictionary" /> or <see cref="Undefined" />.
-    /// </returns>
-    private static bool AreAllDictionaryOrUndefined(IList<object?> source)
-    {
-        for (var i = 0; i < source.Count; i++)
-        {
-            var value = source[i];
-            if (value is not IDictionary and not Undefined)
-                return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    ///     Materializes an enumerable sequence into a list.
-    /// </summary>
-    /// <param name="source">Source sequence to copy.</param>
-    /// <returns>A list containing all elements from <paramref name="source" />.</returns>
-    private static List<object?> CopyToList(IEnumerable<object?> source) => [.. source];
 
     /// <summary>
     ///     A C# representation of the deprecated JavaScript escape function.
@@ -644,14 +179,16 @@ internal static partial class Utils
         format ??= Format.Rfc3986;
         var fmt = format.GetValueOrDefault();
 
-        // These cannot be encoded
-        if (value is (IEnumerable and not string and not byte[]) or Undefined)
+        if (value is Undefined)
             return string.Empty;
 
+        // Like qs utils.encode, which applies String() first: maps become "[object Object]" and sequences are
+        // joined with commas.
         var str = value switch
         {
             bool boolean => boolean ? "true" : "false",
             byte[] bytes => encoding.GetString(bytes),
+            IEnumerable and not string => ToJsString(value),
             _ => value?.ToString()
         };
 
@@ -662,10 +199,12 @@ internal static partial class Utils
 
         if (encoding.CodePage == 28591)
         {
+            // JavaScript's escape() ignores the output format, so parentheses are escaped in every format.
+            // It also leaves '+' untouched, but a literal '+' decodes back to a space, so encode it as %2B.
 #pragma warning disable CS0618 // Type or member is obsolete
-            return MyRegex1()
+            var latin1 = MyRegex1()
                 .Replace(
-                    Escape(str!, fmt),
+                    Escape(str!),
                     match =>
                     {
 #if NETSTANDARD2_0
@@ -678,6 +217,11 @@ internal static partial class Utils
                     }
                 );
 #pragma warning restore CS0618 // Type or member is obsolete
+#if NETSTANDARD2_0
+            return latin1.IndexOf('+') < 0 ? latin1 : latin1.Replace("+", "%2B");
+#else
+            return latin1.Contains('+') ? latin1.Replace("+", "%2B", StringComparison.Ordinal) : latin1;
+#endif
         }
 
         var buffer = new StringBuilder();
@@ -707,11 +251,13 @@ internal static partial class Utils
 
                 switch (c)
                 {
-                    case 0x2D or 0x2E or 0x5F or 0x7E:
+                    case 0x2D or 0x2E or 0x5F:
+                    case 0x7E when fmt != Format.Whatwg:
                     case >= 0x30 and <= 0x39:
                     case >= 0x41 and <= 0x5A:
                     case >= 0x61 and <= 0x7A:
                     case 0x28 or 0x29 when fmt == Format.Rfc1738:
+                    case 0x2A when fmt == Format.Whatwg:
                         buffer.Append(segment[i]);
                         i++;
                         continue;
@@ -736,13 +282,11 @@ internal static partial class Utils
                         continue;
                 }
 
-                // 4 bytes (surrogate pair) – only if valid pair; otherwise treat as 3-byte fallback
+                // 4 bytes (surrogate pair) – only for a valid pair
                 if (i + 1 >= segment.Length || !char.IsSurrogatePair(segment[i], segment[i + 1]))
                 {
-                    // Fallback: percent-encode the single surrogate code unit to remain lossless
-                    buffer.Append(HexTable.Table[0xE0 | (c >> 12)]);
-                    buffer.Append(HexTable.Table[0x80 | ((c >> 6) & 0x3F)]);
-                    buffer.Append(HexTable.Table[0x80 | (c & 0x3F)]);
+                    // A lone surrogate has no UTF-8 encoding; like URLSearchParams and TextEncoder, emit U+FFFD.
+                    buffer.Append("%EF%BF%BD");
                     i++;
                     continue;
                 }
@@ -949,6 +493,9 @@ internal static partial class Utils
                                 case List<object?> l when visited.Add(l):
                                     stack.Push(l);
                                     break;
+                                case HashSet<object?> hs when visited.Add(hs):
+                                    stack.Push(hs);
+                                    break;
                                 case IDictionary id:
                                     {
                                         if (convertedMaps.TryGetValue(id, out var cached))
@@ -993,6 +540,9 @@ internal static partial class Utils
                                 case List<object?> l when visited.Add(l):
                                     stack.Push(l);
                                     break;
+                                case HashSet<object?> hs when visited.Add(hs):
+                                    stack.Push(hs);
+                                    break;
                                 case IDictionary id:
                                     if (convertedMaps.TryGetValue(id, out var cached))
                                     {
@@ -1015,6 +565,14 @@ internal static partial class Utils
                         break;
                     }
 
+                case HashSet<object?> set:
+                    // Sets hold no holes; walk their members so nested maps and lists are compacted too.
+                    foreach (var member in set)
+                        if (member is Dictionary<object, object?> or Dictionary<string, object?> or List<object?>
+                                or HashSet<object?> && visited.Add(member!))
+                            stack.Push(member!);
+                    break;
+
                 case List<object?> list:
                     for (var i = list.Count - 1; i >= 0; i--)
                         switch (list[i])
@@ -1033,6 +591,9 @@ internal static partial class Utils
                                 break;
                             case List<object?> l when visited.Add(l):
                                 stack.Push(l);
+                                break;
+                            case HashSet<object?> hs when visited.Add(hs):
+                                stack.Push(hs);
                                 break;
                             case IDictionary id:
                                 if (convertedMaps.TryGetValue(id, out var cached))
@@ -1092,166 +653,6 @@ internal static partial class Utils
                     break;
             }
         }
-    }
-
-    /// <summary>
-    ///     Creates the standard exception used when list growth exceeds the configured limit.
-    /// </summary>
-    /// <param name="listLimit">Configured maximum list size.</param>
-    /// <returns>The exception to throw.</returns>
-    internal static InvalidOperationException CreateListLimitExceededException(int listLimit) =>
-        new(
-            $"List limit exceeded. Only {listLimit} element{(listLimit == 1 ? "" : "s")} allowed in a list."
-        );
-
-    /// <summary>
-    ///     Keeps an in-limit list, throws in strict mode, or converts all values to an overflow map.
-    /// </summary>
-    private static object EnforceListLimit(List<object?> values, DecodeOptions options)
-    {
-        if (values.Count <= options.ListLimit)
-            return values;
-
-        return options.ThrowOnLimitExceeded
-            ? throw CreateListLimitExceededException(options.ListLimit)
-            : MarkListOverflow(values);
-    }
-
-    /// <summary>
-    ///     Indicates whether an object has been marked as a list-overflow dictionary.
-    /// </summary>
-    /// <param name="obj">Candidate object.</param>
-    /// <returns><see langword="true" /> when overflow metadata is associated with <paramref name="obj" />.</returns>
-    internal static bool IsOverflow(object? obj) => obj is not null && OverflowTable.TryGetValue(obj, out _);
-
-    /// <summary>
-    ///     Gets the tracked maximum numeric index for an overflow-marked dictionary.
-    /// </summary>
-    /// <param name="obj">Overflow-marked object.</param>
-    /// <returns>The tracked max index, or <c>-1</c> when not tracked.</returns>
-    private static int GetOverflowMaxIndex(object obj) =>
-        OverflowTable.TryGetValue(obj, out var state) ? state.MaxIndex : -1;
-
-    /// <summary>
-    ///     Updates overflow metadata with the latest maximum numeric index.
-    /// </summary>
-    /// <param name="obj">Overflow-marked object.</param>
-    /// <param name="maxIndex">Newest maximum index.</param>
-    private static void SetOverflowMaxIndex(object obj, int maxIndex) =>
-        OverflowTable.GetOrCreateValue(obj).MaxIndex = maxIndex;
-
-    /// <summary>
-    ///     Marks an object as overflowed and stores its current maximum numeric index.
-    /// </summary>
-    /// <param name="obj">Object to mark.</param>
-    /// <param name="maxIndex">Current maximum index.</param>
-    /// <returns>The same object instance for fluent call sites.</returns>
-    internal static object MarkOverflow(object obj, int maxIndex)
-    {
-        SetOverflowMaxIndex(obj, maxIndex);
-        return obj;
-    }
-
-    /// <summary>
-    ///     Converts a positional list into an overflow-marked dictionary keyed by numeric-string indices.
-    /// </summary>
-    /// <param name="list">List to convert.</param>
-    /// <returns>An overflow dictionary preserving all list values and the highest index.</returns>
-    internal static Dictionary<object, object?> MarkListOverflow(List<object?> list) =>
-        (Dictionary<object, object?>)MarkOverflow(ListToIndexMap(list), list.Count - 1);
-
-    /// <summary>
-    ///     Tries to parse a key as a canonical non-negative array index.
-    /// </summary>
-    /// <param name="key">Candidate key object.</param>
-    /// <param name="index">Parsed index when successful.</param>
-    /// <returns><see langword="true" /> when the key represents a valid non-negative integer index.</returns>
-    private static bool TryGetArrayIndex(object key, out int index)
-    {
-        switch (key)
-        {
-            case int i and >= 0:
-                index = i;
-                return true;
-            case long l and >= 0 and <= int.MaxValue:
-                index = (int)l;
-                return true;
-            case string s
-                when int.TryParse(
-                         s,
-                         NumberStyles.Integer,
-                         CultureInfo.InvariantCulture,
-                         out var parsed
-                     )
-                     && parsed >= 0
-                     // Preserve qs-style index parsing: reject non-canonical forms like "01" or "+1".
-                     && parsed.ToString(CultureInfo.InvariantCulture) == s:
-                index = parsed;
-                return true;
-            default:
-                index = -1;
-                return false;
-        }
-    }
-
-    /// <summary>
-    ///     Scans a dictionary and returns its maximum numeric array-style key index.
-    /// </summary>
-    /// <param name="map">Dictionary to inspect.</param>
-    /// <returns>The maximum parsed index, or <c>-1</c> when none are numeric indices.</returns>
-    private static int GetMaxIndexFromMap(IDictionary map)
-    {
-        var maxIndex = -1;
-        foreach (DictionaryEntry entry in map)
-            if (TryGetArrayIndex(entry.Key, out var idx) && idx > maxIndex)
-                maxIndex = idx;
-        return maxIndex;
-    }
-
-    /// <summary>
-    ///     Combines two values while enforcing <see cref="DecodeOptions.ListLimit" /> semantics.
-    /// </summary>
-    /// <param name="a">Existing value.</param>
-    /// <param name="b">Incoming value.</param>
-    /// <param name="options">Decode options controlling list-limit behavior.</param>
-    /// <returns>A combined list or overflow map, depending on limit and options.</returns>
-    /// <exception cref="InvalidOperationException">
-    ///     Thrown when combining exceeds the configured limit and <see cref="DecodeOptions.ThrowOnLimitExceeded" />
-    ///     is enabled.
-    /// </exception>
-    internal static object CombineWithLimit(object? a, object? b, DecodeOptions options)
-    {
-        if (!IsOverflow(a)) return EnforceListLimit(Combine<object?>(a, b), options);
-        var target = (IDictionary)a!;
-        if (options.ThrowOnLimitExceeded)
-            throw CreateListLimitExceededException(options.ListLimit);
-
-        // Match Combine<object?>: spread one level, retaining nested list elements.
-        var maxIndex = GetOverflowMaxIndex(target);
-        if (b is IEnumerable<object?> values)
-        {
-            foreach (var value in values)
-                target[(++maxIndex).ToString(CultureInfo.InvariantCulture)] = value;
-        }
-        else
-            target[(++maxIndex).ToString(CultureInfo.InvariantCulture)] = b;
-
-        SetOverflowMaxIndex(target, maxIndex);
-        return target;
-
-    }
-
-    /// <summary>
-    ///     Converts a positional list into a dictionary keyed by numeric-string indices.
-    /// </summary>
-    /// <param name="list">List to convert.</param>
-    /// <returns>Dictionary representation of <paramref name="list" />.</returns>
-    private static Dictionary<object, object?> ListToIndexMap(List<object?> list)
-    {
-        var map = new Dictionary<object, object?>(list.Count);
-        for (var i = 0; i < list.Count; i++)
-            map[i.ToString(CultureInfo.InvariantCulture)] = list[i];
-        return map;
     }
 
     /// <summary>
@@ -1327,8 +728,15 @@ internal static partial class Utils
     }
 
     /// <summary>
-    ///     Interpret numeric entities in a string, converting them to their Unicode characters.
+    ///     Interprets decimal numeric character references (<c>&amp;#NNN;</c>) in a string, like qs 6.17.1
+    ///     <c>interpretNumericEntities</c>.
     /// </summary>
+    /// <remarks>
+    ///     Only ASCII decimal digits are recognized; hexadecimal references such as <c>&amp;#x41;</c> stay literal,
+    ///     as they do in qs. Code points above <c>U+FFFF</c> become a surrogate pair, a value in the surrogate
+    ///     range becomes that UTF-16 code unit, and a value above <c>U+10FFFF</c> leaves the reference unchanged
+    ///     (Decision D4).
+    /// </remarks>
     /// <param name="str">The input string potentially containing numeric entities.</param>
     /// <returns>A new string with numeric entities replaced by their corresponding characters.</returns>
     public static string InterpretNumericEntities(string str)
@@ -1350,69 +758,27 @@ internal static partial class Utils
         while (i < n)
         {
             var ch = str[i];
-            if (ch == '&' && i + 2 < n && str[i + 1] == '#')
+            if (ch == '&' && i + 3 < n && str[i + 1] == '#' && str[i + 2] is >= '0' and <= '9')
             {
+                // Bounded accumulation: once past U+10FFFF the value only needs to stay "too large".
                 var j = i + 2;
-                if (j < n && (char.IsDigit(str[j]) || (str[j] is 'x' or 'X' && j + 1 < n)))
+                var code = 0;
+                while (j < n && str[j] is >= '0' and <= '9')
                 {
-                    var startDigits = j;
-                    var hex = false;
-                    if (str[j] is 'x' or 'X')
-                    {
-                        hex = true;
-                        j++;
-                        startDigits = j;
-                    }
+                    if (code <= 0x10FFFF)
+                        code = code * 10 + (str[j] - '0');
+                    j++;
+                }
 
-                    // Advance j over the digit run without allocating per-digit strings
-                    while (j < n && (hex ? Uri.IsHexDigit(str[j]) : char.IsDigit(str[j])))
-                        j++;
+                if (j < n && str[j] == ';' && code <= 0x10FFFF)
+                {
+                    if (code <= 0xFFFF)
+                        sb.Append((char)code);
+                    else
+                        sb.Append(char.ConvertFromUtf32(code));
 
-                    if (j < n && str[j] == ';' && j > startDigits)
-                    {
-                        int code;
-#if NETSTANDARD2_0
-                        var digits = str.Substring(startDigits, j - startDigits);
-                        var ok = int.TryParse(
-                            digits,
-                            hex ? NumberStyles.HexNumber : NumberStyles.Integer,
-                            CultureInfo.InvariantCulture,
-                            out code
-                        );
-#else
-                        var digits = str.AsSpan(startDigits, j - startDigits);
-                        var ok = int.TryParse(
-                            digits,
-                            hex ? NumberStyles.HexNumber : NumberStyles.Integer,
-                            CultureInfo.InvariantCulture,
-                            out code
-                        );
-#endif
-                        if (!ok)
-                        {
-                            // Overflow or invalid digits: leave input unchanged
-                            sb.Append('&');
-                            i++;
-                            continue;
-                        }
-
-                        switch (code)
-                        {
-                            case <= 0xFFFF:
-                                sb.Append((char)code);
-                                break;
-                            case <= 0x10FFFF:
-                                sb.Append(char.ConvertFromUtf32(code));
-                                break;
-                            default:
-                                sb.Append('&');
-                                i++;
-                                continue;
-                        }
-
-                        i = j + 1;
-                        continue;
-                    }
+                    i = j + 1;
+                    continue;
                 }
             }
 
@@ -1430,22 +796,6 @@ internal static partial class Utils
     /// <returns></returns>
     internal static Dictionary<object, object?> ToObjectKeyedDictionary(IDictionary src)
     {
-        var dict = new Dictionary<object, object?>(src.Count);
-        foreach (DictionaryEntry de in src)
-            dict[de.Key] = de.Value;
-        return dict;
-    }
-
-    /// <summary>
-    ///     object-keyed view
-    /// </summary>
-    /// <param name="src"></param>
-    /// <returns></returns>
-    private static Dictionary<object, object?> ToDictionary(IDictionary src)
-    {
-        if (src is Dictionary<object, object?> objDict)
-            return objDict;
-
         var dict = new Dictionary<object, object?>(src.Count);
         foreach (DictionaryEntry de in src)
             dict[de.Key] = de.Value;
@@ -1472,203 +822,6 @@ internal static partial class Utils
     }
 
     /// <summary>
-    ///     “value”-level walk (object? ➜ object?)
-    /// </summary>
-    /// <param name="value"></param>
-    /// <returns></returns>
-    internal static object? ConvertNestedValues(object? value) =>
-        ConvertNestedValues(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
-
-    /// <summary>
-    ///     Recursively converts nested values in a structure, handling circular references.
-    /// </summary>
-    /// <param name="value"></param>
-    /// <param name="visited"></param>
-    /// <returns></returns>
-    private static object? ConvertNestedValues(object? value, ISet<object> visited)
-    {
-        if (value is null or string or ValueType || !visited.Add(value))
-            return value;
-
-        switch (value)
-        {
-            case IDictionary dict:
-                var keysCol = dict.Keys;
-                var keysArr = new object[dict.Count];
-                keysCol.CopyTo(keysArr, 0);
-                foreach (var key in keysArr) dict[key] = ConvertNestedValues(dict[key], visited);
-                return dict is Dictionary<string, object?> ? dict : NormalizeForTarget(dict);
-
-            case IList list:
-                for (var i = 0; i < list.Count; i++)
-                    list[i] = ConvertNestedValues(list[i], visited);
-                return list;
-
-            case IEnumerable seq
-                and not string:
-                var seqList = new List<object?>();
-                foreach (var v in seq)
-                    seqList.Add(ConvertNestedValues(v, visited));
-                return seqList;
-
-            default:
-                return value;
-        }
-    }
-
-    /// <summary>
-    ///     “dictionary”-level helper (IDictionary ➜ Dictionary&lt;string, object?&gt;).
-    /// </summary>
-    /// <param name="dict"></param>
-    /// <returns></returns>
-    internal static Dictionary<string, object?> ConvertNestedDictionary(IDictionary dict) =>
-        ConvertNestedDictionary(
-            dict,
-            new HashSet<object>(ReferenceEqualityComparer.Instance),
-            new Dictionary<object, object?>(ReferenceEqualityComparer.Instance)
-        );
-
-    /// <summary>
-    ///     Recursive worker overload that reuses shared cycle-detection and enumerable materialization state.
-    /// </summary>
-    /// <param name="dict">The dictionary being converted.</param>
-    /// <param name="visited">Reference-tracked set used to break recursion on cyclic graphs.</param>
-    /// <param name="enumerableCache">
-    ///     Cache of materialized enumerable instances so repeated/self-referential enumerables keep identity.
-    /// </param>
-    /// <returns>A string-keyed dictionary with normalized nested values.</returns>
-    private static Dictionary<string, object?> ConvertNestedDictionary(
-        IDictionary dict,
-        ISet<object> visited,
-        Dictionary<object, object?> enumerableCache
-    )
-    {
-        if (
-            enumerableCache.TryGetValue(dict, out var cached)
-            && cached is Dictionary<string, object?> cachedDictionary
-        )
-            return cachedDictionary;
-
-        // If we've already seen this dictionary, don't descend again.
-        // If it's already string-keyed, just return it to preserve identity.
-        if (!visited.Add(dict))
-        {
-            if (dict is Dictionary<string, object?> sk)
-                return sk;
-
-            // Fallback: make a shallow string-keyed view without descending
-            var shallow = new Dictionary<string, object?>(dict.Count);
-            foreach (DictionaryEntry de in dict)
-                shallow[StringifyKey(de.Key)] = de.Value;
-            return shallow;
-        }
-
-        var result = new Dictionary<string, object?>(dict.Count);
-        enumerableCache[dict] = result;
-
-        foreach (DictionaryEntry entry in dict)
-        {
-            var key = StringifyKey(entry.Key);
-            var item = entry.Value;
-
-            item = item switch
-            {
-                IDictionary child when ReferenceEquals(child, dict) => result,
-                _ => NormalizeDictionaryValue(item, visited, enumerableCache)
-            };
-
-            result[key] = item;
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    ///     Normalizes a nested dictionary value while preserving cycles and enumerable identity.
-    /// </summary>
-    /// <param name="value">The value to normalize.</param>
-    /// <param name="visited">Reference-tracked set used to break recursion on cyclic graphs.</param>
-    /// <param name="enumerableCache">Cache of materialized enumerable instances.</param>
-    /// <returns>The normalized value.</returns>
-    private static object? NormalizeDictionaryValue(
-        object? value,
-        ISet<object> visited,
-        Dictionary<object, object?> enumerableCache
-    )
-    {
-        switch (value)
-        {
-            case IDictionary child and Dictionary<string, object?>:
-                // User-supplied string-keyed map: preserve identity, do not recurse
-                return child;
-
-            case IDictionary child:
-                // Non-string-keyed map: convert recursively
-                return ConvertNestedDictionary(child, visited, enumerableCache);
-
-            case IList list:
-                NormalizeListValues(list, visited, enumerableCache);
-                return list;
-
-            case IEnumerable seq and not string:
-                if (enumerableCache.TryGetValue(seq, out var cached))
-                    return cached;
-
-                if (!visited.Add(seq))
-                    return seq;
-
-                var seqList = new List<object?>();
-                // Cache early so self-referential iterables can point to the materialized list.
-                enumerableCache[seq] = seqList;
-                foreach (var element in seq)
-                    seqList.Add(NormalizeDictionaryValue(element, visited, enumerableCache));
-                return seqList;
-
-            default:
-                return value;
-        }
-    }
-
-    /// <summary>
-    ///     Normalizes all items in a list in place using dictionary-value normalization rules.
-    /// </summary>
-    /// <param name="list">The list whose items will be normalized in place.</param>
-    /// <param name="visited">Reference-tracked set used to break recursion on cyclic graphs.</param>
-    /// <param name="enumerableCache">Cache of materialized enumerable instances.</param>
-    private static void NormalizeListValues(
-        IList list,
-        ISet<object> visited,
-        Dictionary<object, object?> enumerableCache
-    )
-    {
-        if (!visited.Add(list))
-            return;
-
-        for (var i = 0; i < list.Count; i++)
-            list[i] = NormalizeDictionaryValue(list[i], visited, enumerableCache);
-    }
-
-    /// <summary>
-    ///     Normalizes a map for the target type.
-    /// </summary>
-    /// <param name="map"></param>
-    /// <returns></returns>
-    private static object NormalizeForTarget(IDictionary map)
-    {
-        if (map is Dictionary<object, object?> ok)
-            return ok;
-
-        foreach (DictionaryEntry de in map)
-            if (ReferenceEquals(de.Value, map))
-                return map;
-
-        var copy = new Dictionary<object, object?>(map.Count);
-        foreach (DictionaryEntry de in map)
-            copy[de.Key] = de.Value;
-        return copy;
-    }
-
-    /// <summary>
     ///     Converts a nested structure with object keys to a Dictionary with string keys.
     ///     This method performs a deep conversion, handling circular references and preserving identity.
     /// </summary>
@@ -1682,6 +835,8 @@ internal static partial class Utils
 
         var visited = new Dictionary<object, object>(ReferenceEqualityComparer.Instance);
         var stack = new Stack<(object src, object dst)>();
+        // Sets are filled once their members are converted, as their comparer may read a member's contents.
+        var setFills = new List<(HashSet<object?> Target, List<object?> Members)>();
 
         var top = new Dictionary<string, object?>(srcRoot.Count);
         visited[srcRoot] = top;
@@ -1696,99 +851,75 @@ internal static partial class Utils
                 // Dictionary node ➜ Dictionary<string, object?>
                 case IDictionary sd when dst is Dictionary<string, object?> dd:
                     foreach (DictionaryEntry de in sd)
-                    {
-                        var key = StringifyKey(de.Key);
-                        var val = de.Value;
-
-                        switch (val)
-                        {
-                            case IDictionary child:
-                                // Preserve identity for already string-keyed child maps
-                                if (child is Dictionary<string, object?> sk)
-                                {
-                                    dd[key] = sk;
-                                    if (!visited.ContainsKey(child))
-                                        visited[child] = sk;
-                                }
-                                else if (visited.TryGetValue(child, out var existing))
-                                    dd[key] = existing;
-                                else
-                                {
-                                    var newChild = new Dictionary<string, object?>(child.Count);
-                                    dd[key] = newChild;
-                                    visited[child] = newChild;
-                                    stack.Push((child, newChild));
-                                }
-
-                                break;
-
-                            case IList list:
-                                if (visited.TryGetValue(list, out var existingList))
-                                    dd[key] = existingList;
-                                else
-                                {
-                                    var newList = new List<object?>(list.Count);
-                                    dd[key] = newList;
-                                    visited[list] = newList;
-                                    stack.Push((list, newList));
-                                }
-
-                                break;
-
-                            default:
-                                dd[key] = val;
-                                break;
-                        }
-                    }
-
+                        dd[StringifyKey(de.Key)] = ConvertChild(de.Value, visited, stack);
                     break;
+
+                // Set node ➜ HashSet<object?> with the same comparer (legacy set semantics)
+                case HashSet<object?> srcSet when dst is HashSet<object?> dstSet:
+                    {
+                        var members = new List<object?>(srcSet.Count);
+                        foreach (var item in srcSet)
+                            members.Add(ConvertChild(item, visited, stack));
+                        setFills.Add((dstSet, members));
+                        break;
+                    }
 
                 // List node ➜ List<object?>
                 case IList srcList when dst is List<object?> dstList:
                     foreach (var item in srcList)
-                        switch (item)
-                        {
-                            case IDictionary innerDict:
-                                if (innerDict is Dictionary<string, object?> sk)
-                                {
-                                    dstList.Add(sk);
-                                    if (!visited.ContainsKey(innerDict)) visited[innerDict] = sk;
-                                }
-                                else if (visited.TryGetValue(innerDict, out var existing))
-                                    dstList.Add(existing);
-                                else
-                                {
-                                    var newDict = new Dictionary<string, object?>(innerDict.Count);
-                                    dstList.Add(newDict);
-                                    visited[innerDict] = newDict;
-                                    stack.Push((innerDict, newDict));
-                                }
-
-                                break;
-
-                            case IList innerList:
-                                if (visited.TryGetValue(innerList, out var existingList))
-                                    dstList.Add(existingList);
-                                else
-                                {
-                                    var newList = new List<object?>(innerList.Count);
-                                    dstList.Add(newList);
-                                    visited[innerList] = newList;
-                                    stack.Push((innerList, newList));
-                                }
-
-                                break;
-
-                            default:
-                                dstList.Add(item);
-                                break;
-                        }
-
+                        dstList.Add(ConvertChild(item, visited, stack));
                     break;
             }
         }
 
+        if (setFills.Count > 0)
+            SetFiller.Fill(setFills, new HashSet<object>(visited.Values, ReferenceEqualityComparer.Instance).Contains);
         return top;
+    }
+
+    /// <summary>
+    ///     Returns the converted counterpart of a child value for <see cref="ToStringKeyDeepNonRecursive" />,
+    ///     queueing a container it has not converted yet. A shared container converts to one shared result.
+    /// </summary>
+    private static object? ConvertChild(
+        object? value,
+        Dictionary<object, object> visited,
+        Stack<(object src, object dst)> stack
+    )
+    {
+        switch (value)
+        {
+            // Preserve identity for already string-keyed child maps
+            case Dictionary<string, object?> stringKeyed:
+                if (!visited.ContainsKey(stringKeyed))
+                    visited[stringKeyed] = stringKeyed;
+                return stringKeyed;
+            case IDictionary or HashSet<object?> or IList when visited.TryGetValue(value, out var existing):
+                return existing;
+            case IDictionary map:
+                {
+                    var converted = new Dictionary<string, object?>(map.Count);
+                    visited[map] = converted;
+                    stack.Push((map, converted));
+                    return converted;
+                }
+            case HashSet<object?> set:
+                {
+                    var converted = new HashSet<object?>(set.Comparer);
+                    visited[set] = converted;
+                    stack.Push((set, converted));
+                    return converted;
+                }
+            case IList list:
+                {
+                    var converted = new List<object?>(list.Count);
+                    visited[list] = converted;
+                    stack.Push((list, converted));
+                    return converted;
+                }
+            default:
+                return value;
+        }
     }
 
     /// <summary>
