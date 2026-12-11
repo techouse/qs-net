@@ -117,10 +117,22 @@ internal static partial class Utils
         return obj;
     }
 
+    /// <summary>
+    ///     Marks an overflow map that began as an object, or holds a named key: it is an object past the limit, not
+    ///     a stand-in for an array, so a list merges into it key by key instead of being appended.
+    /// </summary>
+    private static void MarkNamedOverflow(object obj) => OverflowTable.GetOrCreateValue(obj).Named = true;
+
+    private static bool IsNamedOverflow(object obj) => OverflowTable.TryGetValue(obj, out var state) && state.Named;
+
     internal static void CopyMetadata(object from, object to)
     {
         if (OverflowTable.TryGetValue(from, out var overflow))
+        {
             MarkOverflow(to, overflow.MaxIndex);
+            if (overflow.Named)
+                MarkNamedOverflow(to);
+        }
 
         if (ConflictTable.TryGetValue(from, out var conflict))
             MarkConflict(to, conflict.MaxIndex);
@@ -310,6 +322,25 @@ internal static partial class Utils
         value is IEnumerable and not string and not IDictionary and not byte[];
 
     private static bool IsContainer(object? value) => value is IDictionary || IsListLike(value);
+
+    /// <summary>
+    ///     Whether a value is a JavaScript object for merging: a container, or an opaque value such as a date.
+    ///     Strings, booleans, numbers, enums and holes are primitives.
+    /// </summary>
+    private static bool IsJsObject(object? value) =>
+        value switch
+        {
+            null or Undefined or string or bool or char or Enum => false,
+            DateTime => true,
+            IConvertible => false, // the numeric types
+            _ => true
+        };
+
+    /// <summary>
+    ///     A date, a byte array, or another built-in object: a value like a primitive, which merge neither merges
+    ///     into nor reads the keys of (qs <c>isOpaqueObject</c>).
+    /// </summary>
+    private static bool IsOpaqueObject(object? value) => IsJsObject(value) && !IsContainer(value);
 
     /// <summary>
     ///     Stringifies a scalar the way a JavaScript property key would read it.
@@ -550,6 +581,11 @@ internal static partial class Utils
     /// </remarks>
     private static Dictionary<object, object?> ShiftOverflow(object? target, IDictionary source)
     {
+        // The target goes at 0. A source that already holds 0 is an appended list and shifts up by one; one
+        // without 0 (like `a[20]` past the limit) keeps the indices it was given.
+        if (!source.Contains("0") && !source.Contains(0))
+            return PrependWithoutShift(target, source);
+
         var entries = new List<KeyValuePair<object, object?>>(source.Count);
         foreach (DictionaryEntry entry in source)
             entries.Add(new KeyValuePair<object, object?>(entry.Key, entry.Value));
@@ -584,6 +620,19 @@ internal static partial class Utils
         MarkOverflow(result, resultMax);
         foreach (var index in generated)
             RecordGeneratedIndex(result, index);
+
+        return result;
+    }
+
+    private static Dictionary<object, object?> PrependWithoutShift(object? target, IDictionary source)
+    {
+        var result = new Dictionary<object, object?>(source.Count + 1) { ["0"] = target };
+        foreach (DictionaryEntry entry in source)
+            result[entry.Key] = entry.Value;
+
+        MarkOverflow(result, Math.Max(0, GetOverflowMaxIndex(source)));
+        if (GeneratedTable.TryGetValue(source, out var generated))
+            GeneratedTable.GetOrCreateValue(result).UnionWith(generated);
 
         return result;
     }
@@ -638,21 +687,64 @@ internal static partial class Utils
         // qs `[].concat(a, b)` spreads any array, so a typed list (int[], List<int>) spreads too.
         a = AsSpreadable(a);
         b = AsSpreadable(b);
-        if (!IsOverflow(a) || a is not IDictionary overflow)
-            return EnforceListLimit(Combine<object?>(a, b), options);
+        if (IsOverflow(a) && a is IDictionary overflow)
+        {
+            if (options.ThrowOnLimitExceeded)
+                throw CreateListLimitExceededException(options.ListLimit);
 
-        if (options.ThrowOnLimitExceeded)
-            throw CreateListLimitExceededException(options.ListLimit);
+            var target = AsMutableMap(overflow);
+            if (IsOverflow(b) && b is IDictionary appendedOverflow)
+                // An overflow map stands for a list past the limit, so its values append like a spread list.
+                AppendOverflowMap(target, Increment(GetOverflowMaxIndex(target)), appendedOverflow);
+            // Match Combine<object?>: spread one level, retaining nested list elements.
+            else if (b is IEnumerable<object?> values)
+                foreach (var value in values)
+                    AppendOverflow(target, value);
+            else
+                AppendOverflow(target, b);
 
-        var target = AsMutableMap(overflow);
-        // Match Combine<object?>: spread one level, retaining nested list elements.
-        if (b is IEnumerable<object?> values)
-            foreach (var value in values)
-                AppendOverflow(target, value);
-        else
-            AppendOverflow(target, b);
+            return target;
+        }
 
-        return target;
+        if (IsOverflow(b) && b is IDictionary overflowTail)
+        {
+            var head = Combine<object?>(a, new List<object?>());
+            var map = ArrayToObject(head);
+            MarkOverflow(map, head.Count - 1);
+            AppendOverflowMap(map, head.Count, overflowTail);
+            return map;
+        }
+
+        return EnforceListLimit(Combine<object?>(a, b), options);
+    }
+
+    /// <summary>
+    ///     Appends the values of an overflow map to <paramref name="target" />, moving each index up by
+    ///     <paramref name="offset" />, like qs <c>appendOverflow</c>.
+    /// </summary>
+    private static void AppendOverflowMap(Dictionary<object, object?> target, long offset, IDictionary source)
+    {
+        var max = Math.Max(GetOverflowMaxIndex(target), offset - 1);
+        foreach (var key in InJavaScriptKeyOrder(source.Keys))
+        {
+            long destination;
+            if (TryParseCanonicalIndex(key, out var index))
+                destination = checked(offset + index);
+            else if (key is string s && TryParseDecimalIndex(s, 19, out var generated) &&
+                     IsGeneratedIndex(source, generated))
+                destination = checked(offset + generated);
+            else
+            {
+                target[key] = source[key];
+                continue;
+            }
+
+            target[IndexKey(destination)] = source[key];
+            RecordGeneratedIndex(target, destination);
+            max = Math.Max(max, destination);
+        }
+
+        MarkOverflow(target, Math.Max(max, offset + GetOverflowMaxIndex(source)));
     }
 
     private static object? AsSpreadable(object? value) =>
@@ -672,9 +764,10 @@ internal static partial class Utils
     }
 
     /// <summary>
-    ///     Merges a truthy scalar source into any target.
+    ///     Merges a scalar source into any target. A falsy value (<see langword="null" />, <c>""</c>, <c>0</c>,
+    ///     <c>false</c>) is a value like any other; only <see cref="Undefined" /> is the absence of one.
     /// </summary>
-    private static object? MergeScalar(object? target, object source, DecodeOptions options)
+    private static object? MergeScalar(object? target, object? source, DecodeOptions options)
     {
         switch (target)
         {
@@ -708,7 +801,12 @@ internal static partial class Utils
                         return conflict is List<object?> ? MarkConflict(conflict, 1) : conflict;
                     }
 
-                    targetMap[ToKeyString(source)] = true;
+                    if (IsOpaqueObject(source))
+                        return LimitedPair(targetMap, source, options);
+
+                    // A null or empty value names no key.
+                    if (source is not (null or ""))
+                        targetMap[ToKeyString(source)] = true;
                     return targetMap;
                 }
 
@@ -755,7 +853,20 @@ internal static partial class Utils
         else
             combined.Add(source);
 
-        return EnforceListLimit(combined, options);
+        // Holes in a sparse list do not count towards the limit.
+        if (CountElements(combined) > options.ListLimit)
+        {
+            if (options.ThrowOnLimitExceeded)
+                throw CreateListLimitExceededException(options.ListLimit);
+
+            return MarkListOverflow(combined);
+        }
+
+        // A map joining the scalar is a conflict, so a later conflict on this path appends to the list.
+        if (options.StrictMerge && !IsListLike(source))
+            MarkConflict(combined, combined.Count - 1);
+
+        return combined;
     }
 
     #endregion
@@ -763,6 +874,7 @@ internal static partial class Utils
     private sealed class OverflowState
     {
         public long MaxIndex;
+        public bool Named;
     }
 
     private sealed class ConflictState

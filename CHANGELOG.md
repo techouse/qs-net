@@ -5,6 +5,10 @@
 * [FIX] recognize the `utf8` charset sentinels with lowercase percent escapes (`utf8=%e2%9c%93`, `utf8=%26%2310003%3b`)
 * [FIX] with `DecodeDotInKeys`, keys that differ only in the hex case of a `%2e`/`%2E` escape are the same key for `Duplicates`
 * [FIX] decode numeric entities like Node `qs` 6.17.2 (Decision A, replacing D4): with `InterpretNumericEntities`, a reference above `U+10FFFF` (any number of digits) and a lone surrogate-half reference (`&#55357;` on its own) become `U+FFFD`, while a high half directly followed by a low half still combines into one character
+* [FIX] merge values past `ListLimit` like Node `qs` 6.17.2: an array (or `[]` value) merged into a list that overflowed `ListLimit` appends after its highest index instead of nesting (`a=x&a=y&a[]=z` with `ListLimit = 1` is `{"0":"x","1":"y","2":"z"}`), an index past the limit keeps its own number when a plain value comes first (`m=x&m[20]=y` is `{"0":"x","20":"y"}`, not `21`), an oversized comma group appended to an existing value is spread into the same list, and a comma value from object input is converted past `ListLimit` like one from a string
+* [FIX] a falsy value (`""`, `0`, `false`, `null`) that collides with an object or list is kept: `m[a]=1&m=` is `{"m":[{"a":"1"},""]}` and `a[]=x&a=` is `{"a":["x",""]}`, where the value used to be dropped
+* [FIX] with `StrictMerge`, a conflict that starts with a plain value also appends later conflicts (`a=x&a[b]=1&a[c]=2&[a]=y` is `{"0":"x","1":{"b":"1"},"2":"y","c":"2"}`), and sparse elements after a scalar are counted as elements, not holes (`a=y&a[19]=x` stays a two-element list)
+* [FIX] object input: a date, byte array or other non-container value that shares a key with a bracket key stays a value and is wrapped or appended, also without `StrictMerge`
 * [FIX] write one numeric entity per code point in ISO-8859-1 (`😀` is `&#128512;`, not two surrogate-half entities), and `U+FFFD` for a lone surrogate
 
 ## 1.7.0

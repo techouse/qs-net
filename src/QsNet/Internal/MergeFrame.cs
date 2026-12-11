@@ -67,6 +67,12 @@ internal sealed class MergeFrame
     /// <summary>Whether this frame was registered in the active-pair cycle guard.</summary>
     public bool Tracked { get; set; }
 
+    /// <summary>
+    ///     Whether the source merges into an overflow map the way an array merges into an array (qs
+    ///     <c>mergeIntoOverflow</c>), instead of key by key.
+    /// </summary>
+    public bool IntoOverflow { get; set; }
+
     /// <summary>Whether a list result goes back into a set, because the original target was a set.</summary>
     public bool ResultIsSet { get; set; }
 

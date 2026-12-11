@@ -1731,14 +1731,17 @@ public class UtilsTests
         );
         Utils.IsOverflow(overflow).Should().BeTrue();
 
+        // An array merging into an overflow map merges as an array does (qs 6.17.2): a taken index appends the
+        // value after the highest one.
         var merged = Utils.Merge(overflow, new List<object?> { "c", Undefined.Create(), "d" });
 
         merged.Should().BeEquivalentTo(
             new Dictionary<object, object?>
             {
-                ["0"] = new List<object?> { "a", "c" },
+                ["0"] = "a",
                 ["1"] = "b",
-                ["2"] = "d"
+                ["2"] = "c",
+                ["3"] = "d"
             }
         );
         Utils.IsOverflow(merged).Should().BeTrue();
@@ -1747,10 +1750,11 @@ public class UtilsTests
         appended.Should().BeEquivalentTo(
             new Dictionary<object, object?>
             {
-                ["0"] = new List<object?> { "a", "c" },
+                ["0"] = "a",
                 ["1"] = "b",
-                ["2"] = "d",
-                ["3"] = "tail"
+                ["2"] = "c",
+                ["3"] = "d",
+                ["4"] = "tail"
             }
         );
     }
@@ -1771,7 +1775,8 @@ public class UtilsTests
             new Dictionary<object, object?>
             {
                 ["0"] = "a",
-                ["1"] = new List<object?> { "b", "c" }
+                ["1"] = "b",
+                ["2"] = "c"
             }
         );
         Utils.IsOverflow(merged).Should().BeTrue();
@@ -1781,8 +1786,9 @@ public class UtilsTests
             new Dictionary<object, object?>
             {
                 ["0"] = "a",
-                ["1"] = new List<object?> { "b", "c" },
-                ["2"] = "tail"
+                ["1"] = "b",
+                ["2"] = "c",
+                ["3"] = "tail"
             }
         );
     }
@@ -1825,9 +1831,10 @@ public class UtilsTests
         appended.Should().BeEquivalentTo(
             new Dictionary<object, object?>
             {
-                ["0"] = new List<object?> { "x", "a" },
-                ["1"] = "b",
-                ["2"] = "tail"
+                ["0"] = "x",
+                ["1"] = "a",
+                ["2"] = "b",
+                ["3"] = "tail"
             }
         );
     }
@@ -2702,11 +2709,22 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Merge_ReturnsTargetWhenSourceIsNull()
+    public void Merge_ReturnsTargetWhenSourceIsUndefined()
     {
         var target = new Dictionary<string, object?> { ["a"] = "b" };
-        var result = Utils.Merge(target, null);
+        var result = Utils.Merge(target, Undefined.Create());
         result.Should().BeSameAs(target);
+    }
+
+    [Fact]
+    public void Merge_KeepsANullSourceAsAValue()
+    {
+        // qs 6.17.2: null, like "", 0 and false, is a value to merge, not the absence of one.
+        var target = new Dictionary<string, object?> { ["a"] = "b" };
+
+        var result = Utils.Merge(target, null);
+
+        result.Should().BeEquivalentTo(new List<object?> { target, null });
     }
 
     [Fact]
@@ -3317,8 +3335,10 @@ public class UtilsTests
     public void ShouldSkipKeysThatStayInPlaceWhenShiftingOverflowIntoAScalar()
     {
         // Decision D9: "9007199254740992" is a plain key, so the shifted canonical index moves past it.
+        // The source holds index 0, so it is an appended list and shifts by one (qs 6.17.2).
         var source = new Dictionary<object, object?>
         {
+            ["0"] = "w",
             ["9007199254740991"] = "x",
             ["9007199254740992"] = "y"
         };
@@ -3330,6 +3350,7 @@ public class UtilsTests
         map.Should().Equal(new Dictionary<object, object?>
         {
             ["0"] = "z",
+            ["1"] = "w",
             ["9007199254740993"] = "x",
             ["9007199254740992"] = "y"
         });
@@ -3343,14 +3364,29 @@ public class UtilsTests
     [Fact]
     public void ShouldKeepEncounterOrderWhenMixedKeysShareAShiftIndex()
     {
-        var source = new Dictionary<object, object?> { [8] = "a", ["8"] = "b" };
+        var source = new Dictionary<object, object?> { ["0"] = "w", [8] = "a", ["8"] = "b" };
         Utils.MarkOverflow(source, 8);
 
         var result = Utils.Merge("z", source);
 
         result.Should().BeAssignableTo<IDictionary<object, object?>>().Which.Should().Equal(
-            new Dictionary<object, object?> { ["0"] = "z", ["9"] = "a", ["10"] = "b" }
+            new Dictionary<object, object?> { ["0"] = "z", ["1"] = "w", ["9"] = "a", ["10"] = "b" }
         );
+    }
+
+    [Fact]
+    public void ShouldKeepTheIndicesOfAnOverflowSourceWithoutIndexZeroWhenAScalarComesFirst()
+    {
+        // qs 6.17.2: a source without 0 (like `a[20]` past the limit) is not an appended list, so nothing shifts.
+        var source = new Dictionary<object, object?> { ["8"] = "a" };
+        Utils.MarkOverflow(source, 8);
+
+        var result = Utils.Merge("z", source);
+
+        result.Should().BeAssignableTo<IDictionary<object, object?>>().Which.Should().Equal(
+            new Dictionary<object, object?> { ["0"] = "z", ["8"] = "a" }
+        );
+        Utils.GetOverflowMaxIndex(result!).Should().Be(8);
     }
 
     private static void MarkAsOverflow(IDictionary map, int maxIndex) => Utils.MarkOverflow(map, maxIndex);

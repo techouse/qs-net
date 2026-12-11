@@ -109,7 +109,7 @@ internal static partial class Utils
             return MarkOverflow(ArrayToObject(targetList), targetList.Count - 1);
         }
 
-        // qs `Object.keys(source).reduce` for a map or list merged into a map.
+        // qs `Object.keys(source).reduce` for a map or list merged into a map, or `mergeIntoOverflow`.
         private void WalkMap(MergeFrame frame)
         {
             var accumulator = frame.Accumulator!;
@@ -121,6 +121,14 @@ internal static partial class Utils
                 // Read the value now, not when the walk started: an earlier nested merge may have updated it
                 // when the source is aliased elsewhere in the tree (qs reads source[key] in its reduce).
                 var sourceValue = frame.SourceValueAt(position);
+                if (frame.IntoOverflow)
+                {
+                    if (MergeIntoOverflowKey(frame, accumulator, key, sourceValue))
+                        return;
+
+                    continue;
+                }
+
                 if (accumulator.TryGetValue(key, out var existing))
                 {
                     if (TryPush(existing, sourceValue, frame, key, out var merged))
@@ -136,6 +144,34 @@ internal static partial class Utils
 
             Finish(frame);
             Deliver(frame.Parent, frame.Slot, accumulator);
+        }
+
+        /// <summary>
+        ///     One key of qs <c>mergeIntoOverflow</c>: a free index takes the value, two objects at the same index
+        ///     merge, and any other value at a taken index is appended after the highest one. Returns
+        ///     <see langword="true" /> when a nested merge pushed a frame.
+        /// </summary>
+        private bool MergeIntoOverflowKey(MergeFrame frame, Dictionary<object, object?> overflow, object key, object? item)
+        {
+            if (!overflow.TryGetValue(key, out var targetItem))
+            {
+                overflow[key] = item;
+                if (!TrackOverflowKey(frame, overflow, key))
+                    MarkNamedOverflow(overflow);
+                return false;
+            }
+
+            if (!IsJsObject(targetItem) || !IsJsObject(item))
+            {
+                AppendOverflow(overflow, item);
+                return false;
+            }
+
+            if (TryPush(targetItem, item, frame, key, out var merged))
+                return true;
+
+            overflow[key] = merged;
+            return false;
         }
 
         private void Finish(MergeFrame frame)
@@ -160,7 +196,8 @@ internal static partial class Utils
             }
 
             parent.Accumulator![slot!] = value;
-            TrackKey(parent, slot!);
+            if (!parent.IntoOverflow)
+                TrackKey(parent, slot!);
         }
 
         /// <summary>
@@ -174,31 +211,40 @@ internal static partial class Utils
                 MarkOverflow(acc, MaxNumericIndex(acc, frame.SourceMaxIndex));
 
             if (IsOverflow(acc))
+            {
+                // An object merged into an overflow map makes it an object past the limit.
+                MarkNamedOverflow(acc);
                 TrackOverflowKey(frame, acc, key);
+            }
 
             if (IsConflict(acc) && TryParseCanonicalIndex(key, out var conflictIndex) &&
                 conflictIndex > GetConflictIndex(acc))
                 MarkConflict(acc, conflictIndex);
         }
 
-        private static void TrackOverflowKey(MergeFrame frame, Dictionary<object, object?> acc, object key)
+        /// <summary>
+        ///     Tracks the largest index of an overflow map after <paramref name="key" /> was written. Returns
+        ///     <see langword="false" /> when the key is not an index.
+        /// </summary>
+        private static bool TrackOverflowKey(MergeFrame frame, Dictionary<object, object?> acc, object key)
         {
             if (TryParseCanonicalIndex(key, out var overflowIndex))
             {
                 if (overflowIndex > GetOverflowMaxIndex(acc))
                     MarkOverflow(acc, overflowIndex);
-                return;
+                return true;
             }
 
             if (!frame.SourceIsOverflow || key is not string generatedKey ||
                 !TryParseDecimalIndex(generatedKey, 19, out var generatedIndex) ||
                 !IsGeneratedIndex(frame.OriginalSource, generatedIndex))
-                return;
+                return false;
 
             // An index generated past 2^53 - 1 keeps its provenance in the target, so later shifts move it.
             RecordGeneratedIndex(acc, generatedIndex);
             if (generatedIndex > GetOverflowMaxIndex(acc))
                 MarkOverflow(acc, generatedIndex);
+            return true;
         }
 
         /// <summary>
@@ -208,7 +254,8 @@ internal static partial class Utils
         private bool TryPush(object? target, object? source, MergeFrame? parent, object? slot, out object? value)
         {
             value = null;
-            if (IsFalsy(source))
+            // Only a hole is the absence of a value; null, "", 0 and false are values to merge.
+            if (source is Undefined)
             {
                 value = target;
                 return false;
@@ -216,7 +263,7 @@ internal static partial class Utils
 
             if (!IsContainer(source))
             {
-                value = MergeScalar(target, source!, options);
+                value = MergeScalar(target, source, options);
                 return false;
             }
 
@@ -258,6 +305,13 @@ internal static partial class Utils
             if (target is ISet<object?> targetSet && IsListLike(source))
                 return CreateSetFrame(targetSet, source, parent, slot, out value);
 
+            if (ArrayLikeOverflowTarget(target, source) is { } overflowTarget)
+            {
+                var overflowFrame = CreateMapFrame(target, overflowTarget, source, parent, slot);
+                overflowFrame.IntoOverflow = true;
+                return overflowFrame;
+            }
+
             if (!IsListLike(target))
                 return CreateMapFrame(target, AsMutableMap((IDictionary)target), source, parent, slot);
 
@@ -270,6 +324,32 @@ internal static partial class Utils
             if (IsConflict(target))
                 MarkConflict(mergeTarget, targetList.Count - 1);
             return CreateMapFrame(target, mergeTarget, source, parent, slot);
+        }
+
+        /// <summary>
+        ///     An array, or an overflow map that stands for one, merged into another merges as an array (see
+        ///     <see cref="MergeIntoOverflowKey" />). Returns the overflow map to merge into, converting a list
+        ///     target, or <see langword="null" /> when the pair is not two arrays.
+        /// </summary>
+        private static Dictionary<object, object?>? ArrayLikeOverflowTarget(object target, object source)
+        {
+            if (!IsListLike(source))
+            {
+                if (!IsOverflow(source) || IsConflict(target))
+                    return null;
+
+                if (IsListLike(target) && target is not ISet<object?>)
+                {
+                    var list = AsMutableList(target);
+                    var converted = ArrayToObject(list);
+                    MarkOverflow(converted, list.Count - 1);
+                    return converted;
+                }
+            }
+
+            return target is IDictionary map && IsOverflow(target) && !IsNamedOverflow(target)
+                ? AsMutableMap(map)
+                : null;
         }
 
         // Legacy QsNet set semantics: sets of maps merge position by position, anything else is a union.

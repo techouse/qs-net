@@ -184,6 +184,239 @@ public class Qs6172CompatibilityTests
 
     #endregion
 
+    #region decode: merging past the list limit
+
+    // Flags: c = comma, t = throw on limit, n = strict null handling, d = allow dots. A listLimit of -1 keeps the default.
+    [Theory]
+    [InlineData("m=x&m[20]=y", -1, "", "{\"m\":{\"0\":\"x\",\"20\":\"y\"}}")]
+    [InlineData("m=x&m[20]=y&m[21]=z", -1, "", "{\"m\":{\"0\":\"x\",\"20\":\"y\",\"21\":\"z\"}}")]
+    [InlineData("m=x&m[21]=z&m[20]=y", -1, "", "{\"m\":{\"0\":\"x\",\"20\":\"y\",\"21\":\"z\"}}")]
+    [InlineData("m=x&m[1]=y", 0, "", "{\"m\":{\"0\":\"x\",\"1\":\"y\"}}")]
+    [InlineData("m[k]=x&m[k][20]=y", -1, "", "{\"m\":{\"k\":{\"0\":\"x\",\"20\":\"y\"}}}")]
+    [InlineData("m=x&m[20][b]=y", -1, "", "{\"m\":{\"0\":\"x\",\"20\":{\"b\":\"y\"}}}")]
+    [InlineData("a=x&a=y&a[]=z", 1, "", "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\"}}")]
+    [InlineData("a=x&a=y&a[]=z&a[]=w", 1, "", "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\",\"3\":\"w\"}}")]
+    [InlineData("a[]=z&a=x&a=y", 1, "", "{\"a\":{\"0\":\"z\",\"1\":\"x\",\"2\":\"y\"}}")]
+    [InlineData("a[0]=v0&a=v1&a=v2&a[]=v3", 1, "", "{\"a\":{\"0\":\"v0\",\"1\":\"v1\",\"2\":\"v2\",\"3\":\"v3\"}}")]
+    [InlineData("a=x&a=y&a=z&a[1]=w", 2, "", "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\",\"3\":\"w\"}}")]
+    [InlineData("a=v0&a[5]=v1&a[2]=v2&a[]=v3", 1, "", "{\"a\":{\"0\":\"v0\",\"2\":\"v2\",\"5\":\"v1\",\"6\":\"v3\"}}")]
+    [InlineData("a[0][b]=1&a[1]=y&a[]=z&a[0][c]=2", 1, "", "{\"a\":{\"0\":{\"b\":\"1\",\"c\":\"2\"},\"1\":\"y\",\"2\":\"z\"}}")]
+    [InlineData("a=v0&a=v1&a[][x]=y", 1, "", "{\"a\":{\"0\":\"v0\",\"1\":\"v1\",\"2\":{\"x\":\"y\"}}}")]
+    [InlineData("a=,x&a[0]=y", 1, "c", "{\"a\":{\"0\":\"\",\"1\":\"x\",\"2\":\"y\"}}")]
+    [InlineData("[a]=0&a[25]=v3&a[0]=v4", 20, "", "{\"a\":{\"0\":\"0\",\"25\":\"v3\",\"26\":\"v4\"}}")]
+    [InlineData("a=v0&a[1]=v1&a[x]=v2&a[]=v3", 1, "", "{\"a\":{\"0\":{\"0\":\"v0\",\"1\":\"v3\"},\"1\":\"v1\",\"x\":\"v2\"}}")]
+    [InlineData("a=y&a[19]=x", -1, "", "{\"a\":[\"y\",\"x\"]}")]
+    [InlineData("a=y&a[19]=x", -1, "t", "{\"a\":[\"y\",\"x\"]}")]
+    [InlineData("a=y&a[1]=x", 2, "", "{\"a\":[\"y\",\"x\"]}")]
+    [InlineData("a=y&a[1]=x", 2, "t", "{\"a\":[\"y\",\"x\"]}")]
+    [InlineData("m[a]=1&m=", -1, "", "{\"m\":[{\"a\":\"1\"},\"\"]}")]
+    [InlineData("a[b][c]=1&a[b]=", -1, "", "{\"a\":{\"b\":[{\"c\":\"1\"},\"\"]}}")]
+    [InlineData("a[a]=x&a.a=", -1, "d", "{\"a\":{\"a\":[\"x\",\"\"]}}")]
+    [InlineData("m[a]=1&m", -1, "n", "{\"m\":[{\"a\":\"1\"},null]}")]
+    [InlineData("a[]=x&a=", -1, "", "{\"a\":[\"x\",\"\"]}")]
+    [InlineData("a[]=&a[]=,", 0, "c", "{\"a\":{\"0\":\"\",\"1\":[\"\",\"\"]}}")]
+    [InlineData("a[]=x&a[]=y,z", 0, "c", "{\"a\":{\"0\":\"x\",\"1\":[\"y\",\"z\"]}}")]
+    [InlineData("a=x&a=y,z,w", 2, "c", "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\",\"3\":\"w\"}}")]
+    [InlineData("a=x&a=y,z", 1, "c", "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\"}}")]
+    [InlineData("a=x&a=y&a=1,2,3,4", 3, "c", "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"1\",\"3\":\"2\",\"4\":\"3\",\"5\":\"4\"}}")]
+    [InlineData("a=x&a=y,z,w&a=v", 2, "c", "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\",\"3\":\"w\",\"4\":\"v\"}}")]
+    [InlineData("a=1,2,3&a=4,5,6", 2, "c", "{\"a\":{\"0\":\"1\",\"1\":\"2\",\"2\":\"3\",\"3\":\"4\",\"4\":\"5\",\"5\":\"6\"}}")]
+    [InlineData("a=1,2&a=3,4,5,6", 3, "c", "{\"a\":{\"0\":\"1\",\"1\":\"2\",\"2\":\"3\",\"3\":\"4\",\"4\":\"5\",\"5\":\"6\"}}")]
+    [InlineData("a=x&a[b]=1&a[c]=2&[a]=y", -1, "", "{\"a\":{\"0\":\"x\",\"1\":{\"b\":\"1\"},\"2\":\"y\",\"c\":\"2\"}}")]
+    [InlineData("a=x&a[b]=1&a[2]=keep&a[c]=2&[a]=y", -1, "", "{\"a\":{\"0\":\"x\",\"1\":{\"b\":\"1\"},\"2\":\"keep\",\"3\":\"y\",\"c\":\"2\"}}")]
+    [InlineData("a=x&a[b]=1&a[c]=2&[a]=y", 2, "t", "THROWS")]
+    [InlineData("a[b]=x&a", -1, "n", "{\"a\":[{\"b\":\"x\"},null]}")]
+    public void ShouldMergeLikeQs6172(string query, int listLimit, string flags, string expected)
+    {
+        var options = new DecodeOptions
+        {
+            ListLimit = listLimit >= 0 ? listLimit : 20,
+            Comma = flags.Contains('c'),
+            ThrowOnLimitExceeded = flags.Contains('t'),
+            StrictNullHandling = flags.Contains('n'),
+            AllowDots = flags.Contains('d')
+        };
+
+        if (expected == "THROWS")
+        {
+            var act = () => Qs.Decode(query, options);
+            act.Should().Throw<InvalidOperationException>();
+            return;
+        }
+
+        CompatJson.ToJson(Qs.Decode(query, options)).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("false")]
+    [InlineData("")]
+    public void ShouldKeepAFalsyPrimitiveMergedIntoAListFromObjectInput(string kind)
+    {
+        object? falsy = kind switch { "0" => 0, "false" => false, _ => "" };
+        var input = new Dictionary<string, object?> { ["a[0]"] = "x", ["a"] = falsy };
+
+        var decoded = Qs.Decode(input);
+
+        decoded["a"].Should().BeEquivalentTo(new List<object?> { "x", falsy });
+    }
+
+    [Fact]
+    public void ShouldKeepAFalsyPrimitiveCollidingWithAnObjectFromObjectInput()
+    {
+        var decoded = Qs.Decode(new Dictionary<string, object?> { ["m[a]"] = "1", ["m"] = 0 });
+
+        CompatJson.ToJson(decoded).Should().Be("{\"m\":[{\"a\":\"1\"},0]}");
+    }
+
+    [Theory]
+    [InlineData("a", "y,z", 0, "{\"a\":{\"0\":\"y\",\"1\":\"z\"}}")]
+    [InlineData("a", "y,z,w", 2, "{\"a\":{\"0\":\"y\",\"1\":\"z\",\"2\":\"w\"}}")]
+    [InlineData("a[b]", "y,z,w", 2, "{\"a\":{\"b\":{\"0\":\"y\",\"1\":\"z\",\"2\":\"w\"}}}")]
+    [InlineData("a[0]", "y,z,w", 2, "{\"a\":[{\"0\":\"y\",\"1\":\"z\",\"2\":\"w\"}]}")]
+    public void ShouldConvertACommaValueFromObjectInputPastTheLimitLikeStringInput(
+        string key,
+        string value,
+        int listLimit,
+        string expected
+    )
+    {
+        var decoded = Qs.Decode(
+            new Dictionary<string, object?> { [key] = value },
+            new DecodeOptions { Comma = true, ListLimit = listLimit }
+        );
+
+        CompatJson.ToJson(decoded).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ShouldKeepAnIndexPastTheLimitWhenAPlainValueComesFirstInObjectInput()
+    {
+        var decoded = Qs.Decode(new Dictionary<string, object?> { ["m"] = "x", ["m[20]"] = "y" });
+
+        CompatJson.ToJson(decoded).Should().Be("{\"m\":{\"0\":\"x\",\"20\":\"y\"}}");
+    }
+
+    #endregion
+
+    #region decode: native input and decoder cases
+
+    [Fact]
+    public void ShouldNotReuseTheValueOfAnEarlierPairWhenADecoderReturnsNullForAKey()
+    {
+        var options = new DecodeOptions
+        {
+            Charset = Latin1,
+            Comma = true,
+            ListLimit = 1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (value, encoding, kind) =>
+                kind == DecodeKind.Key && value == "z" ? null : Utils.Decode(value, encoding)
+        };
+
+        var decoded = Qs.Decode("a=b,c&z=x", options);
+
+        CompatJson.ToJson(decoded).Should().Be("{\"a\":{\"0\":\"b\",\"1\":\"c\"}}");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldKeepADateThatSharesAKeyWithABracketKeyAsAValue(bool strictMerge)
+    {
+        var date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var options = new DecodeOptions { StrictMerge = strictMerge };
+
+        var dateFirst = Qs.Decode(
+            new Dictionary<string, object?> { ["b"] = date, ["b[c]"] = "x" },
+            options
+        );
+        var dateLast = Qs.Decode(
+            new Dictionary<string, object?> { ["b[c]"] = "x", ["b"] = date },
+            options
+        );
+
+        var first = dateFirst["b"].Should().BeAssignableTo<IList<object?>>().Subject;
+        first[0].Should().Be(date);
+        first[1].Should().BeEquivalentTo(new Dictionary<string, object?> { ["c"] = "x" });
+
+        var last = dateLast["b"].Should().BeAssignableTo<IList<object?>>().Subject;
+        last[0].Should().BeEquivalentTo(new Dictionary<string, object?> { ["c"] = "x" });
+        last[1].Should().Be(date);
+    }
+
+    [Fact]
+    public void ShouldAppendADateAfterAnIndexAndBeforeAnAppend()
+    {
+        var date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var afterIndex = Qs.Decode(new Dictionary<string, object?> { ["b[0]"] = "x", ["b"] = date });
+        afterIndex["b"].Should().BeEquivalentTo(new List<object?> { "x", date });
+
+        var beforeAppend = Qs.Decode(new Dictionary<string, object?> { ["b"] = date, ["b[]"] = "y" });
+        beforeAppend["b"].Should().BeEquivalentTo(new List<object?> { date, "y" });
+    }
+
+    [Fact]
+    public void ShouldNotTurnAPrimitiveIntoAKeyOnADateWithoutStrictMerge()
+    {
+        var date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var decoded = Qs.Decode(
+            new Dictionary<string, object?> { ["b"] = date, ["[b]"] = "x" },
+            new DecodeOptions { StrictMerge = false }
+        );
+
+        decoded["b"].Should().BeEquivalentTo(new List<object?> { date, "x" });
+    }
+
+    [Fact]
+    public void ShouldWrapADateAfterABracketKeyWithoutStrictMerge()
+    {
+        var date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var decoded = Qs.Decode(
+            new Dictionary<string, object?> { ["b[c]"] = "x", ["b"] = date },
+            new DecodeOptions { StrictMerge = false }
+        );
+
+        decoded["b"].Should().BeEquivalentTo(
+            new List<object?> { new Dictionary<string, object?> { ["c"] = "x" }, date }
+        );
+    }
+
+    [Fact]
+    public void ShouldMergeCyclicValuesFromObjectInputWithoutRecursingForever()
+    {
+        var c1 = new Dictionary<string, object?> { ["b"] = "c" };
+        c1["self"] = c1;
+        var c2 = new Dictionary<string, object?> { ["b"] = "c" };
+        c2["self"] = c2;
+
+        var result = Qs.Decode(
+            new Dictionary<string, object?> { ["a[0]"] = "x", ["a"] = new List<object?> { c1, c2 } }
+        );
+
+        var a = result["a"].Should().BeAssignableTo<IList<object?>>().Subject;
+        a[0].Should().Be("x");
+        var merged = a[1].Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
+        merged["b"].Should().BeEquivalentTo(new List<object?> { "c", "c" });
+        merged["self"].Should().BeSameAs(merged);
+
+        var same = new Dictionary<string, object?> { ["b"] = "c" };
+        same["self"] = same;
+        var twice = Qs.Decode(
+            new Dictionary<string, object?> { ["a[0]"] = "x", ["a"] = new List<object?> { same, same } }
+        );
+
+        var twiceMerged = twice["a"].Should().BeAssignableTo<IList<object?>>().Subject[1]
+            .Should().BeAssignableTo<IDictionary<string, object?>>().Subject;
+        twiceMerged["b"].Should().BeEquivalentTo(new List<object?> { "c", "c" });
+        twiceMerged["self"].Should().BeSameAs(twiceMerged);
+    }
+
+    #endregion
+
     #region decode: charset sentinel and key escapes
 
     [Theory]

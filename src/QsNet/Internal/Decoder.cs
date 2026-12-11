@@ -460,6 +460,10 @@ internal static class Decoder
     {
         var leaf = valuesParsed ? value : ParseListValue(value, options, StructuredListLength(chain, value));
 
+        // A comma value split just now converts past the limit like one parsed from a string.
+        if (!ReferenceEquals(leaf, value) && leaf is List<object?> splitValues && splitValues.Count > options.ListLimit)
+            leaf = Utils.CombineWithLimit(new List<object?>(), splitValues, options);
+
         for (var i = chain.Count - 1; i >= 0; i--)
         {
             var root = chain[i];
