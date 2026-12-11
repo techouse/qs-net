@@ -61,6 +61,10 @@ public class JsNumberFormattingTests
     [InlineData(2.2250738585072014E-308, "2.2250738585072014e-308")]
     [InlineData(1.7976931348623157e308, "1.7976931348623157e+308")]
     [InlineData(1e23, "1e+23")]
+    // Just below a power of ten, where the logarithm estimate of the decimal exponent comes out one too high.
+    [InlineData(999.9999999999999, "999.9999999999999")]
+    [InlineData(0.09999999999999999, "0.09999999999999999")]
+    [InlineData(99999999999999980000.0, "99999999999999980000")]
     public void ExactSearchFormatsLikeJavaScript(double value, string expected)
     {
         // netstandard2.0 uses the exact search; check it on every target.
