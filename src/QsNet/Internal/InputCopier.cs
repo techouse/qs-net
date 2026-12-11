@@ -1,6 +1,7 @@
 #if NETSTANDARD2_0
 using System.Collections.Generic;
 #endif
+using System;
 using System.Collections;
 
 namespace QsNet.Internal;
@@ -19,7 +20,7 @@ namespace QsNet.Internal;
 ///     </para>
 ///     <para>
 ///         For custom-decoder results, a set stays a <see cref="HashSet{T}" /> with the same comparer (merging
-///         treats sets with legacy set semantics), and a generic collection of value types, such as a
+///         treats sets with legacy set semantics), and a sequence of primitive values, such as a
 ///         <c>HashSet&lt;int&gt;</c>, is kept as it is: it cannot hold containers and merging never updates it.
 ///     </para>
 /// </remarks>
@@ -58,9 +59,10 @@ internal sealed class InputCopier(bool decoderResults = false)
         if (_copies.TryGetValue(value, out var existing))
             return existing;
 
-        // A generic collection of value types (HashSet<int>, a lazy IEnumerable<int>) cannot hold containers and
-        // merging never updates it. Non-generic collections (Queue, ArrayList, ...) can, so they are copied.
-        if (decoderResults && value is not (IDictionary or ICollection or IEnumerable<object?>))
+        // A sequence of primitive values (HashSet<int>, a lazy IEnumerable<long>) cannot hold containers and
+        // merging never updates it, so it is kept as it is. Anything else, including non-generic sequences, may
+        // hold the caller's maps, so it is copied.
+        if (decoderResults && HoldsOnlyPrimitives(value))
             return value;
 
         object copy = value switch
@@ -98,6 +100,13 @@ internal sealed class InputCopier(bool decoderResults = false)
             }
         }
     }
+
+    private static bool HoldsOnlyPrimitives(object value) =>
+        value is IEnumerable<int> or IEnumerable<long> or IEnumerable<short> or IEnumerable<sbyte>
+            or IEnumerable<byte> or IEnumerable<uint> or IEnumerable<ulong> or IEnumerable<ushort>
+            or IEnumerable<double> or IEnumerable<float> or IEnumerable<decimal> or IEnumerable<bool>
+            or IEnumerable<char> or IEnumerable<DateTime> or IEnumerable<DateTimeOffset> or IEnumerable<TimeSpan>
+            or IEnumerable<Guid>;
 
     // A custom IDictionary can yield a null key; it becomes the empty key instead of failing.
     private static string KeyOf(object? key) => key is null ? string.Empty : Utils.ToKeyString(key);
