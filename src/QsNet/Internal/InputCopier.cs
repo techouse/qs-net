@@ -61,10 +61,11 @@ internal sealed class InputCopier(bool decoderResults = false)
         if (_copies.TryGetValue(value, out var existing))
             return existing;
 
-        // A sequence of primitive values (HashSet<int>, a lazy IEnumerable<long>) cannot hold containers and
-        // merging never updates it, so it is kept as it is. Anything else, including non-generic sequences, may
-        // hold the caller's maps, so it is copied.
-        if (decoderResults && HoldsOnlyPrimitives(value))
+        // A set or lazy sequence of primitive values (HashSet<int>, an IEnumerable<long>) cannot hold containers
+        // and merging never updates it, so it is kept as it is. A list of them (int[], List<int>) is copied like
+        // any list, because merging into it updates every place that shares it, as with a JavaScript array.
+        // Anything else, including non-generic sequences, may hold the caller's maps, so it is copied.
+        if (decoderResults && value is not IList && HoldsOnlyPrimitives(value))
             return value;
 
         object copy = value switch

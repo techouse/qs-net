@@ -996,7 +996,9 @@ QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared wi
   is an ASCII decimal without leading zeros up to `9007199254740991`. Larger numeric-looking input keys stay ordinary
   string keys instead of reproducing JavaScript's precision-loss overwrites at `2^53`. Overflow and conflict indices
   generated past that point (`a[9007199254740991]=x&a=y` appends at `9007199254740992`) use checked 64-bit arithmetic
-  and skip keys that are already taken.
+  and skip keys that are already taken. When a value is put in front of an overflow map, only those indices move up
+  by one; other keys such as `01` keep their name, where Node `qs` passes every key through `parseInt` (`01` becomes
+  `2`, a non-numeric key becomes `NaN`).
 - **Numeric entities above `U+10FFFF` (Decision D4):** stay literal instead of wrapping around.
 - **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
   already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after
@@ -1020,6 +1022,10 @@ These .NET-specific differences also predate v6.17.1 and are unchanged:
   "two" }` decodes to `{ "a": ["one", "two"] }`. Other `IDictionary` types are taken as structured input, keys
   unchanged, like a JavaScript object passed to Node `qs`.
 - **Numbers are formatted by .NET** when encoding (`1E+20`, where JavaScript writes `100000000000000000000`).
+
+A list a custom decoder returns for several keys is compacted once for all of them: when a sparse index is merged
+into it, every key sees the compacted list, where Node `qs` compacts only the first place it reaches and leaves the
+hole in the others.
 
 ---
 

@@ -203,8 +203,9 @@ internal static class Decoder
             else
             {
                 // Only a list being combined into counts; Last/First do not grow it.
+                // Like qs `isArray(obj[key]) ? obj[key].length : 0`, for a list of any element type.
                 var currentLength =
-                    existingVal is IList<object?> existingList
+                    existingVal is IList existingList and not byte[]
                     && (options.Duplicates == Duplicates.Combine || isBracketArrayKey)
                         ? existingList.Count
                         : 0;

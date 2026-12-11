@@ -631,6 +631,9 @@ internal static partial class Utils
     /// </exception>
     internal static object CombineWithLimit(object? a, object? b, DecodeOptions options)
     {
+        // qs `[].concat(a, b)` spreads any array, so a typed list (int[], List<int>) spreads too.
+        a = AsSpreadable(a);
+        b = AsSpreadable(b);
         if (!IsOverflow(a) || a is not IDictionary overflow)
             return EnforceListLimit(Combine<object?>(a, b), options);
 
@@ -647,6 +650,9 @@ internal static partial class Utils
 
         return target;
     }
+
+    private static object? AsSpreadable(object? value) =>
+        value is IList list and not (byte[] or IEnumerable<object?>) ? MaterializeList(list) : value;
 
     #endregion
 

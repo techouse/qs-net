@@ -246,13 +246,9 @@ public static class Qs
         DecodeOptions options
     )
     {
-        var result = new Dictionary<string, object?>();
-        // Decoded key token -> representative raw key stored in `result`.
-        // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
-        var decodedKeyBuckets = new Dictionary<string, string>();
-        // One copier for every pair, so values shared between pairs stay shared in the copy.
-        var copier = new InputCopier();
-
+        // Read every pair first, then copy: a sequence may yield the same container more than once and change
+        // it in between, and like qs reading an object, every place that holds it sees its final contents.
+        var pairs = new List<(string RawKey, string DecodedKey, object? Value)>();
         foreach (var kv in input)
         {
             var rawKey = kv.Key ?? string.Empty;
@@ -260,10 +256,20 @@ public static class Qs
                 continue;
 
             var decodedKey = options.DecodeKey(rawKey, options.Charset) ?? string.Empty;
-            if (decodedKey.Length == 0)
-                continue;
+            if (decodedKey.Length != 0)
+                pairs.Add((rawKey, decodedKey, kv.Value));
+        }
 
-            var value = copier.Copy(kv.Value);
+        var result = new Dictionary<string, object?>();
+        // Decoded key token -> representative raw key stored in `result`.
+        // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
+        var decodedKeyBuckets = new Dictionary<string, string>();
+        // One copier for every pair, so values shared between pairs stay shared in the copy.
+        var copier = new InputCopier();
+
+        foreach (var (rawKey, decodedKey, rawValue) in pairs)
+        {
+            var value = copier.Copy(rawValue);
 
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
             {

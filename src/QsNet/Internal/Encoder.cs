@@ -286,7 +286,7 @@ internal static class Encoder
                             else
                                 foreach (var el in itemsForJoin)
                                     strings.Add(
-                                        frame.Encoder == null && el is byte[] bytes
+                                        el is byte[] bytes
                                             ? BytesToString(bytes, frame.Charset)
                                             : Utils.ToJsString(el)
                                     );

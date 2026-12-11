@@ -97,6 +97,24 @@ public class Qs6171EncodeCompatibilityTests
             .Should().Be("a=%5Bobject%20Object%5D%2Cb%2Cc");
     }
 
+    [Theory]
+    [InlineData(false, "a=hello%2Cworld")]
+    [InlineData(true, "a=hello,world")]
+    public void ShouldJoinByteArraysInACommaListAsText(bool encodeValuesOnly, string expected)
+    {
+        // qs joins a Buffer as its text; QsNet reads a byte[] with the charset, as for a single value.
+        var options = new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = encodeValuesOnly };
+
+        Qs.Encode(
+                new Dictionary<string, object?>
+                {
+                    ["a"] = new List<object?> { Encoding.UTF8.GetBytes("hello"), "world" }
+                },
+                options
+            )
+            .Should().Be(expected);
+    }
+
     [Fact]
     public void ShouldPassOriginalCommaElementsToCustomEncoder()
     {
