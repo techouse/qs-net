@@ -13,7 +13,7 @@ internal static class Workloads
     public static readonly string[] Names =
     [
         "duplicates", "push", "indexed", "reversed", "sparse", "nested", "mixed",
-        "overflow", "strict", "object-indexed", "object-pairs"
+        "overflow", "strict", "flat", "comma", "object-indexed", "object-pairs"
     ];
 
     /// <summary>Limits are raised above <c>n</c> so the workload is real and not cut off.</summary>
@@ -29,6 +29,9 @@ internal static class Workloads
 
     public static string Query(string name, int n)
     {
+        if (name == "comma")
+            return "a=" + string.Join(",", Enumerable.Range(0, n));
+
         var sb = new StringBuilder(n * 12);
         for (var i = 0; i < n; i++)
         {
@@ -48,6 +51,7 @@ internal static class Workloads
                     else sb.Append("a[k").Append(i).Append("]=y");
                     break;
                 case "overflow": sb.Append("a=").Append(i); break; // default arrayLimit (20): soft overflow
+                case "flat": sb.Append('k').Append(i).Append("=v"); break;
                 default: throw new ArgumentException(name);
             }
         }
@@ -78,6 +82,8 @@ internal static class Workloads
 
     public static Dictionary<string, object?> Run(string name, object input, int n)
     {
+        if (name == "comma")
+            return Qs.Decode(input, new DecodeOptions { Comma = true, ListLimit = n + 10 });
         var opts = name == "overflow" ? new DecodeOptions { ParameterLimit = n + 10 } : Options(n, name == "strict");
         return Qs.Decode(input, opts);
     }

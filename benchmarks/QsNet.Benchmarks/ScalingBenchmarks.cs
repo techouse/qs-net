@@ -12,7 +12,7 @@ public class ScalingBenchmarks
     private object _input = null!;
 
     [Params("duplicates", "push", "indexed", "reversed", "sparse", "nested", "mixed", "overflow", "strict",
-        "object-indexed", "object-pairs")]
+        "flat", "comma", "object-indexed", "object-pairs")]
     public string Workload { get; set; } = "duplicates";
 
     [Params(1000, 4000, 16000)] public int Size { get; set; }
