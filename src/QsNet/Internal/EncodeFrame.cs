@@ -65,10 +65,10 @@ internal sealed class EncodeFrame(
     public int CurrentDepth { get; } = currentDepth;
 
     /// <summary>
-    ///     Whether <see cref="Data" /> is the joined, already encoded elements of a comma list, so only its key
-    ///     is left to encode.
+    ///     The joined, already encoded elements of a comma list that <see cref="Data" /> was taken from. While the
+    ///     value still equals it (a filter may replace it), only the key is left to encode.
     /// </summary>
-    public bool ValueIsEncoded { get; init; }
+    public string? EncodedJoin { get; init; }
 
     public EncodePhase Phase { get; set; } = EncodePhase.Start;
     public object? Obj { get; set; }
