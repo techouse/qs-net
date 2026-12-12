@@ -90,12 +90,14 @@ public class DecodeScalingTests
 
     // Shapes that leave holes, at indices that grow with the number of pairs, so anything that pays per hole
     // grows about 16x. "Roots" shapes repeat a small sparse list under many keys.
-    public static TheoryData<string> SparseShapes =>
+    private static readonly string[] SparseShapeNames =
     [
         "root-index", "named-then-index", "diagonal", "second-write", "roots-index", "roots-name-then-index",
         "roots-index-then-name", "roots-scalar-then-index", "roots-index-then-zero", "roots-push-then-index",
         "roots-brackets"
     ];
+
+    public static TheoryData<string> SparseShapes => [.. SparseShapeNames];
 
     private static string SparseQuery(string shape, int n, int index)
     {
@@ -221,25 +223,61 @@ public class DecodeScalingTests
     {
         foreach (var workload in new[] { "duplicates", "push", "indexed", "reversed", "sparse", "nested" })
         {
-            double Best(int n)
-            {
-                var query = Query(workload, n);
-                var options = Options(workload, n);
-                for (var i = 0; i < 3; i++) Qs.Decode(query, options);
-                GC.Collect();
-                var best = double.MaxValue;
-                for (var r = 0; r < 5; r++)
-                {
-                    var sw = Stopwatch.StartNew();
-                    Qs.Decode(query, options);
-                    best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
-                }
-
-                return best;
-            }
-
-            var ratio = Best(16000) / Math.Max(Best(4000), 0.01);
-            ratio.Should().BeLessThan(12.0, $"{workload}: 4x the pairs should cost about 4x (quadratic is 16x)");
+            ShouldScaleLinearly(workload, n => Query(workload, n), n => Options(workload, n));
         }
+
+        foreach (var shape in SparseShapeNames)
+            ShouldScaleLinearly(shape, n => SparseQuery(shape, n, n), _ => SparseOptions);
+    }
+
+    private static void ShouldScaleLinearly(
+        string workload,
+        Func<int, string> queryFor,
+        Func<int, DecodeOptions> optionsFor
+    )
+    {
+        const int smallSize = 4000;
+        const int largeSize = 16000;
+        const int warmupCount = 5;
+        const int sampleCount = 9;
+        var smallQuery = queryFor(smallSize);
+        var largeQuery = queryFor(largeSize);
+        var smallOptions = optionsFor(smallSize);
+        var largeOptions = optionsFor(largeSize);
+
+        for (var i = 0; i < warmupCount; i++)
+        {
+            Qs.Decode(smallQuery, smallOptions);
+            Qs.Decode(largeQuery, largeOptions);
+        }
+
+        GC.Collect();
+        var smallSamples = new double[sampleCount];
+        var largeSamples = new double[sampleCount];
+        for (var i = 0; i < sampleCount; i++)
+        {
+            if (i % 2 == 0)
+            {
+                smallSamples[i] = Elapsed(smallQuery, smallOptions);
+                largeSamples[i] = Elapsed(largeQuery, largeOptions);
+            }
+            else
+            {
+                largeSamples[i] = Elapsed(largeQuery, largeOptions);
+                smallSamples[i] = Elapsed(smallQuery, smallOptions);
+            }
+        }
+
+        Array.Sort(smallSamples);
+        Array.Sort(largeSamples);
+        var ratio = largeSamples[sampleCount / 2] / Math.Max(smallSamples[sampleCount / 2], 0.01);
+        ratio.Should().BeLessThan(12.0, $"{workload}: 4x the pairs should cost about 4x (quadratic is 16x)");
+    }
+
+    private static double Elapsed(string query, DecodeOptions options)
+    {
+        var sw = Stopwatch.StartNew();
+        Qs.Decode(query, options);
+        return sw.Elapsed.TotalMilliseconds;
     }
 }
