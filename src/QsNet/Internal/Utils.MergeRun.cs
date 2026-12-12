@@ -100,7 +100,7 @@ internal static partial class Utils
             if (frame.ResultIsSet)
                 return ToSet(targetList);
 
-            if (CountElements(targetList) <= options.ListLimit)
+            if (targetList.Count <= options.ListLimit || CountElements(targetList) <= options.ListLimit)
                 return targetList;
 
             if (options.ThrowOnLimitExceeded)

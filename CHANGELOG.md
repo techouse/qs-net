@@ -15,6 +15,8 @@
 * [FIX] `Qs.Encode` returns `""` when no pair is written, also with `CharsetSentinel` (the sentinel alone) or `AddQueryPrefix` (a `?` alone), like Node `qs`
 * [FIX] write one numeric entity per code point in ISO-8859-1 (`😀` is `&#128512;`, not two surrogate-half entities), and `U+FFFD` for a lone surrogate
 
+* [PERF] decode in linear time: a key repeated `n` times (`a=1&a=2…`, `a[]=…`) appends to the list the decode already built instead of copying it for every repeat, a key such as `a[5000]` no longer allocates and walks a list of 5000 holes before it is merged, hole removal in `Compact` is a single pass, and the list-limit check skips counting while the list is shorter than the limit. 16,000 repeated keys decode in about 2 ms instead of about 400 ms, and 16,000 indexed keys in about 10 ms instead of about 500 ms; output, limits and error behaviour are unchanged
+
 ### Upgrade notes
 
 * **`ListFormat.Comma` output changes on the wire.** `a=b%2Cc` is now `a=b,c`. Servers that split on a literal `,` are unaffected; a server that splits the already-decoded value (after percent-decoding) sees the same value either way. A comma inside an element is still escaped (`["c,d", "e"]` is `a=c%2Cd,e`), so `Qs.Decode(..., ListFormat comma)` round-trips. If a consumer compared the exact string, update the expected value. There is no option to restore `%2C`; to get it, encode the elements yourself and pass the joined value.

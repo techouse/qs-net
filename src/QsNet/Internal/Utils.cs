@@ -486,6 +486,14 @@ internal static partial class Utils
                                 case Dictionary<string, object?> ds when visited.Add(ds):
                                     stack.Push(ds);
                                     break;
+                                case SparseSingleList single:
+                                    {
+                                        var settled = single.ToList();
+                                        dict[kv.Key] = settled;
+                                        visited.Add(settled);
+                                        stack.Push(settled);
+                                        break;
+                                    }
                                 case List<object?> l when visited.Add(l):
                                     stack.Push(l);
                                     break;
@@ -533,6 +541,14 @@ internal static partial class Utils
                                 case Dictionary<string, object?> ds when visited.Add(ds):
                                     stack.Push(ds);
                                     break;
+                                case SparseSingleList single:
+                                    {
+                                        var settled = single.ToList();
+                                        dictS[kv.Key] = settled;
+                                        visited.Add(settled);
+                                        stack.Push(settled);
+                                        break;
+                                    }
                                 case List<object?> l when visited.Add(l):
                                     stack.Push(l);
                                     break;
@@ -570,45 +586,63 @@ internal static partial class Utils
                     break;
 
                 case List<object?> list:
-                    for (var i = list.Count - 1; i >= 0; i--)
-                        switch (list[i])
+                    {
+                        // One forward pass: removing holes one by one would shift the tail each time.
+                        var write = 0;
+                        for (var i = 0; i < list.Count; i++)
                         {
-                            case Undefined:
-                                if (allowSparseLists)
-                                    list[i] = null;
-                                else
-                                    list.RemoveAt(i);
-                                break;
-                            case Dictionary<object, object?> d when visited.Add(d):
-                                stack.Push(d);
-                                break;
-                            case Dictionary<string, object?> ds when visited.Add(ds):
-                                stack.Push(ds);
-                                break;
-                            case List<object?> l when visited.Add(l):
-                                stack.Push(l);
-                                break;
-                            case HashSet<object?> hs when visited.Add(hs):
-                                stack.Push(hs);
-                                break;
-                            case IDictionary id:
-                                if (convertedMaps.TryGetValue(id, out var cached))
-                                {
-                                    list[i] = cached;
+                            var item = list[i];
+                            switch (item)
+                            {
+                                case Undefined:
+                                    if (!allowSparseLists)
+                                        continue;
+                                    item = null;
                                     break;
-                                }
-
-                                if (!visited.Add(id))
+                                case SparseSingleList single:
+                                    {
+                                        var settled = single.ToList();
+                                        visited.Add(settled);
+                                        stack.Push(settled);
+                                        item = settled;
+                                        break;
+                                    }
+                                case Dictionary<object, object?> d when visited.Add(d):
+                                    stack.Push(d);
                                     break;
+                                case Dictionary<string, object?> ds when visited.Add(ds):
+                                    stack.Push(ds);
+                                    break;
+                                case List<object?> l when visited.Add(l):
+                                    stack.Push(l);
+                                    break;
+                                case HashSet<object?> hs when visited.Add(hs):
+                                    stack.Push(hs);
+                                    break;
+                                case IDictionary id:
+                                    if (convertedMaps.TryGetValue(id, out var cached))
+                                    {
+                                        item = cached;
+                                        break;
+                                    }
 
-                                var converted = ToObjectKeyedDictionary(id);
-                                convertedMaps[id] = converted;
-                                list[i] = converted;
-                                stack.Push(converted);
-                                break;
+                                    if (!visited.Add(id))
+                                        break;
+
+                                    var converted = ToObjectKeyedDictionary(id);
+                                    convertedMaps[id] = converted;
+                                    item = converted;
+                                    stack.Push(converted);
+                                    break;
+                            }
+
+                            list[write++] = item;
                         }
 
-                    break;
+                        if (write < list.Count)
+                            list.RemoveRange(write, list.Count - write);
+                        break;
+                    }
             }
         }
 

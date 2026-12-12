@@ -813,7 +813,7 @@ internal static partial class Utils
             case not null when IsListLike(target):
                 {
                     var targetList = AsMutableList(target);
-                    if (CountElements(targetList) >= options.ListLimit)
+                    if (targetList.Count >= options.ListLimit && CountElements(targetList) >= options.ListLimit)
                     {
                         if (options.ThrowOnLimitExceeded)
                             throw CreateListLimitExceededException(options.ListLimit);
@@ -854,7 +854,7 @@ internal static partial class Utils
             combined.Add(source);
 
         // Holes in a sparse list do not count towards the limit.
-        if (CountElements(combined) > options.ListLimit)
+        if (combined.Count > options.ListLimit && CountElements(combined) > options.ListLimit)
         {
             if (options.ThrowOnLimitExceeded)
                 throw CreateListLimitExceededException(options.ListLimit);

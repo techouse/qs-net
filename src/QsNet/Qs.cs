@@ -100,7 +100,8 @@ public static class Qs
                 continue;
             }
 
-            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString);
+            // A one-index list stays virtual until it is merged or compacted: see SparseSingleList.
+            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true);
 
             if (parsed is null)
                 continue;
@@ -268,6 +269,8 @@ public static class Qs
         var decodedKeyBuckets = new Dictionary<string, string>();
         // One copier for every pair, so values shared between pairs stay shared in the copy.
         var copier = new InputCopier();
+        // Lists a repeated key's combine created, so the next repeat appends instead of copying.
+        Dictionary<string, List<object?>>? ownedLists = null;
 
         foreach (var (rawKey, decodedKey, rawValue) in pairs)
         {
@@ -287,7 +290,7 @@ public static class Qs
                 case Duplicates.Combine:
                 case Duplicates.First when isBracketArrayKey:
                 case Duplicates.Last when isBracketArrayKey:
-                    result[bucketKey] = Utils.CombineWithLimit(existing, value, options);
+                    result[bucketKey] = Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedLists);
                     break;
                 case Duplicates.Last:
                     result[bucketKey] = value;

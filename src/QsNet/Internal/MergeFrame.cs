@@ -88,7 +88,9 @@ internal sealed class MergeFrame
         {
             TargetList = target,
             SourceList = source,
-            SourceCount = source.Count
+            SourceCount = source.Count,
+            // A list of holes and one element is walked at that element only.
+            Index = source is SparseSingleList single ? single.Index : 0
         };
 
     public static MergeFrame ForMap(

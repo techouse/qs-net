@@ -169,6 +169,7 @@ internal static class Decoder
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
         var decodedContainer = false;
+        Dictionary<string, List<object?>>? ownedLists = null;
 
         for (var i = 0; i < parts.Count; i++)
         {
@@ -278,7 +279,7 @@ internal static class Decoder
                     case Duplicates.Combine:
                     case Duplicates.First when isBracketArrayKey:
                     case Duplicates.Last when isBracketArrayKey:
-                        obj[key] = Utils.CombineWithLimit(existingVal, value, options);
+                        obj[key] = CombineDuplicate(key, existingVal, value, options, ref ownedLists);
                         break;
                     case Duplicates.Last:
                         obj[key] = value;
@@ -297,6 +298,48 @@ internal static class Decoder
         if (decodedContainer)
             CopyDecoderResults(obj);
         return obj;
+    }
+
+    /// <summary>
+    ///     Combines a repeated key's value into the existing one. A list this parse created for the key by an
+    ///     earlier combine is appended to in place while it stays within <see cref="DecodeOptions.ListLimit" />
+    ///     (copying it for every repeat would make a key repeated <c>n</c> times cost <c>O(n²)</c>); everything
+    ///     else, including the step past the limit, takes <see cref="Utils.CombineWithLimit" />.
+    /// </summary>
+    internal static object? CombineDuplicate(
+        string key,
+        object? existing,
+        object? value,
+        DecodeOptions options,
+        ref Dictionary<string, List<object?>>? ownedLists
+    )
+    {
+        if (existing is List<object?> list
+            && ownedLists is not null
+            && ownedLists.TryGetValue(key, out var owned)
+            && ReferenceEquals(owned, list))
+        {
+            if (value is List<object?> more)
+            {
+                if (list.Count + more.Count <= options.ListLimit)
+                {
+                    list.AddRange(more);
+                    return list;
+                }
+            }
+            else if (value is null or string or not (IEnumerable or IDictionary) && list.Count < options.ListLimit)
+            {
+                list.Add(value);
+                return list;
+            }
+        }
+
+        var combined = Utils.CombineWithLimit(existing, value, options);
+        if (combined is List<object?> fresh)
+            (ownedLists ??= new Dictionary<string, List<object?>>(StringComparer.Ordinal))[key] = fresh;
+        else
+            ownedLists?.Remove(key);
+        return combined;
     }
 
     private static bool ContainsOrdinal(string value, string part) =>
@@ -450,12 +493,15 @@ internal static class Decoder
     /// <param name="value">The value to assign to the last key in the chain.</param>
     /// <param name="options">The decoding options that affect how the object is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
+    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseSingleList" /> (for
+    ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
     /// <returns>The resulting object after parsing the chain.</returns>
     private static object? ParseObject(
         List<string> chain,
         object? value,
         DecodeOptions options,
-        bool valuesParsed
+        bool valuesParsed,
+        bool sparseSingle = false
     )
     {
         var leaf = valuesParsed ? value : ParseListValue(value, options, StructuredListLength(chain, value));
@@ -520,11 +566,16 @@ internal static class Decoder
                 else if (isListIndex && index < options.ListLimit)
                 {
                     // Build a sparse list up to index; Undefined marks the holes.
-                    var size = (int)index + 1;
-                    var list = new List<object?>(size);
-                    for (var j = 0; j < size; j++)
-                        list.Add(j == index ? leaf : Undefined.Instance);
-                    obj = list;
+                    if (sparseSingle)
+                        obj = new SparseSingleList((int)index, leaf);
+                    else
+                    {
+                        var size = (int)index + 1;
+                        var list = new List<object?>(size);
+                        for (var j = 0; j < size; j++)
+                            list.Add(j == index ? leaf : Undefined.Instance);
+                        obj = list;
+                    }
                 }
                 else if (isListIndex && options.ThrowOnLimitExceeded)
                     throw Utils.CreateListLimitExceededException(options.ListLimit);
@@ -580,12 +631,15 @@ internal static class Decoder
     /// <param name="value">The value associated with the key.</param>
     /// <param name="options">The decoding options that affect how the key-value pair is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
+    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseSingleList" /> (for
+    ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
     /// <returns>The resulting object after parsing the key-value pair.</returns>
     internal static object? ParseKeys(
         string? givenKey,
         object? value,
         DecodeOptions options,
-        bool valuesParsed
+        bool valuesParsed,
+        bool sparseSingle = false
     )
     {
         if (string.IsNullOrEmpty(givenKey))
@@ -598,7 +652,7 @@ internal static class Decoder
             options.StrictDepth
         );
 
-        return ParseObject(segments, value, options, valuesParsed);
+        return ParseObject(segments, value, options, valuesParsed, sparseSingle);
     }
 
     /// <summary>
