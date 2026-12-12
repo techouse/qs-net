@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using FluentAssertions;
+using QsNet.Enums;
 using QsNet.Models;
 using Xunit;
 
@@ -169,6 +170,32 @@ public class DecodeScalingTests
         var near = Allocated(SparseQuery(shape, 200, 10), SparseOptions);
         var far = Allocated(SparseQuery(shape, 200, 100_000), SparseOptions);
         ((double)far / near).Should().BeLessThan(1.5, $"{shape} must cost the same at a far index");
+    }
+
+    public static TheoryData<string> CallbackValues => ["int-array", "int-list", "dictionary", "object-list"];
+
+    [Theory]
+    [MemberData(nameof(CallbackValues))]
+    public void ShouldAppendRepeatedDecoderResultsInLinearTime(string kind)
+    {
+        object value = kind switch
+        {
+            "int-array" => new[] { 1 },
+            "int-list" => new List<int> { 1 },
+            "dictionary" => new Dictionary<string, object?> { ["b"] = "c" },
+            _ => new List<object?> { 1 }
+        };
+        var options = SparseOptions.CopyWith(decoderWithKind: (v, _, k) => k == DecodeKind.Value ? value : v);
+
+        long For(int n)
+        {
+            var query = Query("duplicates", n);
+            var result = (System.Collections.IList)Qs.Decode(query, options)["a"]!;
+            result.Count.Should().Be(n);
+            return Allocated(query, options);
+        }
+
+        ((double)For(4000) / For(1000)).Should().BeLessThan(7.0, $"repeated {kind} values must not copy the list");
     }
 
     [Fact]

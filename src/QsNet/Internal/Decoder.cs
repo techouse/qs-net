@@ -324,19 +324,8 @@ internal static class Decoder
             && ownedLists.TryGetValue(key, out var owned)
             && ReferenceEquals(owned, list))
         {
-            if (value is List<object?> more)
-            {
-                if (list.Count + more.Count <= options.ListLimit)
-                {
-                    list.AddRange(more);
-                    return list;
-                }
-            }
-            else if (value is null or string or not (IEnumerable or IDictionary) && list.Count < options.ListLimit)
-            {
-                list.Add(value);
+            if (TryAppend(list, value, options.ListLimit))
                 return list;
-            }
         }
 
         var combined = Utils.CombineWithLimit(existing, value, options);
@@ -345,6 +334,41 @@ internal static class Decoder
         else
             ownedLists?.Remove(key);
         return combined;
+    }
+
+    /// <summary>
+    ///     Appends <paramref name="value" /> to <paramref name="list" /> as <see cref="Utils.CombineWithLimit" />
+    ///     would: a list (also a typed one, such as <c>int[]</c>) is spread one level, anything else is one element.
+    ///     Returns <see langword="false" />, leaving the list alone, when the result would pass the limit or the
+    ///     value needs the general path (an overflow map, or a sequence whose length is unknown).
+    /// </summary>
+    private static bool TryAppend(List<object?> list, object? value, int limit)
+    {
+        switch (value)
+        {
+            case IEnumerable<object?> items:
+                var count = items switch
+                {
+                    ICollection collection => collection.Count,
+                    IReadOnlyCollection<object?> readOnly => readOnly.Count,
+                    _ => -1
+                };
+                if (count < 0 || list.Count > limit - count)
+                    return false;
+                list.AddRange(items);
+                return true;
+            case IList typed and not byte[]:
+                if (list.Count > limit - typed.Count)
+                    return false;
+                foreach (var item in typed)
+                    list.Add(item);
+                return true;
+            default:
+                if (list.Count >= limit || Utils.IsOverflow(value))
+                    return false;
+                list.Add(value);
+                return true;
+        }
     }
 
     private static bool ContainsOrdinal(string value, string part) =>
