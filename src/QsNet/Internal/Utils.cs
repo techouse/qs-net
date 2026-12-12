@@ -471,109 +471,58 @@ internal static partial class Utils
 
             switch (node)
             {
+                // A dictionary is not written while it is enumerated: netstandard2.0 hosts such as Mono and
+                // .NET Framework invalidate the enumerator even when only a value is replaced.
                 case Dictionary<object, object?> dict:
                     {
-                        var toRemove = new List<object>();
+                        List<object>? removed = null;
+                        List<KeyValuePair<object, object?>>? replaced = null;
                         foreach (var kv in dict)
-                            switch (kv.Value)
+                        {
+                            if (kv.Value is Undefined)
                             {
-                                case Undefined:
-                                    toRemove.Add(kv.Key);
-                                    break;
-                                case Dictionary<object, object?> d when visited.Add(d):
-                                    stack.Push(d);
-                                    break;
-                                case Dictionary<string, object?> ds when visited.Add(ds):
-                                    stack.Push(ds);
-                                    break;
-                                case SparseSingleList single:
-                                    {
-                                        var settled = single.ToList();
-                                        dict[kv.Key] = settled;
-                                        visited.Add(settled);
-                                        stack.Push(settled);
-                                        break;
-                                    }
-                                case List<object?> l when visited.Add(l):
-                                    stack.Push(l);
-                                    break;
-                                case HashSet<object?> hs when visited.Add(hs):
-                                    stack.Push(hs);
-                                    break;
-                                case IDictionary id:
-                                    {
-                                        if (convertedMaps.TryGetValue(id, out var cached))
-                                        {
-                                            dict[kv.Key] = cached;
-                                            break;
-                                        }
-
-                                        if (!visited.Add(id))
-                                            break;
-
-                                        // Fallback for non-generic IDictionary (e.g. Hashtable)
-                                        var converted = ToObjectKeyedDictionary(id);
-                                        convertedMaps[id] = converted;
-                                        dict[kv.Key] = converted;
-                                        stack.Push(converted);
-                                        break;
-                                    }
+                                (removed ??= []).Add(kv.Key);
+                                continue;
                             }
 
-                        foreach (var k in toRemove)
-                            dict.Remove(k);
+                            var next = Visit(kv.Value);
+                            if (!ReferenceEquals(next, kv.Value))
+                                (replaced ??= []).Add(new KeyValuePair<object, object?>(kv.Key, next));
+                        }
+
+                        if (replaced is not null)
+                            foreach (var kv in replaced)
+                                dict[kv.Key] = kv.Value;
+                        if (removed is not null)
+                            foreach (var k in removed)
+                                dict.Remove(k);
                         break;
                     }
 
+                // allow mixed nested maps
                 case Dictionary<string, object?> dictS:
                     {
-                        // allow mixed nested maps
-                        var toRemove = new List<string>();
+                        List<string>? removed = null;
+                        List<KeyValuePair<string, object?>>? replaced = null;
                         foreach (var kv in dictS)
-                            switch (kv.Value)
+                        {
+                            if (kv.Value is Undefined)
                             {
-                                case Undefined:
-                                    toRemove.Add(kv.Key);
-                                    break;
-                                case Dictionary<object, object?> d when visited.Add(d):
-                                    stack.Push(d);
-                                    break;
-                                case Dictionary<string, object?> ds when visited.Add(ds):
-                                    stack.Push(ds);
-                                    break;
-                                case SparseSingleList single:
-                                    {
-                                        var settled = single.ToList();
-                                        dictS[kv.Key] = settled;
-                                        visited.Add(settled);
-                                        stack.Push(settled);
-                                        break;
-                                    }
-                                case List<object?> l when visited.Add(l):
-                                    stack.Push(l);
-                                    break;
-                                case HashSet<object?> hs when visited.Add(hs):
-                                    stack.Push(hs);
-                                    break;
-                                case IDictionary id:
-                                    if (convertedMaps.TryGetValue(id, out var cached))
-                                    {
-                                        dictS[kv.Key] = cached;
-                                        break;
-                                    }
-
-                                    if (!visited.Add(id))
-                                        break;
-
-                                    var converted = ToObjectKeyedDictionary(id);
-                                    convertedMaps[id] = converted;
-                                    dictS[kv.Key] = converted;
-                                    stack.Push(converted);
-                                    break;
+                                (removed ??= []).Add(kv.Key);
+                                continue;
                             }
 
-                        foreach (var k in toRemove)
-                            dictS.Remove(k);
+                            var next = Visit(kv.Value);
+                            if (!ReferenceEquals(next, kv.Value))
+                                (replaced ??= []).Add(new KeyValuePair<string, object?>(kv.Key, next));
+                        }
+
+                        if (replaced is not null)
+                            foreach (var kv in replaced)
+                                dictS[kv.Key] = kv.Value;
+                        if (removed is not null)
+                            foreach (var k in removed)
+                                dictS.Remove(k);
                         break;
                     }
 
@@ -592,49 +541,14 @@ internal static partial class Utils
                         for (var i = 0; i < list.Count; i++)
                         {
                             var item = list[i];
-                            switch (item)
+                            if (item is Undefined)
                             {
-                                case Undefined:
-                                    if (!allowSparseLists)
-                                        continue;
-                                    item = null;
-                                    break;
-                                case SparseSingleList single:
-                                    {
-                                        var settled = single.ToList();
-                                        visited.Add(settled);
-                                        stack.Push(settled);
-                                        item = settled;
-                                        break;
-                                    }
-                                case Dictionary<object, object?> d when visited.Add(d):
-                                    stack.Push(d);
-                                    break;
-                                case Dictionary<string, object?> ds when visited.Add(ds):
-                                    stack.Push(ds);
-                                    break;
-                                case List<object?> l when visited.Add(l):
-                                    stack.Push(l);
-                                    break;
-                                case HashSet<object?> hs when visited.Add(hs):
-                                    stack.Push(hs);
-                                    break;
-                                case IDictionary id:
-                                    if (convertedMaps.TryGetValue(id, out var cached))
-                                    {
-                                        item = cached;
-                                        break;
-                                    }
-
-                                    if (!visited.Add(id))
-                                        break;
-
-                                    var converted = ToObjectKeyedDictionary(id);
-                                    convertedMaps[id] = converted;
-                                    item = converted;
-                                    stack.Push(converted);
-                                    break;
+                                if (!allowSparseLists)
+                                    continue;
+                                item = null;
                             }
+                            else
+                                item = Visit(item);
 
                             list[write++] = item;
                         }
@@ -647,6 +561,40 @@ internal static partial class Utils
         }
 
         return root;
+
+        // What belongs where value is: itself, or its converted form. Queues containers that need walking.
+        object? Visit(object? value)
+        {
+            switch (value)
+            {
+                case SparseSingleList single:
+                    {
+                        var settled = single.ToList();
+                        visited.Add(settled);
+                        stack.Push(settled);
+                        return settled;
+                    }
+                case Dictionary<object, object?> or Dictionary<string, object?> or List<object?> or HashSet<object?>:
+                    if (visited.Add(value))
+                        stack.Push(value);
+                    return value;
+                // Fallback for non-generic IDictionary (e.g. Hashtable)
+                case IDictionary id:
+                    {
+                        if (convertedMaps.TryGetValue(id, out var cached))
+                            return cached;
+                        if (!visited.Add(id))
+                            return id;
+
+                        var converted = ToObjectKeyedDictionary(id);
+                        convertedMaps[id] = converted;
+                        stack.Push(converted);
+                        return converted;
+                    }
+                default:
+                    return value;
+            }
+        }
     }
 
     /// <summary>
