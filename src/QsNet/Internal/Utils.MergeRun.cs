@@ -79,7 +79,8 @@ internal static partial class Utils
                 }
 
                 var targetItem = targetList[i];
-                if (!IsContainer(targetItem) || !IsContainer(item))
+                // Two objects merge (a date is one too, though not a container); anything else is appended.
+                if (!IsJsObject(targetItem) || !IsJsObject(item))
                 {
                     targetList.Add(item);
                     continue;

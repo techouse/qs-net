@@ -24,6 +24,8 @@
 
 * [FIX] `Qs.Encode` writes the `?` prefix and charset sentinel only when the joined pairs are not empty, and joins an empty pair (a strict-null `""` key) like any other, like Node `qs`: `{ "": null, "b": "c" }` is `&b=c`
 
+* [FIX] an opaque value such as a date is grouped with a map at the same list index (`a: [date]` with `a[0][b]=x` is `{ "a": [[date, { "b": "x" }]] }`), like Node `qs`
+
 ### Upgrade notes
 
 * **`ListFormat.Comma` output changes on the wire.** `a=b%2Cc` is now `a=b,c`. Servers that split on a literal `,` are unaffected; a server that splits the already-decoded value (after percent-decoding) sees the same value either way. A comma inside an element is still escaped (`["c,d", "e"]` is `a=c%2Cd,e`), so `Qs.Decode(..., ListFormat comma)` round-trips. If a consumer compared the exact string, update the expected value. There is no option to restore `%2C`; to get it, encode the elements yourself and pass the joined value.
