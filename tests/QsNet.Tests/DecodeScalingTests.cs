@@ -87,14 +87,100 @@ public class DecodeScalingTests
         ((double)large / small).Should().BeLessThan(7.0, $"{workload} must not allocate quadratically");
     }
 
+    // Shapes that leave holes, at indices that grow with the number of pairs, so anything that pays per hole
+    // grows about 16x. "Roots" shapes repeat a small sparse list under many keys.
+    public static TheoryData<string> SparseShapes =>
+    [
+        "root-index", "named-then-index", "diagonal", "second-write", "roots-index", "roots-name-then-index",
+        "roots-index-then-name", "roots-scalar-then-index", "roots-index-then-zero", "roots-push-then-index",
+        "roots-brackets"
+    ];
+
+    private static string SparseQuery(string shape, int n, int index)
+    {
+        var sb = new StringBuilder(n * 24);
+        for (var i = 0; i < n; i++)
+        {
+            if (i > 0) sb.Append('&');
+            var root = "a" + i;
+            switch (shape)
+            {
+                case "root-index":
+                    sb.Append('[').Append(i).Append("]=x");
+                    break;
+                case "named-then-index":
+                    sb.Append(i == 0 ? "a[k]=z&" : "").Append("a[").Append(i).Append("]=x");
+                    break;
+                case "diagonal":
+                    sb.Append("a[").Append(i).Append("][").Append(i).Append("]=x");
+                    break;
+                case "second-write":
+                    sb.Append("a[").Append(i).Append("][").Append(index).Append("]=x&a[").Append(i).Append("][0]=y");
+                    break;
+                case "roots-index":
+                    sb.Append(root).Append('[').Append(index).Append("]=0");
+                    break;
+                case "roots-name-then-index":
+                    sb.Append(root).Append("[name]=y&").Append(root).Append('[').Append(index).Append("]=0");
+                    break;
+                case "roots-index-then-name":
+                    sb.Append(root).Append('[').Append(index).Append("]=0&").Append(root).Append("[name]=y");
+                    break;
+                case "roots-scalar-then-index":
+                    sb.Append(root).Append("=s&").Append(root).Append('[').Append(index).Append("]=0");
+                    break;
+                case "roots-index-then-zero":
+                    sb.Append(root).Append('[').Append(index).Append("]=0&").Append(root).Append("[0]=y");
+                    break;
+                case "roots-push-then-index":
+                    sb.Append(root).Append("[]=s&").Append(root).Append('[').Append(index).Append("]=0");
+                    break;
+                default:
+                    sb.Append(root).Append("[][").Append(index).Append("]=0");
+                    break;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static long Allocated(string query, DecodeOptions options)
+    {
+        Qs.Decode(query, options); // warm up
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Qs.Decode(query, options);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    private static DecodeOptions SparseOptions => new() { ParameterLimit = 100_000, ListLimit = 1_000_000 };
+
+    [Theory]
+    [MemberData(nameof(SparseShapes))]
+    public void ShouldNotPayForTheHolesOfSparseLists(string shape)
+    {
+        var small = Allocated(SparseQuery(shape, 500, 500), SparseOptions);
+        var large = Allocated(SparseQuery(shape, 2000, 2000), SparseOptions);
+        ((double)large / small).Should().BeLessThan(7.0, $"{shape} must not allocate per hole");
+
+        // The same number of pairs at a far index must cost about the same as at a near one.
+        if (!shape.StartsWith("roots", StringComparison.Ordinal) && shape != "second-write")
+            return;
+
+        var near = Allocated(SparseQuery(shape, 200, 10), SparseOptions);
+        var far = Allocated(SparseQuery(shape, 200, 100_000), SparseOptions);
+        ((double)far / near).Should().BeLessThan(1.5, $"{shape} must cost the same at a far index");
+    }
+
     [Fact]
     public void ShouldKeepTheResultOfTheLinearPathsIdentical()
     {
         // The in-place append for repeated keys and the lazy single-index list change cost, not output.
         Qs.Decode("a=1&a=2&a=3", new DecodeOptions()).Should().BeEquivalentTo(
-            new Dictionary<string, object?> { ["a"] = new List<object?> { "1", "2", "3" } });
+            new Dictionary<string, object?> { ["a"] = new List<object?> { "1", "2", "3" } },
+            o => o.WithStrictOrdering());
         Qs.Decode("a[3]=x&a[1]=y", new DecodeOptions()).Should().BeEquivalentTo(
-            new Dictionary<string, object?> { ["a"] = new List<object?> { "y", "x" } });
+            new Dictionary<string, object?> { ["a"] = new List<object?> { "y", "x" } },
+            o => o.WithStrictOrdering());
         Qs.Decode("a[3]=x&a[1]=y", new DecodeOptions { AllowSparseLists = true }).Should().BeEquivalentTo(
             new Dictionary<string, object?> { ["a"] = new List<object?> { null, "y", null, "x" } },
             o => o.WithStrictOrdering());

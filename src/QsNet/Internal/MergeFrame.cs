@@ -32,10 +32,13 @@ internal sealed class MergeFrame
     public object? Slot { get; }
 
     /// <summary>Target list for list-into-list merges.</summary>
-    public List<object?>? TargetList { get; private set; }
+    public IList<object?>? TargetList { get; set; }
 
     /// <summary>Source items for list merges, read when each position is visited.</summary>
     public IList<object?>? SourceList { get; private init; }
+
+    /// <summary>For a sparse source list: the positions of its elements, ascending.</summary>
+    public List<int>? SourceIndices { get; private init; }
 
     /// <summary>Number of source items to visit, fixed when the walk starts.</summary>
     public int SourceCount { get; private set; }
@@ -79,19 +82,22 @@ internal sealed class MergeFrame
     public static MergeFrame ForLists(
         object originalTarget,
         object originalSource,
-        List<object?> target,
+        IList<object?> target,
         IList<object?> source,
         MergeFrame? parent,
         object? slot
-    ) =>
-        new(originalTarget, originalSource, parent, slot)
+    )
+    {
+        // Only the elements of a sparse source are visited, like qs `Object.keys(source)`.
+        var indices = source is SparseList sparse ? new List<int>(sparse.PresentIndices()) : null;
+        return new MergeFrame(originalTarget, originalSource, parent, slot)
         {
             TargetList = target,
             SourceList = source,
-            SourceCount = source.Count,
-            // A list of holes and one element is walked at that element only.
-            Index = source is SparseSingleList single ? single.Index : 0
+            SourceIndices = indices,
+            SourceCount = indices?.Count ?? source.Count
         };
+    }
 
     public static MergeFrame ForMap(
         object originalTarget,

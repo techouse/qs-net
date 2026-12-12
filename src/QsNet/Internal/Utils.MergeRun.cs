@@ -67,13 +67,19 @@ internal static partial class Utils
             var sourceList = frame.SourceList!;
             while (frame.Index < frame.SourceCount)
             {
-                var i = frame.Index++;
+                var position = frame.Index++;
+                var i = frame.SourceIndices is { } indices ? indices[position] : position;
                 var item = sourceList[i];
                 if (item is Undefined)
                     continue;
 
                 if (i >= targetList.Count || targetList[i] is Undefined)
                 {
+                    // Padding a list up to a far index costs that index, so it becomes a sparse one instead,
+                    // unless other places share it (a copy of the caller's list), which must see the write.
+                    if (i > targetList.Count && targetList is List<object?> dense && !IsInputList(dense))
+                        targetList = frame.TargetList = ToSparseList(dense);
+
                     SetAt(targetList, i, item);
                     continue;
                 }
@@ -96,7 +102,7 @@ internal static partial class Utils
             Deliver(frame.Parent, frame.Slot, ListResult(frame, targetList));
         }
 
-        private object ListResult(MergeFrame frame, List<object?> targetList)
+        private object ListResult(MergeFrame frame, IList<object?> targetList)
         {
             if (frame.ResultIsSet)
                 return ToSet(targetList);
@@ -173,6 +179,15 @@ internal static partial class Utils
 
             overflow[key] = merged;
             return false;
+        }
+
+        private static SparseList ToSparseList(List<object?> list)
+        {
+            var sparse = new SparseList();
+            foreach (var item in list)
+                sparse.Add(item);
+            CopyMetadata(list, sparse);
+            return sparse;
         }
 
         private void Finish(MergeFrame frame)
@@ -363,7 +378,7 @@ internal static partial class Utils
         )
         {
             var sourceItems = AsReadOnlyList(source);
-            if (AllMapsOrUndefined(targetSet) && AllMapsOrUndefined(sourceItems))
+            if (AllMapsOrUndefined(targetSet) && AllMapsOrHoles(sourceItems))
             {
                 value = null;
                 var frame = MergeFrame.ForLists(
@@ -379,9 +394,8 @@ internal static partial class Utils
             }
 
             var union = ToSet(MaterializeList(targetSet));
-            foreach (var item in sourceItems)
-                if (item is not Undefined)
-                    union.Add(item);
+            foreach (var i in PresentIndices(sourceItems))
+                union.Add(AsSetMember(sourceItems[i]));
             value = union;
             return null;
         }
@@ -403,13 +417,11 @@ internal static partial class Utils
 
             // Object.keys() of a JavaScript array: the indices of its elements, skipping holes.
             var sourceList = AsReadOnlyList(source);
-            var indexKeys = new List<object>(sourceList.Count);
-            var indices = new List<int>(sourceList.Count);
-            for (var i = 0; i < sourceList.Count; i++)
+            var elements = CountElements(sourceList);
+            var indexKeys = new List<object>(elements);
+            var indices = new List<int>(elements);
+            foreach (var i in PresentIndices(sourceList))
             {
-                if (sourceList[i] is Undefined)
-                    continue;
-
                 indexKeys.Add(IndexKey(i));
                 indices.Add(i);
             }
@@ -424,6 +436,14 @@ internal static partial class Utils
                 parent,
                 slot
             );
+        }
+
+        private static bool AllMapsOrHoles(IList<object?> items)
+        {
+            foreach (var i in PresentIndices(items))
+                if (items[i] is not IDictionary)
+                    return false;
+            return true;
         }
 
         private static bool AllMapsOrUndefined(IEnumerable items)

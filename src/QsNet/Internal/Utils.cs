@@ -464,6 +464,7 @@ internal static partial class Utils
 
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
         var convertedMaps = new Dictionary<object, Dictionary<object, object?>>(ReferenceEqualityComparer.Instance);
+        var convertedLists = new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance);
 
         while (stack.Count > 0)
         {
@@ -567,12 +568,17 @@ internal static partial class Utils
         {
             switch (value)
             {
-                case SparseSingleList single:
+                // Without sparse lists only the elements are kept, so the holes are never built.
+                case SparseList sparse:
                     {
-                        var settled = single.ToList();
-                        visited.Add(settled);
-                        stack.Push(settled);
-                        return settled;
+                        if (convertedLists.TryGetValue(sparse, out var cached))
+                            return cached;
+
+                        var list = allowSparseLists ? sparse.ToDenseList() : sparse.ToCompactList();
+                        convertedLists[sparse] = list;
+                        visited.Add(list);
+                        stack.Push(list);
+                        return list;
                     }
                 case Dictionary<object, object?> or Dictionary<string, object?> or List<object?> or HashSet<object?>:
                     if (visited.Add(value))

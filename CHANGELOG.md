@@ -28,6 +28,8 @@
 * [FIX] a typed dictionary keeps keys such as `a%252ex` and `a%252Ex` apart under `DecodeDotInKeys`; only query strings fold the hex case of `%2e`
 * [FIX] a charset sentinel after the last parameter that `ParameterLimit` allows no longer chooses the charset, like Node `qs`
 
+* [PERF] decode sparse input in proportion to what it holds: lists with holes are kept as sparse lists until the end, so indexed keys under many roots, far indices, `a[i][i]` and repeated writes into sparse lists no longer allocate per hole, and holes no longer leak into a set returned by a custom decoder
+
 ### Upgrade notes
 
 * **`ListFormat.Comma` output changes on the wire.** `a=b%2Cc` is now `a=b,c`. Servers that split on a literal `,` are unaffected; a server that splits the already-decoded value (after percent-decoding) sees the same value either way. A comma inside an element is still escaped (`["c,d", "e"]` is `a=c%2Cd,e`), so `Qs.Decode(..., ListFormat comma)` round-trips. If a consumer compared the exact string, update the expected value. There is no option to restore `%2C`; to get it, encode the elements yourself and pass the joined value.

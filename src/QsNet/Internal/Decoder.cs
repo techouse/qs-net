@@ -498,7 +498,7 @@ internal static class Decoder
     /// <param name="value">The value to assign to the last key in the chain.</param>
     /// <param name="options">The decoding options that affect how the object is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
-    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseSingleList" /> (for
+    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
     ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
     /// <returns>The resulting object after parsing the chain.</returns>
     private static object? ParseObject(
@@ -572,7 +572,7 @@ internal static class Decoder
                 {
                     // Build a sparse list up to index; Undefined marks the holes.
                     if (sparseSingle)
-                        obj = new SparseSingleList((int)index, leaf);
+                        obj = new SparseList((int)index, leaf);
                     else
                     {
                         var size = (int)index + 1;
@@ -636,7 +636,7 @@ internal static class Decoder
     /// <param name="value">The value associated with the key.</param>
     /// <param name="options">The decoding options that affect how the key-value pair is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
-    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseSingleList" /> (for
+    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
     ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
     /// <returns>The resulting object after parsing the key-value pair.</returns>
     internal static object? ParseKeys(

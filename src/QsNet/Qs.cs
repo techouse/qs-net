@@ -100,7 +100,7 @@ public static class Qs
                 continue;
             }
 
-            // A one-index list stays virtual until it is merged or compacted: see SparseSingleList.
+            // Index keys give sparse lists, which cost what they hold until Compact makes ordinary lists of them.
             var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true);
 
             if (parsed is null)

@@ -76,6 +76,8 @@ internal sealed class InputCopier(bool decoderResults = false)
             _ => new List<object?>(value is ICollection collection ? collection.Count : 0)
         };
         Utils.CopyMetadata(value, copy);
+        if (copy is List<object?>)
+            Utils.MarkInputList(copy);
         _copies[value] = copy;
         _created.Add(copy);
         _pending.Enqueue((value, copy));
