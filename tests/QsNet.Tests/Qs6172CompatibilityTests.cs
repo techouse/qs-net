@@ -475,6 +475,18 @@ public class Qs6172CompatibilityTests
     }
 
     [Fact]
+    public void ShouldRoundTripCommaItemsContainingCommas()
+    {
+        var data = new Dictionary<string, object?> { ["a"] = new List<object?> { "x,y", "z" } };
+        var query = Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma });
+
+        query.Should().Be("a=x%2Cy,z");
+        CompatJson.ToJson(Qs.Decode(query, new DecodeOptions { Comma = true }))
+            .Should().Be("{\"a\":[\"x,y\",\"z\"]}");
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = "x,y,z" }).Should().Be("a=x%2Cy%2Cz");
+    }
+
+    [Fact]
     public void ShouldOmitAnEmptyCommaListOfOnlyAnEmptyStringWhenSkippingNulls()
     {
         // Node qs writes `a=` here (an array of only "" is not null). QsNet's SkipNulls also omits empty-string
@@ -584,6 +596,18 @@ public class Qs6172CompatibilityTests
 
         Qs.Encode(data, new EncodeOptions { Filter = new IterableFilter(new List<object?> { "x", null }) })
             .Should().Be("");
+        Qs.Encode(data, new EncodeOptions { Filter = new IterableFilter(new List<object?> { "x", null, "c" }) })
+            .Should().Be("x%5Bc%5D=d");
+    }
+
+    [Fact]
+    public void ShouldNotSelectAnEmptyNestedKeyForANullFilterEntry()
+    {
+        var data = new Dictionary<string, object?>
+        {
+            ["x"] = new Dictionary<string, object?> { [""] = "y", ["c"] = "d" }
+        };
+
         Qs.Encode(data, new EncodeOptions { Filter = new IterableFilter(new List<object?> { "x", null, "c" }) })
             .Should().Be("x%5Bc%5D=d");
     }
