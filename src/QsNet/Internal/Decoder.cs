@@ -150,21 +150,26 @@ internal static class Decoder
         var charset = options.Charset;
 
         if (options.CharsetSentinel)
-            for (var i = 0; i < parts.Count; i++)
+            // `preceding` counts what uses up the parameter limit before the sentinel: empty keys do not.
+            for (int i = 0, preceding = 0; i < parts.Count; i++)
                 if (parts[i].StartsWith("utf8=", StringComparison.Ordinal))
                 {
-                    // Percent escapes are case-insensitive, so the sentinel matches in either hex case.
-                    charset = parts[i] switch
-                    {
-                        var p when string.Equals(p, Sentinel.Charset.GetEncoded(), StringComparison.OrdinalIgnoreCase) =>
-                            Encoding.UTF8,
-                        var p when string.Equals(p, Sentinel.Iso.GetEncoded(), StringComparison.OrdinalIgnoreCase) =>
-                            Latin1Encoding,
-                        _ => charset
-                    };
+                    // Like qs, a sentinel past the parameter limit does not choose the charset.
+                    if (!(preceding >= limit))
+                        // Percent escapes are case-insensitive, so the sentinel matches in either hex case.
+                        charset = parts[i] switch
+                        {
+                            var p when string.Equals(p, Sentinel.Charset.GetEncoded(),
+                                StringComparison.OrdinalIgnoreCase) => Encoding.UTF8,
+                            var p when string.Equals(p, Sentinel.Iso.GetEncoded(), StringComparison.OrdinalIgnoreCase)
+                                => Latin1Encoding,
+                            _ => charset
+                        };
                     skipIndex = i;
                     break;
                 }
+                else if (parts[i][0] != '=')
+                    preceding++;
 
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;

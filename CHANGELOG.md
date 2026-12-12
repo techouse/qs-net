@@ -26,6 +26,7 @@
 
 * [FIX] an opaque value such as a date is grouped with a map at the same list index (`a: [date]` with `a[0][b]=x` is `{ "a": [[date, { "b": "x" }]] }`), like Node `qs`
 * [FIX] a typed dictionary keeps keys such as `a%252ex` and `a%252Ex` apart under `DecodeDotInKeys`; only query strings fold the hex case of `%2e`
+* [FIX] a charset sentinel after the last parameter that `ParameterLimit` allows no longer chooses the charset, like Node `qs`
 
 ### Upgrade notes
 
