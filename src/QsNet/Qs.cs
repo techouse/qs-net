@@ -398,6 +398,7 @@ public static class Qs
         }
 
         var wroteBodyPart = false;
+        var hasBody = false;
 
         for (var i = 0; i < objKeys.Count; i++)
         {
@@ -446,20 +447,22 @@ public static class Qs
                         if (p is not null)
                             AppendBodyPart(p.ToString() ?? string.Empty);
                     break;
-                case string { Length: > 0 } s:
+                case string s:
                     AppendBodyPart(s);
                     break;
             }
         }
 
-        // Like qs, a charset sentinel (or `?`) alone is not output: nothing written means "".
-        return wroteBodyPart ? sb.ToString() : string.Empty;
+        // Like qs, a charset sentinel (or `?`) is only output when the joined pairs are not empty.
+        return hasBody ? sb.ToString() : string.Empty;
 
         void AppendBodyPart(string part)
         {
             if (wroteBodyPart || wroteSentinel)
                 sb.Append(opts.Delimiter);
 
+            // Empty pairs (a strict-null empty key) are joined like any other; a lone one leaves no body.
+            hasBody |= part.Length > 0 || wroteBodyPart && opts.Delimiter.Length > 0;
             sb.Append(part);
             wroteBodyPart = true;
         }

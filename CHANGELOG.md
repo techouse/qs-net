@@ -22,6 +22,8 @@
 * [FIX] with `ListFormat.Comma`, a value that a `FunctionFilter` puts in place of the joined list is encoded (`a=d%26e%3Df`, not `a=d&e=f`), and a lone `null` or `""` still reaches a custom encoder
 * [FIX] with `ListFormat.Comma`, nested lists are searched for dates without recursion (a deeply nested list no longer overflows the stack), and a nested list without dates is passed to a custom encoder as the same instance
 
+* [FIX] `Qs.Encode` writes the `?` prefix and charset sentinel only when the joined pairs are not empty, and joins an empty pair (a strict-null `""` key) like any other, like Node `qs`: `{ "": null, "b": "c" }` is `&b=c`
+
 ### Upgrade notes
 
 * **`ListFormat.Comma` output changes on the wire.** `a=b%2Cc` is now `a=b,c`. Servers that split on a literal `,` are unaffected; a server that splits the already-decoded value (after percent-decoding) sees the same value either way. A comma inside an element is still escaped (`["c,d", "e"]` is `a=c%2Cd,e`), so `Qs.Decode(..., ListFormat comma)` round-trips. If a consumer compared the exact string, update the expected value. There is no option to restore `%2C`; to get it, encode the elements yourself and pass the joined value.
