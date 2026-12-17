@@ -53,7 +53,7 @@ internal sealed class MergeFrame
     public List<object>? SourceKeys { get; private init; }
 
     /// <summary>Source map of a map merge; each value is read when its key is visited.</summary>
-    private System.Collections.IDictionary? SourceMap { get; init; }
+    public System.Collections.IDictionary? SourceMap { get; private init; }
 
     /// <summary>For a list source merged into a map: the list index of each entry in <see cref="SourceKeys" />.</summary>
     private List<long>? SourceKeyIndices { get; init; }
@@ -69,6 +69,12 @@ internal sealed class MergeFrame
 
     /// <summary>Whether this frame was registered in the active-pair cycle guard.</summary>
     public bool Tracked { get; set; }
+
+    /// <summary>Canonical target registered in the active-pair cycle guard.</summary>
+    public object? TrackedTarget { get; set; }
+
+    /// <summary>Canonical source registered in the active-pair cycle guard.</summary>
+    public object? TrackedSource { get; set; }
 
     /// <summary>
     ///     Whether the source merges into an overflow map the way an array merges into an array (qs
@@ -101,13 +107,14 @@ internal sealed class MergeFrame
 
     public static MergeFrame ForMap(
         object originalTarget,
+        object originalSource,
         System.Collections.IDictionary source,
         Dictionary<object, object?> accumulator,
         List<object> sourceKeys,
         MergeFrame? parent,
         object? slot
     ) =>
-        new(originalTarget, source, parent, slot)
+        new(originalTarget, originalSource, parent, slot)
         {
             Accumulator = accumulator,
             SourceKeys = sourceKeys,

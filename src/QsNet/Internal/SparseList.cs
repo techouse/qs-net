@@ -25,6 +25,14 @@ namespace QsNet.Internal;
 /// </remarks>
 internal sealed class SparseList : IList<object?>
 {
+    /// <summary>Maximum dense backing-array length supported by the CLR for reference arrays.</summary>
+    internal static int MaxDenseListLength =>
+#if NET6_0_OR_GREATER
+        Array.MaxLength;
+#else
+        0x7FFFFFC7;
+#endif
+
     // Elements at indices 0.._head.Count-1, with no holes among them: the usual appends.
     private readonly List<object?> _head = [];
 
@@ -161,8 +169,8 @@ internal sealed class SparseList : IList<object?>
     /// <summary>The ordinary list this stands for, with <see cref="Undefined" /> in the holes.</summary>
     public List<object?> ToDenseList()
     {
-        if (LogicalLength > int.MaxValue)
-            throw Utils.CreateListLimitExceededException(int.MaxValue);
+        if (LogicalLength > MaxDenseListLength)
+            throw Utils.CreateListLimitExceededException(MaxDenseListLength);
 
         var count = (int)LogicalLength;
         var list = new List<object?>(count);
@@ -177,12 +185,12 @@ internal sealed class SparseList : IList<object?>
     /// </summary>
     public void MaterializeInto(List<object?> target, bool allowSparseLists)
     {
+        if (allowSparseLists && LogicalLength > MaxDenseListLength)
+            throw Utils.CreateListLimitExceededException(MaxDenseListLength);
+
         target.Clear();
         if (allowSparseLists)
         {
-            if (LogicalLength > int.MaxValue)
-                throw Utils.CreateListLimitExceededException(int.MaxValue);
-
             var count = (int)LogicalLength;
             if (target.Capacity < count)
                 target.Capacity = count;

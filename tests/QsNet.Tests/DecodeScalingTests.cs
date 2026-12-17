@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Text;
 using FluentAssertions;
 using QsNet.Enums;
+using QsNet.Internal;
 using QsNet.Models;
 using Xunit;
 
@@ -505,6 +506,113 @@ public class DecodeScalingTests
             new DecodeOptions { ListLimit = int.MaxValue, AllowSparseLists = true }
         );
         denseOverflow.Should().Throw<InvalidOperationException>();
+
+        // Stage C4-R4 R4-L1: dense sparse-list materialization rejects lengths past CLR Array.MaxLength
+        // before allocating or clearing an origin list.
+        Action aboveMaxArrayLength = () => Qs.Decode(
+            "a[2147483646]=x",
+            new DecodeOptions { ListLimit = int.MaxValue, AllowSparseLists = true }
+        );
+        aboveMaxArrayLength.Should().Throw<InvalidOperationException>();
+
+        Action firstUnsupportedLength = () => Qs.Decode(
+            $"a[{SparseList.MaxDenseListLength}]=x",
+            new DecodeOptions { ListLimit = int.MaxValue, AllowSparseLists = true }
+        );
+        firstUnsupportedLength.Should().Throw<InvalidOperationException>();
+
+        Action appendedPastMaxArrayLength = () => Qs.Decode(
+            "a[2147483645]=x&a=y",
+            new DecodeOptions { ListLimit = int.MaxValue, AllowSparseLists = true }
+        );
+        appendedPastMaxArrayLength.Should().Throw<InvalidOperationException>();
+
+        var preservedOrigin = new List<object?> { "keep" };
+        var oversizedSparse = new SparseList(preservedOrigin);
+        oversizedSparse[SparseList.MaxDenseListLength] = "x";
+        Action toDensePastMax = () => oversizedSparse.ToDenseList();
+        toDensePastMax.Should().Throw<InvalidOperationException>();
+        Action materializePastMax = () => oversizedSparse.MaterializeInto(preservedOrigin, allowSparseLists: true);
+        materializePastMax.Should().Throw<InvalidOperationException>();
+        preservedOrigin.Should().Equal("keep");
+    }
+
+    [Fact]
+    public void ShouldNotLoseWritesOrTripCycleGuardOnAcyclicSharedGraphsAfterListToMapConversion()
+    {
+        // Stage C4-R4 R4-M1: merging a converted map (originating from a list) into a shared target must
+        // remove the exact canonical pair from activePairs on Finish so subsequent acyclic merges execute.
+        static Dictionary<string, object?> BuildDag(object yk)
+        {
+            var x = new Dictionary<string, object?> { ["k"] = new List<object?> { "x" } };
+            var y = new Dictionary<string, object?> { ["k"] = yk };
+            var t = new Dictionary<string, object?> { ["k"] = new Dictionary<string, object?>() };
+            var a = new Dictionary<string, object?> { ["one"] = x, ["two"] = t, ["three"] = t };
+            var b = new Dictionary<string, object?> { ["one"] = y, ["two"] = x, ["three"] = x };
+            return new Dictionary<string, object?> { ["a"] = a, ["[a]"] = b };
+        }
+
+        // Structured and callback inputs with map, overflow list, and overflow scalar conversions.
+        var mapResult = Qs.Decode(
+            BuildDag(new Dictionary<string, object?> { ["v"] = "q" }),
+            new DecodeOptions { StrictMerge = true }
+        );
+        var mapA = (Dictionary<string, object?>)mapResult["a"]!;
+        var mapTwoK = (Dictionary<string, object?>)((Dictionary<string, object?>)mapA["two"]!)["k"]!;
+        var mapThreeK = (Dictionary<string, object?>)((Dictionary<string, object?>)mapA["three"]!)["k"]!;
+        ReferenceEquals(mapTwoK, mapThreeK).Should().BeTrue();
+        mapTwoK["0"].Should().BeEquivalentTo(new List<object?> { "x", "x" }, o => o.WithStrictOrdering());
+        mapTwoK["v"].Should().BeEquivalentTo(new List<object?> { "q", "q" }, o => o.WithStrictOrdering());
+
+        foreach (var overflowYk in new object[] { new List<object?> { "q" }, "q" })
+        {
+            var ovResult = Qs.Decode(
+                BuildDag(overflowYk),
+                new DecodeOptions { StrictMerge = true, ListLimit = 1 }
+            );
+            var ovA = (Dictionary<string, object?>)ovResult["a"]!;
+            var ovTwoK = (Dictionary<string, object?>)((Dictionary<string, object?>)ovA["two"]!)["k"]!;
+            ovTwoK["0"].Should().BeEquivalentTo(
+                new Dictionary<string, object?> { ["0"] = "x", ["1"] = "x" }
+            );
+            ovTwoK["1"].Should().BeEquivalentTo(
+                new Dictionary<string, object?> { ["0"] = "q", ["1"] = "q" }
+            );
+        }
+
+        // Direct Utils.Merge must leave activePairs completely empty after completing an acyclic DAG.
+        var directX = new Dictionary<object, object?> { ["k"] = new List<object?> { "x" } };
+        var directY = new Dictionary<object, object?> { ["k"] = new Dictionary<object, object?> { ["v"] = "q" } };
+        var directT = new Dictionary<object, object?> { ["k"] = new Dictionary<object, object?>() };
+        var directA = new Dictionary<object, object?> { ["one"] = directX, ["two"] = directT, ["three"] = directT };
+        var directB = new Dictionary<object, object?> { ["one"] = directY, ["two"] = directX, ["three"] = directX };
+        var activePairs = new HashSet<ContainerPair>();
+        _ = Utils.Merge(directA, directB, new DecodeOptions { StrictMerge = true }, activePairs);
+        activePairs.Should().BeEmpty();
+
+        // Large acyclic shared-map graph (65,537 shared pairs after the conversion) must not falsely trip
+        // the post-cycle expansion limit.
+        var bigX = new Dictionary<string, object?> { ["k"] = new List<object?> { "x" } };
+        var bigY = new Dictionary<string, object?> { ["k"] = new Dictionary<string, object?> { ["v"] = "q" } };
+        var bigT = new Dictionary<string, object?> { ["k"] = new Dictionary<string, object?>() };
+        var sharedU = new Dictionary<string, object?>();
+        var sharedV = new Dictionary<string, object?>();
+        var bigA = new Dictionary<string, object?> { ["one"] = bigX, ["two"] = bigT, ["three"] = bigT };
+        var bigB = new Dictionary<string, object?> { ["one"] = bigY, ["two"] = bigX, ["three"] = bigX };
+        for (var i = 0; i < 65_537; i++)
+        {
+            var key = $"k{i}";
+            bigA[key] = sharedU;
+            bigB[key] = sharedV;
+        }
+
+        var bigOpts = new DecodeOptions
+        {
+            StrictMerge = true,
+            Decoder = (s, _) => s == "A" ? bigA : s == "B" ? bigB : s
+        };
+        var bigResult = Qs.Decode("a=A&[a]=B", bigOpts);
+        ((Dictionary<string, object?>)bigResult["a"]!).Count.Should().Be(65_540);
     }
 
     [Fact]

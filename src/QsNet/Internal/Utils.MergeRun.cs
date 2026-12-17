@@ -289,7 +289,7 @@ internal static partial class Utils
         {
             _stack.Pop();
             if (frame.Tracked)
-                activePairs!.Remove(new ContainerPair(frame.OriginalTarget, frame.OriginalSource));
+                activePairs!.Remove(new ContainerPair(frame.TrackedTarget!, frame.TrackedSource!));
         }
 
         private void Deliver(MergeFrame? parent, object? slot, object? value)
@@ -348,7 +348,7 @@ internal static partial class Utils
 
             if (!frame.SourceIsOverflow || key is not string generatedKey ||
                 !TryParseDecimalIndex(generatedKey, 19, out var generatedIndex) ||
-                !IsGeneratedIndex(frame.OriginalSource, generatedIndex))
+                !IsGeneratedIndex(frame.SourceMap!, generatedIndex))
                 return false;
 
             // An index generated past 2^53 - 1 keeps its provenance in the target, so later shifts move it.
@@ -412,7 +412,12 @@ internal static partial class Utils
                 return false;
             }
 
-            frame.Tracked = activePairs is not null;
+            if (activePairs is not null)
+            {
+                frame.Tracked = true;
+                frame.TrackedTarget = canonicalTarget;
+                frame.TrackedSource = canonicalSource;
+            }
             _stack.Push(frame);
             return true;
         }
@@ -528,7 +533,7 @@ internal static partial class Utils
             {
                 // Object.keys() order, so aliased values are read at the same point of the walk as in qs.
                 var keys = InJavaScriptKeyOrder(sourceMap.Keys);
-                return MergeFrame.ForMap(originalTarget, sourceMap, accumulator, keys, parent, slot);
+                return MergeFrame.ForMap(originalTarget, originalSource, sourceMap, accumulator, keys, parent, slot);
             }
 
             // Object.keys() of a JavaScript array: the indices of its elements, skipping holes.
