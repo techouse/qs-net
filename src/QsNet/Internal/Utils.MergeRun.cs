@@ -1,4 +1,5 @@
 #if NETSTANDARD2_0
+using System;
 using System.Collections.Generic;
 #endif
 using System.Collections;
@@ -67,8 +68,12 @@ internal static partial class Utils
         bool trackPromotions
     )
     {
+        private const int MaxPostCycleMerges = 65_536;
         private readonly Stack<MergeFrame> _stack = new();
         private Dictionary<List<object?>, SparseList>? _promoted = promotedLists;
+        private Dictionary<object, object>? _conversionOrigins;
+        private bool _sawCycle;
+        private int _postCycleMerges;
         private object? _result;
 
         public object? Run(
@@ -98,8 +103,21 @@ internal static partial class Utils
 
         private object? Resolve(object? value) => ResolvePromoted(value, _promoted);
 
-        private static object Canonical(object value) =>
-            value is SparseList { Origin: { } origin } ? origin : value;
+        private object Canonical(object value)
+        {
+            var current = value is SparseList { Origin: { } origin } ? origin : value;
+            if (_conversionOrigins is not null)
+                while (_conversionOrigins.TryGetValue(current, out var parent))
+                    current = parent;
+            return current;
+        }
+
+        private void RecordConversion(object converted, object canonicalOrigin)
+        {
+            if (activePairs is not null && !ReferenceEquals(converted, canonicalOrigin))
+                (_conversionOrigins ??= new Dictionary<object, object>(ReferenceEqualityComparer.Instance))[converted] =
+                    canonicalOrigin;
+        }
 
         private SparseList PromoteList(List<object?> dense, bool keepOrigin)
         {
@@ -128,17 +146,18 @@ internal static partial class Utils
             while (frame.Index < frame.SourceCount)
             {
                 var position = frame.Index++;
-                var i = frame.SourceIndices is { } indices ? indices[position] : position;
-                var item = Resolve(sourceList[i]);
+                long i = frame.SourceIndices is { } indices ? indices[position] : position;
+                var item = Resolve(GetListItem(sourceList, i));
                 if (item is Undefined)
                     continue;
 
-                if (i >= targetList.Count || targetList[i] is Undefined)
+                var targetLength = LogicalLengthOf(targetList);
+                if (i >= targetLength || GetListItem(targetList, i) is Undefined)
                 {
                     // Padding a list up to a far index costs that index, so promote it to a sparse list.
                     // Keeping its dense origin links every live alias (maps, lists, sets, cycles) to the
                     // same list during merging and in-place compaction.
-                    if (i > targetList.Count && targetList is List<object?> dense)
+                    if (i > targetLength && targetList is List<object?> dense)
                     {
                         targetList = PromoteList(dense, trackPromotions && !frame.ResultIsSet);
                         frame.TargetList = targetList;
@@ -149,7 +168,7 @@ internal static partial class Utils
                     continue;
                 }
 
-                var targetItem = Resolve(targetList[i]);
+                var targetItem = Resolve(GetListItem(targetList, i));
                 // Two objects merge (a date is one too, though not a container); anything else is appended.
                 if (!IsJsObject(targetItem) || !IsJsObject(item))
                 {
@@ -162,7 +181,7 @@ internal static partial class Utils
 
                 targetList = frame.TargetList!;
                 sourceList = frame.SourceList!;
-                targetList[i] = merged;
+                SetAt(targetList, i, merged);
             }
 
             Finish(frame);
@@ -172,15 +191,22 @@ internal static partial class Utils
         private object ListResult(MergeFrame frame, IList<object?> targetList)
         {
             if (frame.ResultIsSet)
-                return ToSet(targetList, ref _promoted, trackPromotions);
+            {
+                var set = ToSet(targetList, ref _promoted, trackPromotions);
+                RecordConversion(set, frame.OriginalTarget);
+                return set;
+            }
 
-            if (targetList.Count <= options.ListLimit || CountElements(targetList) <= options.ListLimit)
+            var targetLength = LogicalLengthOf(targetList);
+            if (targetLength <= options.ListLimit || CountElements(targetList) <= options.ListLimit)
                 return targetList;
 
             if (options.ThrowOnLimitExceeded)
                 throw CreateListLimitExceededException(options.ListLimit);
 
-            return MarkOverflow(ArrayToObject(targetList), targetList.Count - 1);
+            var overflow = MarkOverflow(ArrayToObject(targetList), targetLength - 1);
+            RecordConversion(overflow, frame.OriginalTarget);
+            return overflow;
         }
 
         // qs `Object.keys(source).reduce` for a map or list merged into a map, or `mergeIntoOverflow`.
@@ -276,7 +302,7 @@ internal static partial class Utils
 
             if (parent.TargetList is { } list)
             {
-                list[(int)slot!] = value;
+                SetAt(list, (long)slot!, value);
                 return;
             }
 
@@ -351,6 +377,8 @@ internal static partial class Utils
             if (!IsContainer(source))
             {
                 value = MergeScalar(target, source, options);
+                if (IsContainer(target) && IsContainer(value) && !ReferenceEquals(target, value))
+                    RecordConversion(value!, Canonical(target!));
                 return false;
             }
 
@@ -366,8 +394,15 @@ internal static partial class Utils
             if (activePairs is not null && !activePairs.Add(pair))
             {
                 // This pair is already being merged further up: a cycle brought it back.
+                _sawCycle = true;
                 value = target;
                 return false;
+            }
+
+            if (_sawCycle && ++_postCycleMerges > MaxPostCycleMerges)
+            {
+                activePairs?.Remove(pair);
+                throw new InvalidOperationException("Cyclic merge expansion limit exceeded.");
             }
 
             var frame = CreateFrame(target!, source!, canonicalTarget, canonicalSource, parent, slot, out value);
@@ -396,7 +431,7 @@ internal static partial class Utils
             if (target is ISet<object?> targetSet && IsListLike(source))
                 return CreateSetFrame(targetSet, source, canonicalTarget, canonicalSource, parent, slot, out value);
 
-            if (ArrayLikeOverflowTarget(target, source) is { } overflowTarget)
+            if (ArrayLikeOverflowTarget(target, source, canonicalTarget) is { } overflowTarget)
             {
                 var overflowFrame = CreateMapFrame(canonicalTarget, overflowTarget, source, canonicalSource, parent, slot);
                 overflowFrame.IntoOverflow = true;
@@ -411,9 +446,10 @@ internal static partial class Utils
                 return MergeFrame.ForLists(canonicalTarget, canonicalSource, targetList, AsReadOnlyList(source), parent, slot);
 
             var mergeTarget = ArrayToObject(targetList);
+            RecordConversion(mergeTarget, canonicalTarget);
             // The list may have grown past its last conflict, so continue after its last index.
             if (IsConflict(target))
-                MarkConflict(mergeTarget, targetList.Count - 1);
+                MarkConflict(mergeTarget, LogicalLengthOf(targetList) - 1);
             return CreateMapFrame(canonicalTarget, mergeTarget, source, canonicalSource, parent, slot);
         }
 
@@ -422,7 +458,7 @@ internal static partial class Utils
         ///     <see cref="MergeIntoOverflowKey" />). Returns the overflow map to merge into, converting a list
         ///     target, or <see langword="null" /> when the pair is not two arrays.
         /// </summary>
-        private static Dictionary<object, object?>? ArrayLikeOverflowTarget(object target, object source)
+        private Dictionary<object, object?>? ArrayLikeOverflowTarget(object target, object source, object canonicalTarget)
         {
             if (!IsListLike(source))
             {
@@ -433,7 +469,8 @@ internal static partial class Utils
                 {
                     var list = AsMutableList(target);
                     var converted = ArrayToObject(list);
-                    MarkOverflow(converted, list.Count - 1);
+                    MarkOverflow(converted, LogicalLengthOf(list) - 1);
+                    RecordConversion(converted, canonicalTarget);
                     return converted;
                 }
             }
@@ -472,7 +509,8 @@ internal static partial class Utils
 
             var union = ToSet(MaterializeList(targetSet), ref _promoted, trackPromotions);
             foreach (var i in PresentIndices(sourceItems))
-                union.Add(AsSetMember(Resolve(sourceItems[i]), ref _promoted, trackPromotions));
+                union.Add(AsSetMember(Resolve(GetListItem(sourceItems, i)), ref _promoted, trackPromotions));
+            RecordConversion(union, canonicalTarget);
             value = union;
             return null;
         }
@@ -497,7 +535,7 @@ internal static partial class Utils
             var sourceList = AsReadOnlyList(source);
             var elements = CountElements(sourceList);
             var indexKeys = new List<object>(elements);
-            var indices = new List<int>(elements);
+            var indices = new List<long>(elements);
             foreach (var i in PresentIndices(sourceList))
             {
                 indexKeys.Add(IndexKey(i));
@@ -519,7 +557,7 @@ internal static partial class Utils
         private static bool AllMapsOrHoles(IList<object?> items)
         {
             foreach (var i in PresentIndices(items))
-                if (items[i] is not IDictionary)
+                if (GetListItem(items, i) is not IDictionary)
                     return false;
             return true;
         }

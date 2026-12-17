@@ -601,7 +601,7 @@ internal static class Decoder
                 {
                     // Build a sparse list up to index; Undefined marks the holes.
                     if (sparseSingle)
-                        obj = new SparseList((int)index, leaf);
+                        obj = new SparseList(index, leaf);
                     else
                     {
                         var size = (int)index + 1;

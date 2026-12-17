@@ -90,7 +90,7 @@ internal static partial class Utils
     /// <param name="list">List to convert.</param>
     /// <returns>An overflow dictionary keeping every element at its index, with the last index tracked.</returns>
     internal static Dictionary<object, object?> MarkListOverflow(IList<object?> list) =>
-        (Dictionary<object, object?>)MarkOverflow(ArrayToObject(list), list.Count - 1);
+        (Dictionary<object, object?>)MarkOverflow(ArrayToObject(list), LogicalLengthOf(list) - 1);
 
     /// <summary>
     ///     Resolves a dense list that was promoted to an origin-backed <see cref="SparseList" /> during the
@@ -494,13 +494,21 @@ internal static partial class Utils
         return count;
     }
 
+    /// <summary>The exact 64-bit logical length of a dense or sparse list.</summary>
+    internal static long LogicalLengthOf(IList<object?> list) =>
+        list is SparseList sparse ? sparse.LogicalLength : list.Count;
+
+    /// <summary>Reads an element at a 64-bit index from a dense or sparse list.</summary>
+    internal static object? GetListItem(IList<object?> list, long index) =>
+        list is SparseList sparse ? sparse[index] : list[(int)index];
+
     /// <summary>
     ///     The positions of a list that hold an element, ascending, like qs <c>arrayIndices</c>.
     /// </summary>
-    private static IEnumerable<int> PresentIndices(IList<object?> list) =>
-        list is SparseList sparse ? sparse.PresentIndices() : DensePresentIndices(list);
+    private static IEnumerable<long> PresentIndices(IList<object?> list) =>
+        list is SparseList sparse ? sparse.PresentLongIndices() : DensePresentIndices(list);
 
-    private static IEnumerable<int> DensePresentIndices(IList<object?> list)
+    private static IEnumerable<long> DensePresentIndices(IList<object?> list)
     {
         for (var i = 0; i < list.Count; i++)
             if (list[i] is not Undefined)
@@ -514,7 +522,7 @@ internal static partial class Utils
     {
         var map = new Dictionary<object, object?>(CountElements(list));
         foreach (var i in PresentIndices(list))
-            map[IndexKey(i)] = list[i];
+            map[IndexKey(i)] = GetListItem(list, i);
         return map;
     }
 
@@ -549,21 +557,22 @@ internal static partial class Utils
         return copy;
     }
 
-    private static void SetAt(IList<object?> list, int index, object? value)
+    private static void SetAt(IList<object?> list, long index, object? value)
     {
-        if (list is SparseList)
+        if (list is SparseList sparse)
         {
-            list[index] = value;
+            sparse[index] = value;
             return;
         }
 
-        while (list.Count < index)
+        var denseIndex = checked((int)index);
+        while (list.Count < denseIndex)
             list.Add(Undefined.Instance);
 
-        if (index == list.Count)
+        if (denseIndex == list.Count)
             list.Add(value);
         else
-            list[index] = value;
+            list[denseIndex] = value;
     }
 
     /// <summary>
@@ -571,7 +580,7 @@ internal static partial class Utils
     /// </summary>
     private static object EnforceListLimit(IList<object?> values, DecodeOptions options)
     {
-        if (values.Count <= options.ListLimit)
+        if (LogicalLengthOf(values) <= options.ListLimit)
             return values;
 
         return options.ThrowOnLimitExceeded
@@ -733,7 +742,7 @@ internal static partial class Utils
             {
                 var baseOffset = Increment(GetOverflowMaxIndex(target));
                 var max = GetOverflowMaxIndex(target);
-                foreach (var i in sparseValues.PresentIndices())
+                foreach (var i in sparseValues.PresentLongIndices())
                 {
                     var dest = checked(baseOffset + i);
                     while (target.ContainsKey(IndexKey(dest)))
@@ -744,8 +753,11 @@ internal static partial class Utils
                         max = dest;
                 }
 
-                if (sparseValues.Count > 0)
-                    MarkOverflow(target, Math.Max(max, checked(baseOffset + sparseValues.Count - 1)));
+                if (sparseValues.LogicalLength > 0)
+                    MarkOverflow(
+                        target,
+                        Math.Max(max, checked(baseOffset + sparseValues.LogicalLength - 1))
+                    );
             }
             // Match Combine<object?>: spread one level, retaining nested list elements.
             else if (b is IEnumerable<object?> values)
@@ -761,8 +773,9 @@ internal static partial class Utils
         {
             IList<object?> head = a is SparseList sp ? sp : Combine<object?>(a, new List<object?>());
             var map = ArrayToObject(head);
-            MarkOverflow(map, head.Count - 1);
-            AppendOverflowMap(map, head.Count, overflowTail);
+            var headLength = LogicalLengthOf(head);
+            MarkOverflow(map, headLength - 1);
+            AppendOverflowMap(map, headLength, overflowTail);
             return map;
         }
 
@@ -840,7 +853,7 @@ internal static partial class Utils
     {
         var set = new HashSet<object?>();
         foreach (var i in PresentIndices(list))
-            set.Add(AsSetMember(list[i], ref promotedLists, trackPromotions));
+            set.Add(AsSetMember(GetListItem(list, i), ref promotedLists, trackPromotions));
         return set;
     }
 
@@ -914,15 +927,16 @@ internal static partial class Utils
             case not null when IsListLike(target):
                 {
                     var targetList = AsMutableList(target);
-                    if (targetList.Count >= options.ListLimit && CountElements(targetList) >= options.ListLimit)
+                    var targetLength = LogicalLengthOf(targetList);
+                    if (targetLength >= options.ListLimit && CountElements(targetList) >= options.ListLimit)
                     {
                         if (options.ThrowOnLimitExceeded)
                             throw CreateListLimitExceededException(options.ListLimit);
 
                         var appended = ArrayToObject(targetList);
                         if (source is not Undefined)
-                            appended[IndexKey(targetList.Count)] = source;
-                        return MarkOverflow(appended, targetList.Count);
+                            appended[IndexKey(targetLength)] = source;
+                        return MarkOverflow(appended, targetLength);
                     }
 
                     targetList.Add(source);
@@ -967,7 +981,8 @@ internal static partial class Utils
         }
 
         // Holes in a sparse list do not count towards the limit.
-        if (combined.Count > options.ListLimit && CountElements(combined) > options.ListLimit)
+        var combinedLength = LogicalLengthOf(combined);
+        if (combinedLength > options.ListLimit && CountElements(combined) > options.ListLimit)
         {
             if (options.ThrowOnLimitExceeded)
                 throw CreateListLimitExceededException(options.ListLimit);
@@ -977,7 +992,7 @@ internal static partial class Utils
 
         // A map joining the scalar is a conflict, so a later conflict on this path appends to the list.
         if (options.StrictMerge && !IsListLike(source))
-            MarkConflict(combined, combined.Count - 1);
+            MarkConflict(combined, combinedLength - 1);
 
         return combined;
     }

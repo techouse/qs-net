@@ -29,16 +29,16 @@ internal sealed class SparseList : IList<object?>
     private readonly List<object?> _head = [];
 
     // The other elements. A single one, the common case, needs no dictionary.
-    private int _loneIndex = -1;
+    private long _loneIndex = -1;
     private object? _loneValue;
-    private Dictionary<int, object?>? _tail;
-    private List<int>? _tailOrder;
+    private Dictionary<long, object?>? _tail;
+    private List<long>? _tailOrder;
     private bool _tailUnsorted;
 
     public SparseList(List<object?>? origin = null) => Origin = origin;
 
     /// <summary>A list whose only element is <paramref name="value" />, at <paramref name="index" />.</summary>
-    public SparseList(int index, object? value) => this[index] = value;
+    public SparseList(long index, object? value) => this[index] = value;
 
     /// <summary>
     ///     The dense list this sparse list replaced, updated in place during compaction so aliased
@@ -52,19 +52,22 @@ internal sealed class SparseList : IList<object?>
     /// <summary>The number of elements, not counting holes.</summary>
     public int ElementCount => _head.Count + (_tail?.Count ?? (_loneIndex >= 0 ? 1 : 0));
 
-    /// <summary>The length: one past the last position, holes included.</summary>
-    public int Count { get; private set; }
+    /// <summary>The exact 64-bit logical length: one past the last position, holes included.</summary>
+    public long LogicalLength { get; private set; }
+
+    /// <summary>The clamped 32-bit length required by <see cref="ICollection{T}.Count" />.</summary>
+    public int Count => LogicalLength > int.MaxValue ? int.MaxValue : (int)LogicalLength;
 
     public bool IsReadOnly => false;
 
-    public object? this[int index]
+    public object? this[long index]
     {
         get
         {
-            if ((uint)index >= (uint)Count)
+            if ((ulong)index >= (ulong)LogicalLength)
                 throw new ArgumentOutOfRangeException(nameof(index));
             if (index < _head.Count)
-                return _head[index];
+                return _head[(int)index];
             if (_tail is not null)
                 return _tail.TryGetValue(index, out var value) ? value : Undefined.Instance;
             return index == _loneIndex ? _loneValue : Undefined.Instance;
@@ -74,12 +77,18 @@ internal sealed class SparseList : IList<object?>
             // A hole is never written over an element: merging only ever fills holes.
             if (value is Undefined)
                 throw new NotSupportedException("An element cannot be turned back into a hole.");
+#if NETSTANDARD2_0
+            if (index < 0)
+                throw new ArgumentOutOfRangeException(nameof(index));
+#else
+            ArgumentOutOfRangeException.ThrowIfNegative(index);
+#endif
 
-            if (index >= Count)
-                Count = index + 1;
+            if (index >= LogicalLength)
+                LogicalLength = checked(index + 1);
 
             if (index < _head.Count)
-                _head[index] = value;
+                _head[(int)index] = value;
             else if (index == _head.Count && _tail is null && _loneIndex < 0)
                 _head.Add(value);
             else
@@ -87,16 +96,22 @@ internal sealed class SparseList : IList<object?>
         }
     }
 
+    public object? this[int index]
+    {
+        get => this[(long)index];
+        set => this[(long)index] = value;
+    }
+
     public void Add(object? item)
     {
         if (item is Undefined)
-            Count++;
+            LogicalLength = checked(LogicalLength + 1);
         else
-            this[Count] = item;
+            this[LogicalLength] = item;
     }
 
-    /// <summary>The positions that hold an element, ascending.</summary>
-    public IEnumerable<int> PresentIndices()
+    /// <summary>The 64-bit positions that hold an element, ascending.</summary>
+    public IEnumerable<long> PresentLongIndices()
     {
         for (var i = 0; i < _head.Count; i++)
             yield return i;
@@ -118,20 +133,27 @@ internal sealed class SparseList : IList<object?>
             yield return index;
     }
 
+    /// <summary>The positions that hold an element, ascending.</summary>
+    public IEnumerable<int> PresentIndices()
+    {
+        foreach (var index in PresentLongIndices())
+            yield return checked((int)index);
+    }
+
     /// <summary>Appends this list, holes included, to the end of <paramref name="target" />.</summary>
     public void AppendTo(SparseList target)
     {
-        var offset = target.Count;
-        foreach (var i in PresentIndices())
+        var offset = target.LogicalLength;
+        foreach (var i in PresentLongIndices())
             target[checked(offset + i)] = this[i];
-        target.Count = checked(offset + Count);
+        target.LogicalLength = checked(offset + LogicalLength);
     }
 
     /// <summary>The elements in order, without the holes.</summary>
     public List<object?> ToCompactList()
     {
         var list = new List<object?>(ElementCount);
-        foreach (var i in PresentIndices())
+        foreach (var i in PresentLongIndices())
             list.Add(this[i]);
         return list;
     }
@@ -139,9 +161,13 @@ internal sealed class SparseList : IList<object?>
     /// <summary>The ordinary list this stands for, with <see cref="Undefined" /> in the holes.</summary>
     public List<object?> ToDenseList()
     {
-        var list = new List<object?>(Count);
-        foreach (var item in this)
-            list.Add(item);
+        if (LogicalLength > int.MaxValue)
+            throw Utils.CreateListLimitExceededException(int.MaxValue);
+
+        var count = (int)LogicalLength;
+        var list = new List<object?>(count);
+        for (var i = 0; i < count; i++)
+            list.Add(this[(long)i]);
         return list;
     }
 
@@ -154,11 +180,15 @@ internal sealed class SparseList : IList<object?>
         target.Clear();
         if (allowSparseLists)
         {
-            if (target.Capacity < Count)
-                target.Capacity = Count;
-            for (var i = 0; i < Count; i++)
+            if (LogicalLength > int.MaxValue)
+                throw Utils.CreateListLimitExceededException(int.MaxValue);
+
+            var count = (int)LogicalLength;
+            if (target.Capacity < count)
+                target.Capacity = count;
+            for (var i = 0; i < count; i++)
             {
-                var item = this[i];
+                var item = this[(long)i];
                 target.Add(item is Undefined ? null : item);
             }
 
@@ -167,13 +197,13 @@ internal sealed class SparseList : IList<object?>
 
         if (target.Capacity < ElementCount)
             target.Capacity = ElementCount;
-        foreach (var i in PresentIndices())
+        foreach (var i in PresentLongIndices())
             target.Add(this[i]);
     }
 
     public IEnumerator<object?> GetEnumerator()
     {
-        for (var i = 0; i < Count; i++)
+        for (long i = 0; i < LogicalLength; i++)
             yield return this[i];
     }
 
@@ -183,8 +213,9 @@ internal sealed class SparseList : IList<object?>
 
     public int IndexOf(object? item)
     {
-        for (var i = 0; i < Count; i++)
-            if (Equals(this[i], item))
+        var limit = Count;
+        for (var i = 0; i < limit; i++)
+            if (Equals(this[(long)i], item))
                 return i;
         return -1;
     }
@@ -200,7 +231,7 @@ internal sealed class SparseList : IList<object?>
     public bool Remove(object? item) => throw new NotSupportedException();
     public void RemoveAt(int index) => throw new NotSupportedException();
 
-    private void SetPastHead(int index, object? value)
+    private void SetPastHead(long index, object? value)
     {
         if (_tail is null)
         {
@@ -211,7 +242,7 @@ internal sealed class SparseList : IList<object?>
                 return;
             }
 
-            _tail = new Dictionary<int, object?> { [_loneIndex] = _loneValue };
+            _tail = new Dictionary<long, object?> { [_loneIndex] = _loneValue };
             _tailOrder = [_loneIndex];
         }
 

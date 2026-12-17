@@ -38,7 +38,7 @@ internal sealed class MergeFrame
     public IList<object?>? SourceList { get; set; }
 
     /// <summary>For a sparse source list: the positions of its elements, ascending.</summary>
-    public List<int>? SourceIndices { get; private init; }
+    public List<long>? SourceIndices { get; private init; }
 
     /// <summary>Number of source items to visit, fixed when the walk starts.</summary>
     public int SourceCount { get; private set; }
@@ -56,7 +56,7 @@ internal sealed class MergeFrame
     private System.Collections.IDictionary? SourceMap { get; init; }
 
     /// <summary>For a list source merged into a map: the list index of each entry in <see cref="SourceKeys" />.</summary>
-    private List<int>? SourceKeyIndices { get; init; }
+    private List<long>? SourceKeyIndices { get; init; }
 
     /// <summary>
     ///     Whether the source of a map merge is an overflow map. Read live, like qs <c>isOverflow(source)</c> after
@@ -89,7 +89,7 @@ internal sealed class MergeFrame
     )
     {
         // Only the elements of a sparse source are visited, like qs `Object.keys(source)`.
-        var indices = source is SparseList sparse ? new List<int>(sparse.PresentIndices()) : null;
+        var indices = source is SparseList sparse ? new List<long>(sparse.PresentLongIndices()) : null;
         return new MergeFrame(originalTarget, originalSource, parent, slot)
         {
             TargetList = target,
@@ -120,7 +120,7 @@ internal sealed class MergeFrame
         IList<object?> source,
         Dictionary<object, object?> accumulator,
         List<object> sourceKeys,
-        List<int> sourceKeyIndices,
+        List<long> sourceKeyIndices,
         MergeFrame? parent,
         object? slot
     ) =>
@@ -134,5 +134,7 @@ internal sealed class MergeFrame
 
     /// <summary>Reads the current source value for the key at <paramref name="position" />.</summary>
     public object? SourceValueAt(int position) =>
-        SourceMap is not null ? SourceMap[SourceKeys![position]] : SourceList![SourceKeyIndices![position]];
+        SourceMap is not null
+            ? SourceMap[SourceKeys![position]]
+            : Utils.GetListItem(SourceList!, SourceKeyIndices![position]);
 }

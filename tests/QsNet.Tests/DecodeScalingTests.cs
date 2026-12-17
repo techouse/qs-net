@@ -443,6 +443,71 @@ public class DecodeScalingTests
     }
 
     [Fact]
+    public void ShouldTerminateBoundedlyOnRepeatedCyclicListOverflowMergesAndExtremeSparseLimits()
+    {
+        // Stage C4-R3 R3-M1: repeated merges of a cyclic list that overflows during an active merge
+        // must terminate with bounded memory instead of generating an unbounded chain of overflow maps.
+        var innerMap = new Dictionary<string, object?> { ["y"] = new HashSet<object?> { "s" } };
+        var cyclicList = new List<object?> { innerMap };
+        cyclicList.Add(cyclicList);
+        var mapB = new Dictionary<string, object?> { ["x"] = "t" };
+        var listP = new List<object?> { "s" };
+        var cyclicOpts = new DecodeOptions
+        {
+            StrictMerge = true,
+            AllowSparseLists = true,
+            ListLimit = 8,
+            Depth = 15,
+            Decoder = (s, _) => s switch
+            {
+                "L" => cyclicList,
+                "B" => mapB,
+                "P" => listP,
+                _ => s
+            }
+        };
+
+        var beforeCyclic = GC.GetAllocatedBytesForCurrentThread();
+        var cyclicResult = Qs.Decode(
+            "a=L&b=B&c=L&a[5]=new&b[x]=P&a[]=L&a[k]=t&a[7]=s&c[]=L&a[0]=L",
+            cyclicOpts
+        );
+        var cyclicAlloc = GC.GetAllocatedBytesForCurrentThread() - beforeCyclic;
+        cyclicResult.Should().ContainKeys("a", "b", "c");
+        cyclicAlloc.Should().BeLessThan(8 * 1024 * 1024, "cyclic overflow merge must terminate in bounded memory");
+        // Verify caller inputs were never mutated.
+        cyclicList.Count.Should().Be(2);
+        ReferenceEquals(cyclicList[1], cyclicList).Should().BeTrue();
+        mapB.Keys.Should().Equal("x");
+        listP.Should().Equal("s");
+
+        // Follow-up write through an alias after a cyclic merge still works normally.
+        var afterAlias = Qs.Decode(
+            "a=L&b=B&c=L&a[5]=new&b[x]=P&a[]=L&a[k]=t&a[7]=s&c[]=L&a[0]=L&a[0][extra]=ok",
+            cyclicOpts
+        );
+        ((Dictionary<string, object?>)((Dictionary<string, object?>)afterAlias["a"]!)["0"]!)["extra"]
+            .Should().Be("ok");
+
+        // Stage C4-R3 R3-L1: logical sparse length crossing Int32.MaxValue stays intact in 64-bit
+        // arithmetic without wrapping or throwing OverflowException / ArgumentOutOfRangeException.
+        var maxLimit = new DecodeOptions { ListLimit = int.MaxValue };
+        Qs.Decode("a=x&a[2147483646]=y", maxLimit)["a"]
+            .Should().BeEquivalentTo(new List<object?> { "x", "y" }, o => o.WithStrictOrdering());
+        Qs.Decode("a[2147483646]=x&a=y&[a]=z", maxLimit)["a"]
+            .Should().BeEquivalentTo(new List<object?> { "x", "y", "z" }, o => o.WithStrictOrdering());
+        Qs.Decode("a[2147483646]=x&a=y&a[k]=v", maxLimit)["a"]
+            .Should().BeEquivalentTo(
+                new Dictionary<string, object?> { ["2147483646"] = "x", ["2147483647"] = "y", ["k"] = "v" }
+            );
+        Action denseOverflow = () => Qs.Decode(
+            "a[2147483646]=x&a=y",
+            new DecodeOptions { ListLimit = int.MaxValue, AllowSparseLists = true }
+        );
+        denseOverflow.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
     public void ShouldKeepTheResultOfTheLinearPathsIdentical()
     {
         // The in-place append for repeated keys and the lazy single-index list change cost, not output.
