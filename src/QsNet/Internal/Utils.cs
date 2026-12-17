@@ -457,6 +457,12 @@ internal static partial class Utils
     public static Dictionary<object, object?> Compact(
         Dictionary<object, object?> root,
         bool allowSparseLists = false
+    ) => Compact(root, allowSparseLists, null);
+
+    internal static Dictionary<object, object?> Compact(
+        Dictionary<object, object?> root,
+        bool allowSparseLists,
+        Dictionary<List<object?>, SparseList>? promotedLists
     )
     {
         var stack = new Stack<object>();
@@ -465,6 +471,21 @@ internal static partial class Utils
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
         var convertedMaps = new Dictionary<object, Dictionary<object, object?>>(ReferenceEqualityComparer.Instance);
         var convertedLists = new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance);
+
+        if (promotedLists is not null)
+        {
+            foreach (var sparse in promotedLists.Values)
+            {
+                if (sparse.Origin is { } origin && !convertedLists.ContainsKey(sparse))
+                {
+                    sparse.MaterializeInto(origin, allowSparseLists);
+                    CopyMetadata(sparse, origin);
+                    convertedLists[sparse] = origin;
+                    if (visited.Add(origin))
+                        stack.Push(origin);
+                }
+            }
+        }
 
         while (stack.Count > 0)
         {
@@ -573,6 +594,16 @@ internal static partial class Utils
                     {
                         if (convertedLists.TryGetValue(sparse, out var cached))
                             return cached;
+
+                        if (sparse.Origin is { } origin)
+                        {
+                            sparse.MaterializeInto(origin, allowSparseLists);
+                            CopyMetadata(sparse, origin);
+                            convertedLists[sparse] = origin;
+                            if (visited.Add(origin))
+                                stack.Push(origin);
+                            return origin;
+                        }
 
                         var list = allowSparseLists ? sparse.ToDenseList() : sparse.ToCompactList();
                         convertedLists[sparse] = list;

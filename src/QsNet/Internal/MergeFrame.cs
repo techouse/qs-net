@@ -35,7 +35,7 @@ internal sealed class MergeFrame
     public IList<object?>? TargetList { get; set; }
 
     /// <summary>Source items for list merges, read when each position is visited.</summary>
-    public IList<object?>? SourceList { get; private init; }
+    public IList<object?>? SourceList { get; set; }
 
     /// <summary>For a sparse source list: the positions of its elements, ascending.</summary>
     public List<int>? SourceIndices { get; private init; }

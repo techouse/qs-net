@@ -338,6 +338,110 @@ public class DecodeScalingTests
         inner.Should().BeEquivalentTo(new List<object?> { "old" }, o => o.WithStrictOrdering());
     }
 
+    [Theory]
+    [InlineData(false, 1, "a")]
+    [InlineData(false, 17, "a")]
+    [InlineData(false, 17, "b")]
+    [InlineData(true, 1, "a")]
+    [InlineData(true, 17, "a")]
+    [InlineData(true, 17, "b")]
+    public void ShouldPreserveIdentityWhenMergingCreatesNewAliasesBeforeSparsePromotion(
+        bool strictMerge,
+        int index,
+        string writeRoot
+    )
+    {
+        var opts = new DecodeOptions { StrictMerge = strictMerge };
+
+        // 1. Empty shared map m receives inserted list a[x]=l, then [b]=m aliases l into b, then gap write.
+        var m1 = new Dictionary<string, object?>();
+        var l1 = new List<object?> { "old" };
+        var first1 = new Dictionary<string, object?> { ["k"] = "k" };
+        var r1 = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = m1,
+                ["a[x]"] = l1,
+                ["b"] = first1,
+                ["[b]"] = m1,
+                [$"{writeRoot}[x][{index}]"] = "new"
+            },
+            opts);
+        var ax1 = (List<object?>)((Dictionary<string, object?>)r1["a"]!)["x"]!;
+        var bx1 = (List<object?>)((Dictionary<string, object?>)r1["b"]!)["x"]!;
+        ReferenceEquals(ax1, bx1).Should().BeTrue();
+        ax1.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+        l1.Should().BeEquivalentTo(new List<object?> { "old" }, o => o.WithStrictOrdering());
+        m1.Should().BeEmpty();
+
+        // 2. Custom decoder callback variant of inserted list into shared empty map.
+        var m2 = new Dictionary<string, object?>();
+        var l2 = new List<object?> { "old" };
+        var first2 = new Dictionary<string, object?> { ["k"] = "k" };
+        var cbOpts2 = opts.CopyWith(decoder: (s, _) => s == "M" ? m2 : s == "L" ? l2 : s == "A" ? first2 : s);
+        var r2 = Qs.Decode($"a=M&a[x]=L&b=A&[b]=M&{writeRoot}[x][{index}]=new", cbOpts2);
+        var ax2 = (List<object?>)((Dictionary<string, object?>)r2["a"]!)["x"]!;
+        var bx2 = (List<object?>)((Dictionary<string, object?>)r2["b"]!)["x"]!;
+        ReferenceEquals(ax2, bx2).Should().BeTrue();
+        ax2.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+
+        // 3. Decoder-created list a[x][]=old inserted into shared empty map (both structured and callback).
+        var m3 = new Dictionary<string, object?>();
+        var r3 = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = m3,
+                ["a[x][]"] = "old",
+                ["b[k]"] = "k",
+                ["[b]"] = m3,
+                [$"{writeRoot}[x][{index}]"] = "new"
+            },
+            opts);
+        var ax3 = (List<object?>)((Dictionary<string, object?>)r3["a"]!)["x"]!;
+        var bx3 = (List<object?>)((Dictionary<string, object?>)r3["b"]!)["x"]!;
+        ReferenceEquals(ax3, bx3).Should().BeTrue();
+        ax3.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+
+        var m4 = new Dictionary<string, object?>();
+        var cbOpts4 = opts.CopyWith(decoder: (s, _) => s == "M" ? m4 : s);
+        var r4 = Qs.Decode($"a=M&a[x][]=old&b[k]=k&[b]=M&{writeRoot}[x][{index}]=new", cbOpts4);
+        var ax4 = (List<object?>)((Dictionary<string, object?>)r4["a"]!)["x"]!;
+        var bx4 = (List<object?>)((Dictionary<string, object?>)r4["b"]!)["x"]!;
+        ReferenceEquals(ax4, bx4).Should().BeTrue();
+        ax4.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+
+        // 4. Overflow map target b[20]=seed with limit 20, positional HashSet map merge, and nested list slot.
+        var m5 = new Dictionary<string, object?>();
+        var r5 = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = m5,
+                ["a[x][]"] = "old",
+                ["b[20]"] = "seed",
+                ["[b]"] = m5,
+                [$"{writeRoot}[x][{index}]"] = "new"
+            },
+            opts);
+        var ax5 = (List<object?>)((Dictionary<string, object?>)r5["a"]!)["x"]!;
+        var bx5 = (List<object?>)((Dictionary<string, object?>)r5["b"]!)["x"]!;
+        ReferenceEquals(ax5, bx5).Should().BeTrue();
+        ax5.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+
+        var m6 = new Dictionary<string, object?>();
+        var set6 = new HashSet<object?> { new Dictionary<string, object?> { ["k"] = "k" } };
+        var cbOpts6 = opts.CopyWith(decoder: (s, _) => s == "M" ? m6 : s == "S" ? set6 : s);
+        var r6 = Qs.Decode($"a=M&a[x][]=old&b=S&b[0]=M&a[x][{index}]=new", cbOpts6);
+        var ax6 = (List<object?>)((Dictionary<string, object?>)r6["a"]!)["x"]!;
+        Dictionary<string, object?>? setMember6 = null;
+        foreach (var member in (HashSet<object?>)r6["b"]!)
+            if (member is Dictionary<string, object?> dict)
+                setMember6 = dict;
+        setMember6.Should().NotBeNull();
+        var bx6 = (List<object?>)setMember6!["x"]!;
+        ReferenceEquals(ax6, bx6).Should().BeTrue();
+        ax6.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+    }
+
     [Fact]
     public void ShouldKeepTheResultOfTheLinearPathsIdentical()
     {

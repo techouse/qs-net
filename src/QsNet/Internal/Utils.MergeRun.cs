@@ -31,22 +31,57 @@ internal static partial class Utils
         object? source,
         DecodeOptions options,
         HashSet<ContainerPair>? activePairs
-    ) =>
-        new MergeRun(options, activePairs).Run(target, source);
+    )
+    {
+        Dictionary<List<object?>, SparseList>? unused = null;
+        return new MergeRun(options, activePairs, ref unused, false).Run(target, source, out _);
+    }
+
+    /// <summary>
+    ///     Merges <paramref name="source" /> into <paramref name="target" /> while recording any dense list
+    ///     promoted to an origin-backed <see cref="SparseList" /> in <paramref name="promotedLists" /> so all
+    ///     live aliases stay coherent through merging and compaction.
+    /// </summary>
+    internal static object? Merge(
+        object? target,
+        object? source,
+        DecodeOptions options,
+        HashSet<ContainerPair>? activePairs,
+        ref Dictionary<List<object?>, SparseList>? promotedLists
+    )
+    {
+        var result = new MergeRun(options, activePairs, ref promotedLists, true)
+            .Run(target, source, out var updatedPromoted);
+        promotedLists = updatedPromoted;
+        return result;
+    }
 
     /// <summary>
     ///     One iterative merge. Each <see cref="MergeFrame" /> on the stack is a container pair whose walk is in
     ///     progress; a nested pair pushes a new frame, and a finished frame hands its result to its parent.
     /// </summary>
-    private sealed class MergeRun(DecodeOptions options, HashSet<ContainerPair>? activePairs)
+    private sealed class MergeRun(
+        DecodeOptions options,
+        HashSet<ContainerPair>? activePairs,
+        ref Dictionary<List<object?>, SparseList>? promotedLists,
+        bool trackPromotions
+    )
     {
         private readonly Stack<MergeFrame> _stack = new();
+        private Dictionary<List<object?>, SparseList>? _promoted = promotedLists;
         private object? _result;
 
-        public object? Run(object? target, object? source)
+        public object? Run(
+            object? target,
+            object? source,
+            out Dictionary<List<object?>, SparseList>? updatedPromoted
+        )
         {
             if (!TryPush(target, source, null, null, out var immediate))
+            {
+                updatedPromoted = _promoted;
                 return immediate;
+            }
 
             while (_stack.Count > 0)
             {
@@ -57,7 +92,32 @@ internal static partial class Utils
                     WalkMap(frame);
             }
 
+            updatedPromoted = _promoted;
             return _result;
+        }
+
+        private object? Resolve(object? value) => ResolvePromoted(value, _promoted);
+
+        private static object Canonical(object value) =>
+            value is SparseList { Origin: { } origin } ? origin : value;
+
+        private SparseList PromoteList(List<object?> dense, bool keepOrigin)
+        {
+            var sparse = ToSparseList(dense, keepOrigin ? dense : null);
+            if (keepOrigin)
+            {
+                (_promoted ??= new Dictionary<List<object?>, SparseList>(ReferenceEqualityComparer.Instance))[dense] =
+                    sparse;
+                foreach (var activeFrame in _stack)
+                {
+                    if (ReferenceEquals(activeFrame.TargetList, dense))
+                        activeFrame.TargetList = sparse;
+                    if (ReferenceEquals(activeFrame.SourceList, dense))
+                        activeFrame.SourceList = sparse;
+                }
+            }
+
+            return sparse;
         }
 
         // qs `source.forEach` for a list merged into a list.
@@ -69,22 +129,27 @@ internal static partial class Utils
             {
                 var position = frame.Index++;
                 var i = frame.SourceIndices is { } indices ? indices[position] : position;
-                var item = sourceList[i];
+                var item = Resolve(sourceList[i]);
                 if (item is Undefined)
                     continue;
 
                 if (i >= targetList.Count || targetList[i] is Undefined)
                 {
-                    // Padding a list up to a far index costs that index, so it becomes a sparse one instead,
-                    // unless other places share it (a copy of the caller's list), which must see the write.
-                    if (i > targetList.Count && targetList is List<object?> dense && !IsInputList(dense))
-                        targetList = frame.TargetList = ToSparseList(dense);
+                    // Padding a list up to a far index costs that index, so promote it to a sparse list.
+                    // Keeping its dense origin links every live alias (maps, lists, sets, cycles) to the
+                    // same list during merging and in-place compaction.
+                    if (i > targetList.Count && targetList is List<object?> dense)
+                    {
+                        targetList = PromoteList(dense, trackPromotions && !frame.ResultIsSet);
+                        frame.TargetList = targetList;
+                        sourceList = frame.SourceList!;
+                    }
 
                     SetAt(targetList, i, item);
                     continue;
                 }
 
-                var targetItem = targetList[i];
+                var targetItem = Resolve(targetList[i]);
                 // Two objects merge (a date is one too, though not a container); anything else is appended.
                 if (!IsJsObject(targetItem) || !IsJsObject(item))
                 {
@@ -95,6 +160,8 @@ internal static partial class Utils
                 if (TryPush(targetItem, item, frame, i, out var merged))
                     return;
 
+                targetList = frame.TargetList!;
+                sourceList = frame.SourceList!;
                 targetList[i] = merged;
             }
 
@@ -105,7 +172,7 @@ internal static partial class Utils
         private object ListResult(MergeFrame frame, IList<object?> targetList)
         {
             if (frame.ResultIsSet)
-                return ToSet(targetList);
+                return ToSet(targetList, ref _promoted, trackPromotions);
 
             if (targetList.Count <= options.ListLimit || CountElements(targetList) <= options.ListLimit)
                 return targetList;
@@ -127,7 +194,7 @@ internal static partial class Utils
                 var key = keys[position];
                 // Read the value now, not when the walk started: an earlier nested merge may have updated it
                 // when the source is aliased elsewhere in the tree (qs reads source[key] in its reduce).
-                var sourceValue = frame.SourceValueAt(position);
+                var sourceValue = Resolve(frame.SourceValueAt(position));
                 if (frame.IntoOverflow)
                 {
                     if (MergeIntoOverflowKey(frame, accumulator, key, sourceValue))
@@ -138,6 +205,7 @@ internal static partial class Utils
 
                 if (accumulator.TryGetValue(key, out var existing))
                 {
+                    existing = Resolve(existing);
                     if (TryPush(existing, sourceValue, frame, key, out var merged))
                         return;
 
@@ -168,6 +236,7 @@ internal static partial class Utils
                 return false;
             }
 
+            targetItem = Resolve(targetItem);
             if (!IsJsObject(targetItem) || !IsJsObject(item))
             {
                 AppendOverflow(overflow, item);
@@ -181,9 +250,9 @@ internal static partial class Utils
             return false;
         }
 
-        private static SparseList ToSparseList(List<object?> list)
+        private static SparseList ToSparseList(List<object?> list, List<object?>? origin)
         {
-            var sparse = new SparseList();
+            var sparse = new SparseList(origin);
             foreach (var item in list)
                 sparse.Add(item);
             CopyMetadata(list, sparse);
@@ -270,6 +339,8 @@ internal static partial class Utils
         private bool TryPush(object? target, object? source, MergeFrame? parent, object? slot, out object? value)
         {
             value = null;
+            target = Resolve(target);
+            source = Resolve(source);
             // Only a hole is the absence of a value; null, "", 0 and false are values to merge.
             if (source is Undefined)
             {
@@ -289,7 +360,9 @@ internal static partial class Utils
                 return false;
             }
 
-            var pair = new ContainerPair(target!, source!);
+            var canonicalTarget = Canonical(target!);
+            var canonicalSource = Canonical(source!);
+            var pair = new ContainerPair(canonicalTarget, canonicalSource);
             if (activePairs is not null && !activePairs.Add(pair))
             {
                 // This pair is already being merged further up: a cycle brought it back.
@@ -297,7 +370,7 @@ internal static partial class Utils
                 return false;
             }
 
-            var frame = CreateFrame(target!, source!, parent, slot, out value);
+            var frame = CreateFrame(target!, source!, canonicalTarget, canonicalSource, parent, slot, out value);
             if (frame is null)
             {
                 activePairs?.Remove(pair);
@@ -309,9 +382,11 @@ internal static partial class Utils
             return true;
         }
 
-        private static MergeFrame? CreateFrame(
+        private MergeFrame? CreateFrame(
             object target,
             object source,
+            object canonicalTarget,
+            object canonicalSource,
             MergeFrame? parent,
             object? slot,
             out object? value
@@ -319,27 +394,27 @@ internal static partial class Utils
         {
             value = null;
             if (target is ISet<object?> targetSet && IsListLike(source))
-                return CreateSetFrame(targetSet, source, parent, slot, out value);
+                return CreateSetFrame(targetSet, source, canonicalTarget, canonicalSource, parent, slot, out value);
 
             if (ArrayLikeOverflowTarget(target, source) is { } overflowTarget)
             {
-                var overflowFrame = CreateMapFrame(target, overflowTarget, source, parent, slot);
+                var overflowFrame = CreateMapFrame(canonicalTarget, overflowTarget, source, canonicalSource, parent, slot);
                 overflowFrame.IntoOverflow = true;
                 return overflowFrame;
             }
 
             if (!IsListLike(target))
-                return CreateMapFrame(target, AsMutableMap((IDictionary)target), source, parent, slot);
+                return CreateMapFrame(canonicalTarget, AsMutableMap((IDictionary)target), source, canonicalSource, parent, slot);
 
             var targetList = AsMutableList(target);
             if (IsListLike(source))
-                return MergeFrame.ForLists(target, source, targetList, AsReadOnlyList(source), parent, slot);
+                return MergeFrame.ForLists(canonicalTarget, canonicalSource, targetList, AsReadOnlyList(source), parent, slot);
 
             var mergeTarget = ArrayToObject(targetList);
             // The list may have grown past its last conflict, so continue after its last index.
             if (IsConflict(target))
                 MarkConflict(mergeTarget, targetList.Count - 1);
-            return CreateMapFrame(target, mergeTarget, source, parent, slot);
+            return CreateMapFrame(canonicalTarget, mergeTarget, source, canonicalSource, parent, slot);
         }
 
         /// <summary>
@@ -369,9 +444,11 @@ internal static partial class Utils
         }
 
         // Legacy QsNet set semantics: sets of maps merge position by position, anything else is a union.
-        private static MergeFrame? CreateSetFrame(
+        private MergeFrame? CreateSetFrame(
             ISet<object?> targetSet,
             object source,
+            object canonicalTarget,
+            object canonicalSource,
             MergeFrame? parent,
             object? slot,
             out object? value
@@ -382,8 +459,8 @@ internal static partial class Utils
             {
                 value = null;
                 var frame = MergeFrame.ForLists(
-                    targetSet,
-                    source,
+                    canonicalTarget,
+                    canonicalSource,
                     MaterializeList(targetSet),
                     sourceItems,
                     parent,
@@ -393,9 +470,9 @@ internal static partial class Utils
                 return frame;
             }
 
-            var union = ToSet(MaterializeList(targetSet));
+            var union = ToSet(MaterializeList(targetSet), ref _promoted, trackPromotions);
             foreach (var i in PresentIndices(sourceItems))
-                union.Add(AsSetMember(sourceItems[i]));
+                union.Add(AsSetMember(Resolve(sourceItems[i]), ref _promoted, trackPromotions));
             value = union;
             return null;
         }
@@ -404,6 +481,7 @@ internal static partial class Utils
             object originalTarget,
             Dictionary<object, object?> accumulator,
             object source,
+            object originalSource,
             MergeFrame? parent,
             object? slot
         )
@@ -428,7 +506,7 @@ internal static partial class Utils
 
             return MergeFrame.ForListIntoMap(
                 originalTarget,
-                source,
+                originalSource,
                 sourceList,
                 accumulator,
                 indexKeys,

@@ -524,16 +524,21 @@ internal static class Decoder
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
     /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
     ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
+    /// <param name="promotedLists">Optional map of dense lists promoted to origin-backed sparse lists.</param>
     /// <returns>The resulting object after parsing the chain.</returns>
     private static object? ParseObject(
         List<string> chain,
         object? value,
         DecodeOptions options,
         bool valuesParsed,
-        bool sparseSingle = false
+        bool sparseSingle = false,
+        Dictionary<List<object?>, SparseList>? promotedLists = null
     )
     {
-        var leaf = valuesParsed ? value : ParseListValue(value, options, StructuredListLength(chain, value));
+        value = Utils.ResolvePromoted(value, promotedLists);
+        var leaf = valuesParsed
+            ? value
+            : ParseListValue(value, options, StructuredListLength(chain, value, promotedLists));
 
         // A comma value split just now converts past the limit like one parsed from a string.
         if (!ReferenceEquals(leaf, value) && leaf is List<object?> splitValues && splitValues.Count > options.ListLimit)
@@ -630,7 +635,11 @@ internal static class Decoder
     ///     string element counts its UTF-16 code units, the way a JavaScript <c>length</c> would. Anything else
     ///     counts as 0.
     /// </remarks>
-    private static int StructuredListLength(List<string> chain, object? value)
+    private static int StructuredListLength(
+        List<string> chain,
+        object? value,
+        Dictionary<List<object?>, SparseList>? promotedLists = null
+    )
     {
         if (chain.Count < 2 || value is not IList<object?> list ||
 #if NETSTANDARD2_0
@@ -645,7 +654,7 @@ internal static class Decoder
         if (!Utils.TryParseCanonicalIndex(parentKey, out var index) || index >= list.Count)
             return 0;
 
-        return list[(int)index] switch
+        return Utils.ResolvePromoted(list[(int)index], promotedLists) switch
         {
             IList<object?> element => element.Count,
             string s => s.Length,
@@ -662,13 +671,15 @@ internal static class Decoder
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
     /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
     ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
+    /// <param name="promotedLists">Optional map of dense lists promoted to origin-backed sparse lists.</param>
     /// <returns>The resulting object after parsing the key-value pair.</returns>
     internal static object? ParseKeys(
         string? givenKey,
         object? value,
         DecodeOptions options,
         bool valuesParsed,
-        bool sparseSingle = false
+        bool sparseSingle = false,
+        Dictionary<List<object?>, SparseList>? promotedLists = null
     )
     {
         if (string.IsNullOrEmpty(givenKey))
@@ -681,7 +692,7 @@ internal static class Decoder
             options.StrictDepth
         );
 
-        return ParseObject(segments, value, options, valuesParsed, sparseSingle);
+        return ParseObject(segments, value, options, valuesParsed, sparseSingle, promotedLists);
     }
 
     /// <summary>

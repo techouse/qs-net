@@ -81,6 +81,7 @@ public static class Qs
         // Structured input, or containers from a custom decoder, can hold cycles; skip a merge pair that is
         // already in progress (Decision D6).
         var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
+        Dictionary<List<object?>, SparseList>? promotedLists = null;
 
         foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
@@ -94,24 +95,24 @@ public static class Qs
             )
             {
                 obj[key] = obj.TryGetValue(key, out var existing)
-                    ? Utils.Merge(existing, value, opts, activePairs)
+                    ? Utils.Merge(existing, value, opts, activePairs, ref promotedLists)
                     : value;
 
                 continue;
             }
 
             // Index keys give sparse lists, which cost what they hold until Compact makes ordinary lists of them.
-            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true);
+            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true, promotedLists);
 
             if (parsed is null)
                 continue;
 
-            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs));
+            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, ref promotedLists));
         }
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
         return Utils.ToStringKeyDeepNonRecursive(
-            Utils.Compact(obj, opts.AllowSparseLists)
+            Utils.Compact(obj, opts.AllowSparseLists, promotedLists)
         );
     }
 

@@ -19,7 +19,7 @@ namespace QsNet.Internal;
 ///         only the elements.
 ///     </para>
 ///     <para>
-///         It never leaves the decoder: <see cref="Utils.Compact" /> turns every one into a <see cref="List{T}" />,
+///         It never leaves the decoder: <see cref="Utils.Compact(Dictionary{object, object?}, bool)" /> turns every one into a <see cref="List{T}" />,
 ///         and one that joins a set is converted first.
 ///     </para>
 /// </remarks>
@@ -35,12 +35,19 @@ internal sealed class SparseList : IList<object?>
     private List<int>? _tailOrder;
     private bool _tailUnsorted;
 
-    public SparseList()
-    {
-    }
+    public SparseList(List<object?>? origin = null) => Origin = origin;
 
     /// <summary>A list whose only element is <paramref name="value" />, at <paramref name="index" />.</summary>
     public SparseList(int index, object? value) => this[index] = value;
+
+    /// <summary>
+    ///     The dense list this sparse list replaced, updated in place during compaction so aliased
+    ///     references keep a single list identity across sparse promotion.
+    /// </summary>
+    public List<object?>? Origin { get; private set; }
+
+    /// <summary>Returns <see cref="Origin" />, creating one when this sparse list had none yet.</summary>
+    public List<object?> EnsureOrigin() => Origin ??= [];
 
     /// <summary>The number of elements, not counting holes.</summary>
     public int ElementCount => _head.Count + (_tail?.Count ?? (_loneIndex >= 0 ? 1 : 0));
@@ -136,6 +143,32 @@ internal sealed class SparseList : IList<object?>
         foreach (var item in this)
             list.Add(item);
         return list;
+    }
+
+    /// <summary>
+    ///     Rewrites <paramref name="target" /> in place with this list's final elements (compacting holes or
+    ///     converting them to <see langword="null" /> when <paramref name="allowSparseLists" /> is set).
+    /// </summary>
+    public void MaterializeInto(List<object?> target, bool allowSparseLists)
+    {
+        target.Clear();
+        if (allowSparseLists)
+        {
+            if (target.Capacity < Count)
+                target.Capacity = Count;
+            for (var i = 0; i < Count; i++)
+            {
+                var item = this[i];
+                target.Add(item is Undefined ? null : item);
+            }
+
+            return;
+        }
+
+        if (target.Capacity < ElementCount)
+            target.Capacity = ElementCount;
+        foreach (var i in PresentIndices())
+            target.Add(this[i]);
     }
 
     public IEnumerator<object?> GetEnumerator()

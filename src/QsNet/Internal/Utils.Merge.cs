@@ -42,8 +42,6 @@ internal static partial class Utils
     private static readonly ConditionalWeakTable<object, OverflowState> OverflowTable = new();
     private static readonly ConditionalWeakTable<object, ConflictState> ConflictTable = new();
 
-    private static readonly ConditionalWeakTable<object, object> InputListTable = new();
-
     // Indices generated past 2^53 - 1 by overflow or conflict appends, so later shifts still move them (D9).
     private static readonly ConditionalWeakTable<object, HashSet<long>> GeneratedTable = new();
 
@@ -95,12 +93,16 @@ internal static partial class Utils
         (Dictionary<object, object?>)MarkOverflow(ArrayToObject(list), list.Count - 1);
 
     /// <summary>
-    ///     Marks a list copied from the caller's input. Such a copy can be shared by several places, so merging
-    ///     never replaces it with a sparse list.
+    ///     Resolves a dense list that was promoted to an origin-backed <see cref="SparseList" /> during the
+    ///     current decode, or returns <paramref name="value" /> unchanged.
     /// </summary>
-    internal static void MarkInputList(object list) => InputListTable.GetOrCreateValue(list);
-
-    private static bool IsInputList(object list) => InputListTable.TryGetValue(list, out _);
+    internal static object? ResolvePromoted(
+        object? value,
+        Dictionary<List<object?>, SparseList>? promotedLists
+    ) =>
+        promotedLists is not null && value is List<object?> list && promotedLists.TryGetValue(list, out var sparse)
+            ? sparse
+            : value;
 
     private static void RecordGeneratedIndex(object obj, long index)
     {
@@ -727,6 +729,24 @@ internal static partial class Utils
             if (IsOverflow(b) && b is IDictionary appendedOverflow)
                 // An overflow map stands for a list past the limit, so its values append like a spread list.
                 AppendOverflowMap(target, Increment(GetOverflowMaxIndex(target)), appendedOverflow);
+            else if (b is SparseList sparseValues)
+            {
+                var baseOffset = Increment(GetOverflowMaxIndex(target));
+                var max = GetOverflowMaxIndex(target);
+                foreach (var i in sparseValues.PresentIndices())
+                {
+                    var dest = checked(baseOffset + i);
+                    while (target.ContainsKey(IndexKey(dest)))
+                        dest = Increment(dest);
+                    target[IndexKey(dest)] = sparseValues[i];
+                    RecordGeneratedIndex(target, dest);
+                    if (dest > max)
+                        max = dest;
+                }
+
+                if (sparseValues.Count > 0)
+                    MarkOverflow(target, Math.Max(max, checked(baseOffset + sparseValues.Count - 1)));
+            }
             // Match Combine<object?>: spread one level, retaining nested list elements.
             else if (b is IEnumerable<object?> values)
                 foreach (var value in values)
@@ -739,7 +759,7 @@ internal static partial class Utils
 
         if (IsOverflow(b) && b is IDictionary overflowTail)
         {
-            var head = Combine<object?>(a, new List<object?>());
+            IList<object?> head = a is SparseList sp ? sp : Combine<object?>(a, new List<object?>());
             var map = ArrayToObject(head);
             MarkOverflow(map, head.Count - 1);
             AppendOverflowMap(map, head.Count, overflowTail);
@@ -812,17 +832,37 @@ internal static partial class Utils
 
     #region scalar merges
 
-    private static HashSet<object?> ToSet(IList<object?> list)
+    private static HashSet<object?> ToSet(
+        IList<object?> list,
+        ref Dictionary<List<object?>, SparseList>? promotedLists,
+        bool trackPromotions
+    )
     {
         var set = new HashSet<object?>();
         foreach (var i in PresentIndices(list))
-            set.Add(AsSetMember(list[i]));
+            set.Add(AsSetMember(list[i], ref promotedLists, trackPromotions));
         return set;
     }
 
-    // Compact cannot replace a member of a set, so a sparse list is made ordinary before it becomes one.
-    private static object? AsSetMember(object? value) =>
-        value is SparseList sparse ? sparse.ToDenseList() : value;
+    // Compact cannot replace a member inside a HashSet, so a SparseList enters as its origin List<object?>
+    // (materialized in place during Compact), keeping alias identity intact across later writes.
+    private static object? AsSetMember(
+        object? value,
+        ref Dictionary<List<object?>, SparseList>? promotedLists,
+        bool trackPromotions
+    )
+    {
+        if (value is not SparseList sparse)
+            return value;
+
+        if (!trackPromotions)
+            return sparse.ToDenseList();
+
+        var origin = sparse.EnsureOrigin();
+        (promotedLists ??= new Dictionary<List<object?>, SparseList>(ReferenceEqualityComparer.Instance))[origin] =
+            sparse;
+        return origin;
+    }
 
     /// <summary>
     ///     Merges a scalar source into any target. A falsy value (<see langword="null" />, <c>""</c>, <c>0</c>,

@@ -30,8 +30,6 @@ internal sealed class InputCopier(bool decoderResults = false)
     private readonly HashSet<object> _created = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
     private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
-    private HashSet<object>? _shared;
-    private HashSet<object>? _markedShared;
 
     /// <summary>
     ///     Returns a copy of <paramref name="value" /> when it is a container, or the value itself otherwise.
@@ -61,12 +59,7 @@ internal sealed class InputCopier(bool decoderResults = false)
             return value;
 
         if (_copies.TryGetValue(value, out var existing))
-        {
-            // Any container seen more than once (directly shared, indirectly shared via a parent
-            // map/list/set, or cyclic) may share its descendant lists across merged paths.
-            MarkShared(existing);
             return existing;
-        }
 
         // A set or lazy sequence of primitive values (HashSet<int>, an IEnumerable<long>) cannot hold containers
         // and merging never updates it, so it is kept as it is. A list of them (int[], List<int>) is copied like
@@ -118,55 +111,6 @@ internal sealed class InputCopier(bool decoderResults = false)
         SetFiller.Fill(_setFills, _created.Contains);
         // Copies from this drain are complete and hold no set a later drain fills, so later fills skip them.
         _created.Clear();
-        MarkSharedSubgraphs();
-    }
-
-    private void MarkShared(object copy)
-    {
-        if (_markedShared is not null && _markedShared.Contains(copy))
-            return;
-
-        (_shared ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(copy);
-    }
-
-    private void MarkSharedSubgraphs()
-    {
-        if (_shared is null || _shared.Count == 0)
-            return;
-
-        _markedShared ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var stack = new Stack<object>(_shared.Count);
-        foreach (var root in _shared)
-            if (_markedShared.Add(root))
-                stack.Push(root);
-        _shared.Clear();
-
-        while (stack.Count > 0)
-        {
-            switch (stack.Pop())
-            {
-                case List<object?> list:
-                    Utils.MarkInputList(list);
-                    for (var i = 0; i < list.Count; i++)
-                        PushChild(list[i]);
-                    break;
-                case Dictionary<object, object?> dict:
-                    foreach (var child in dict.Values)
-                        PushChild(child);
-                    break;
-                case HashSet<object?> set:
-                    foreach (var child in set)
-                        PushChild(child);
-                    break;
-            }
-        }
-
-        void PushChild(object? child)
-        {
-            if (child is List<object?> or Dictionary<object, object?> or HashSet<object?> &&
-                _markedShared.Add(child))
-                stack.Push(child);
-        }
     }
 
     private static bool HoldsOnlyPrimitives(object value) =>
