@@ -261,6 +261,83 @@ public class DecodeScalingTests
         cyclic.Count.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 17)]
+    [InlineData(true, 1)]
+    [InlineData(true, 17)]
+    public void ShouldPreserveWritesThroughIndirectlySharedContainers(bool strictMerge, int index)
+    {
+        var opts = new DecodeOptions { StrictMerge = strictMerge };
+
+        // Structured input: shared map m whose descendant list x is copied into a via [a]=m.
+        var m = new Dictionary<string, object?> { ["x"] = new List<object?> { "old" } };
+        var first = new Dictionary<string, object?> { ["k"] = "k" };
+        var structured = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = first,
+                ["[a]"] = m,
+                ["b"] = m,
+                [$"a[x][{index}]"] = "new"
+            },
+            opts);
+        var ax = (List<object?>)((Dictionary<string, object?>)structured["a"]!)["x"]!;
+        var bx = (List<object?>)((Dictionary<string, object?>)structured["b"]!)["x"]!;
+        ReferenceEquals(ax, bx).Should().BeTrue();
+        ax.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+        ((List<object?>)m["x"]!).Should().BeEquivalentTo(new List<object?> { "old" }, o => o.WithStrictOrdering());
+        first.Keys.Should().Equal("k");
+
+        // Custom decoder callback returning the same map m across parameters.
+        var cbMap = new Dictionary<string, object?> { ["x"] = new List<object?> { "old" } };
+        var cbFirst = new Dictionary<string, object?> { ["k"] = "k" };
+        var cbOpts = opts.CopyWith(decoder: (s, _) => s == "M" ? cbMap : s == "A" ? cbFirst : s);
+        var cbResult = Qs.Decode($"a=A&[a]=M&b=M&a[x][{index}]=new", cbOpts);
+        var cbAx = (List<object?>)((Dictionary<string, object?>)cbResult["a"]!)["x"]!;
+        var cbBx = (List<object?>)((Dictionary<string, object?>)cbResult["b"]!)["x"]!;
+        ReferenceEquals(cbAx, cbBx).Should().BeTrue();
+        cbAx.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+        ((List<object?>)cbMap["x"]!).Should().BeEquivalentTo(new List<object?> { "old" }, o => o.WithStrictOrdering());
+
+        // Deeply nested list/map sharing + conflict path + shallow snapshot preservation.
+        var deep = new List<object?> { new Dictionary<string, object?> { ["x"] = new List<object?> { "old" } } };
+        var deepRes = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = "scalar",
+                ["[a]"] = deep,
+                ["b"] = deep,
+                [$"a[1][x][{index}]"] = "new"
+            },
+            opts);
+        var deepA = (List<object?>)((Dictionary<string, object?>)((List<object?>)deepRes["a"]!)[1]!)["x"]!;
+        var deepB = (List<object?>)((Dictionary<string, object?>)((List<object?>)deepRes["b"]!)[0]!)["x"]!;
+        ReferenceEquals(deepA, deepB).Should().BeTrue();
+        deepA.Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+
+        // Shallow snapshot b[]=L stays detached from a=L while keeping inner element references shared.
+        var inner = new List<object?> { "old" };
+        var outer = new List<object?> { inner };
+        var snapRes = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = outer,
+                ["b[]"] = outer,
+                [$"a[0][{index}]"] = "new",
+                ["a[2]"] = "tail"
+            },
+            opts);
+        var snapA = (List<object?>)snapRes["a"]!;
+        var snapB = (List<object?>)snapRes["b"]!;
+        ReferenceEquals(snapA, snapB).Should().BeFalse();
+        snapA.Count.Should().Be(2);
+        snapB.Count.Should().Be(1);
+        ReferenceEquals(snapA[0], snapB[0]).Should().BeTrue();
+        ((List<object?>)snapB[0]!).Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+        inner.Should().BeEquivalentTo(new List<object?> { "old" }, o => o.WithStrictOrdering());
+    }
+
     [Fact]
     public void ShouldKeepTheResultOfTheLinearPathsIdentical()
     {
