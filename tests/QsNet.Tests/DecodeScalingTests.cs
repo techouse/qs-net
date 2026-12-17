@@ -201,6 +201,67 @@ public class DecodeScalingTests
     }
 
     [Fact]
+    public void ShouldNotPayForHolesInUnsharedObjectInputListsWhilePreservingSharedAliases()
+    {
+        // Stage D N-3 / K1 equivalent: uniquely referenced object-input lists promote to SparseList on wide gaps.
+        static long AllocatedObjectRows(int n)
+        {
+            var data = new Dictionary<string, object?>(n * 2);
+            for (var i = 0; i < n; i++)
+            {
+                data[$"r{i}"] = new List<object?> { "old" };
+                data[$"r{i}[{4 * n}]"] = "new";
+            }
+
+            var opts = new DecodeOptions { ListLimit = 4 * n + 10, ParameterLimit = 2 * n + 10 };
+            Qs.Decode(data, opts);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var result = Qs.Decode(data, opts);
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            result["r0"].Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+            return bytes;
+        }
+
+        var small = AllocatedObjectRows(500);
+        var large = AllocatedObjectRows(2000);
+        ((double)large / small).Should().BeLessThan(7.0, "prefilled unshared object-input rows must scale linearly");
+
+        // Single far index (10_000_000) stays tiny instead of allocating ~268 MB of Undefined slots.
+        var farInput = new Dictionary<string, object?> { ["a"] = new List<object?> { "x" }, ["a[10000000]"] = "y" };
+        var farOpts = new DecodeOptions { ListLimit = 50_000_000 };
+        Qs.Decode(farInput, farOpts);
+        var beforeFar = GC.GetAllocatedBytesForCurrentThread();
+        var farResult = Qs.Decode(farInput, farOpts);
+        var farBytes = GC.GetAllocatedBytesForCurrentThread() - beforeFar;
+        farResult["a"].Should().BeEquivalentTo(new List<object?> { "x", "y" }, o => o.WithStrictOrdering());
+        farBytes.Should().BeLessThan(512 * 1024, "a single far index on an unshared input list must not allocate per hole");
+
+        // Shared and cyclic caller lists keep reference identity and never mutate the caller's list.
+        var shared = new List<object?> { "old" };
+        var aliased = Qs.Decode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = shared,
+                ["b"] = shared,
+                ["a[17]"] = "new",
+                ["c"] = "base",
+                ["c[]"] = shared
+            });
+        ReferenceEquals(aliased["a"], aliased["b"]).Should().BeTrue();
+        aliased["a"].Should().BeEquivalentTo(new List<object?> { "old", "new" }, o => o.WithStrictOrdering());
+        aliased["c"].Should().BeEquivalentTo(new List<object?> { "base", "old", "new" }, o => o.WithStrictOrdering());
+        shared.Should().BeEquivalentTo(new List<object?> { "old" }, o => o.WithStrictOrdering());
+
+        var cyclic = new List<object?>();
+        cyclic.Add(cyclic);
+        var cycRes = Qs.Decode(new Dictionary<string, object?> { ["a"] = cyclic, ["a[17]"] = "x" });
+        var cycOut = (List<object?>)cycRes["a"]!;
+        ReferenceEquals(cycOut[0], cycOut).Should().BeTrue();
+        cycOut[1].Should().Be("x");
+        cyclic.Count.Should().Be(1);
+    }
+
+    [Fact]
     public void ShouldKeepTheResultOfTheLinearPathsIdentical()
     {
         // The in-place append for repeated keys and the lazy single-index list change cost, not output.

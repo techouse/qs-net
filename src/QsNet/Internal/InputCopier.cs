@@ -59,7 +59,13 @@ internal sealed class InputCopier(bool decoderResults = false)
             return value;
 
         if (_copies.TryGetValue(value, out var existing))
+        {
+            // Only lists seen more than once (shared or cyclic) need to stay dense in place so aliases
+            // observe writes; a uniquely referenced input list can promote to SparseList on wide gaps.
+            if (existing is List<object?>)
+                Utils.MarkInputList(existing);
             return existing;
+        }
 
         // A set or lazy sequence of primitive values (HashSet<int>, an IEnumerable<long>) cannot hold containers
         // and merging never updates it, so it is kept as it is. A list of them (int[], List<int>) is copied like
@@ -76,8 +82,6 @@ internal sealed class InputCopier(bool decoderResults = false)
             _ => new List<object?>(value is ICollection collection ? collection.Count : 0)
         };
         Utils.CopyMetadata(value, copy);
-        if (copy is List<object?>)
-            Utils.MarkInputList(copy);
         _copies[value] = copy;
         _created.Add(copy);
         _pending.Enqueue((value, copy));

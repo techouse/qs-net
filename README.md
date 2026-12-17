@@ -1026,8 +1026,7 @@ QsNet targets Node `qs` **v6.17.2**, with these deliberate differences shared wi
 - **Numeric entities (Decision A):** a reference above `U+10FFFF` or a lone surrogate half decodes to `U+FFFD`, like
   Node `qs` 6.17.2; digit runs of any length are parsed with a bound, so they cannot overflow.
 - **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
-  already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after
-  v6.17.1 and is not in v6.17.2.
+  already being merged instead of recursing forever, matching Node `qs` 6.17.2 (upstream commit `32d0ea54`).
 - **Structured `X[]` list lengths (Decision D10):** with `ThrowOnLimitExceeded = true`, a structured key such as
   `0[]` counts the length of the list (or the UTF-16 length of the string) at that index of a list value; dictionary
   `length` keys and JavaScript `Array.prototype` members are not treated as lengths.
