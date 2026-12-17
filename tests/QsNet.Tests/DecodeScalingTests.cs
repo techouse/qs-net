@@ -270,7 +270,8 @@ public class DecodeScalingTests
 
         Array.Sort(smallSamples);
         Array.Sort(largeSamples);
-        var ratio = largeSamples[sampleCount / 2] / Math.Max(smallSamples[sampleCount / 2], 0.01);
+        // The fastest runs carry the least noise from the GC and the scheduler, so compare those.
+        var ratio = largeSamples[0] / Math.Max(smallSamples[0], 0.01);
         ratio.Should().BeLessThan(12.0, $"{workload}: 4x the pairs should cost about 4x (quadratic is 16x)");
     }
 
