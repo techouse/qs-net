@@ -167,7 +167,7 @@ importers:
   .:
     dependencies:
       qs:
-        specifier: ^6.17.2
+        specifier: 6.17.2
         version: 6.17.2
 
 packages:
