@@ -441,6 +441,37 @@ public class Qs6172CompatibilityTests
         dateAndString["a"].Should().BeAssignableTo<IList<object?>>().Which.Should().Equal(d1, "q");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldAppendANumberAtATakenListIndexLikeAPrimitive(bool strictMerge)
+    {
+        // A number is a primitive to qs, so at a taken index it is appended, never paired: qs 6.17.2 gives
+        // [1, 2], [1.5, d] and [d, 2], and appends a number after a map at the same index.
+        var date = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var options = new DecodeOptions { StrictMerge = strictMerge };
+
+        IList<object?> Merged(object? first, object? second) =>
+            Qs.Decode(
+                    new Dictionary<string, object?>
+                    {
+                        ["a"] = new List<object?> { first }, ["[a]"] = new List<object?> { second }
+                    },
+                    options
+                )["a"]
+                .Should().BeAssignableTo<IList<object?>>().Subject;
+
+        Merged(1, 2).Should().Equal(1, 2);
+        Merged(1L, 2.5m).Should().Equal(1L, 2.5m);
+        Merged(1.5, date).Should().Equal(1.5, date);
+        Merged(date, 2).Should().Equal(date, 2);
+
+        var afterMap = Merged(new Dictionary<string, object?> { ["b"] = 1 }, 2);
+        afterMap.Should().HaveCount(2);
+        afterMap[0].Should().BeEquivalentTo(new Dictionary<string, object?> { ["b"] = 1 });
+        afterMap[1].Should().Be(2);
+    }
+
     [Fact]
     public void ShouldNotTurnAPrimitiveIntoAKeyOnADateWithoutStrictMerge()
     {
