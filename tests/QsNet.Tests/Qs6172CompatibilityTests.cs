@@ -455,7 +455,8 @@ public class Qs6172CompatibilityTests
             Qs.Decode(
                     new Dictionary<string, object?>
                     {
-                        ["a"] = new List<object?> { first }, ["[a]"] = new List<object?> { second }
+                        ["a"] = new List<object?> { first },
+                        ["[a]"] = new List<object?> { second }
                     },
                     options
                 )["a"]
