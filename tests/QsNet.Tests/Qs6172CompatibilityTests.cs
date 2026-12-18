@@ -37,6 +37,16 @@ public class Qs6172CompatibilityTests
         CompatJson.ToJson(Qs.Decode(query)).Should().Be(expectedJson);
     }
 
+    // A literal `]=` in a query without percent-encoding still ends the key, even after the first `=`
+    // (qs `hasLiteralBracketEquals`); qs 6.17.2 gives these results.
+    [Theory]
+    [InlineData("a=b]=c", "{\"a=b]\":\"c\"}")]
+    [InlineData("a=b]=c&d[e]=f]=g", "{\"a=b]\":\"c\",\"d\":{\"e\":\"f]=g\"}}")]
+    public void ShouldEndTheKeyAtALiteralBracketEqualsAfterTheFirstEquals(string query, string expectedJson)
+    {
+        CompatJson.ToJson(Qs.Decode(query)).Should().Be(expectedJson);
+    }
+
     [Theory]
     [InlineData("a[]&a[]", "first", "{\"a\":[null,null]}")]
     [InlineData("a[]=1&a[]", "last", "{\"a\":[\"1\",null]}")]
