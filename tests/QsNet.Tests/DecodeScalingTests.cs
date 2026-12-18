@@ -652,6 +652,63 @@ public class DecodeScalingTests
     }
 
     [Fact]
+    public void ShouldBoundMergesAfterACycleAtTheDocumentedLimit()
+    {
+        // Decision D6: after a cycle is detected, one merge run allows 65,536 further container merges and then
+        // throws instead of expanding without bound. Node qs 6.17.2 has no bound. Within the bound QsNet
+        // returns what qs returns. For {a: A, "[a]": B} with A.self = A, B.self = B, n keys on A sharing one
+        // child {} and n keys on B sharing one child {v: "ok"}, qs gives a = {self, k0..k(n-1)}, with every
+        // k_i the same object, whose v holds n "ok" values (arrayLimit 100,000).
+        static (Dictionary<string, object?> Input, Dictionary<string, object?> U, Dictionary<string, object?> V)
+            Build(int n, bool selfEdges)
+        {
+            var u = new Dictionary<string, object?>();
+            var v = new Dictionary<string, object?> { ["v"] = "ok" };
+            var a = new Dictionary<string, object?>();
+            var b = new Dictionary<string, object?>();
+            if (selfEdges)
+            {
+                a["self"] = a;
+                b["self"] = b;
+            }
+
+            for (var i = 0; i < n; i++)
+            {
+                a[$"k{i}"] = u;
+                b[$"k{i}"] = v;
+            }
+
+            return (new Dictionary<string, object?> { ["a"] = a, ["[a]"] = b }, u, v);
+        }
+
+        var options = new DecodeOptions { ListLimit = 100_000 };
+
+        const int atLimit = 65_536;
+        var (input, u, v) = Build(atLimit, true);
+        var merged = (Dictionary<string, object?>)Qs.Decode(input, options)["a"]!;
+        merged.Should().HaveCount(atLimit + 1);
+        merged["self"].Should().BeSameAs(merged);
+        var child = (Dictionary<string, object?>)merged["k0"]!;
+        merged[$"k{atLimit - 1}"].Should().BeSameAs(child);
+        var values = (List<object?>)child["v"]!;
+        values.Should().HaveCount(atLimit).And.OnlyContain(x => (string?)x == "ok");
+        u.Should().BeEmpty();
+        v.Should().ContainSingle().Which.Value.Should().Be("ok");
+
+        // One merge more, after the cycle, is refused, and the caller's containers are left alone.
+        var (pastInput, pastU, pastV) = Build(atLimit + 1, true);
+        Action past = () => Qs.Decode(pastInput, options);
+        past.Should().Throw<InvalidOperationException>().WithMessage("Cyclic merge expansion limit exceeded.");
+        pastU.Should().BeEmpty();
+        pastV.Should().ContainSingle().Which.Value.Should().Be("ok");
+
+        // Without a cycle there is no bound.
+        var (acyclic, _, _) = Build(atLimit + 1, false);
+        var acyclicChild = (Dictionary<string, object?>)((Dictionary<string, object?>)Qs.Decode(acyclic, options)["a"]!)["k0"]!;
+        ((List<object?>)acyclicChild["v"]!).Should().HaveCount(atLimit + 1);
+    }
+
+    [Fact]
     public void ShouldKeepTheResultOfTheLinearPathsIdentical()
     {
         // The in-place append for repeated keys and the lazy single-index list change cost, not output.
