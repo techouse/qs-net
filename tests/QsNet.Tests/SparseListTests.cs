@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using FluentAssertions;
@@ -128,6 +129,11 @@ public class SparseListTests
         list[3L] = null;
 
         list.Should().Equal(Undefined.Instance, "b", Undefined.Instance, null);
+        // Non-generic consumers (such as a list materialized from an IEnumerable) see the holes too.
+        var nonGeneric = new List<object?>();
+        foreach (var item in (IEnumerable)list)
+            nonGeneric.Add(item);
+        nonGeneric.Should().Equal(Undefined.Instance, "b", Undefined.Instance, null);
 
         var copy = new object?[6];
         list.CopyTo(copy, 1);
