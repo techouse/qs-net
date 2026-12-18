@@ -616,6 +616,42 @@ public class DecodeScalingTests
     }
 
     [Fact]
+    public void ShouldPromoteAListThatIsAlsoTheSourceOfTheEnclosingMergeWithoutSplittingIt()
+    {
+        // `[t]=D` merges D into T = [D], so the walk over D (the outer source) merges D[0] = [, , , , , "x"]
+        // into T[0] = D (the inner target). Index 5 is past D's length, so D is promoted to a sparse list while
+        // the outer frame is still reading it. qs 6.17.2 gives d = [["x"], "x"]. It leaves the second reference
+        // to D uncompacted (t = [[["x"], <4 holes>, "x"]]). Upstream fixed that after 6.17.2 (qs 9e15288,
+        // "compact an array reached from more than one place everywhere it is reached"), and QsNet already
+        // follows the fix: the list stays one list.
+        var d = new List<object?>();
+        var t = new List<object?> { d };
+        var options = new DecodeOptions
+        {
+            Decoder = (s, _) => s switch
+            {
+                "D" => d,
+                "T" => t,
+                _ => s
+            }
+        };
+
+        var result = Qs.Decode("d=D&t=T&d[0][5]=x&[t]=D", options);
+
+        var dOut = (List<object?>)result["d"]!;
+        dOut.Should().HaveCount(2);
+        dOut[0].Should().BeEquivalentTo(new List<object?> { "x" });
+        dOut[1].Should().Be("x");
+        var tOut = (List<object?>)result["t"]!;
+        tOut.Should().ContainSingle();
+        tOut[0].Should().BeSameAs(dOut, "D is one list, however many places reach it");
+
+        // The caller's lists are copied, never written.
+        d.Should().BeEmpty();
+        t.Should().ContainSingle().Which.Should().BeSameAs(d);
+    }
+
+    [Fact]
     public void ShouldKeepTheResultOfTheLinearPathsIdentical()
     {
         // The in-place append for repeated keys and the lazy single-index list change cost, not output.

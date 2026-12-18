@@ -2434,6 +2434,34 @@ public class UtilsTests
         mapConverted.Should().NotContainKey("drop");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compact_MaterializesAnOriginBackedSparseListIntoItsOriginWhereverItIsReached(bool allowSparseLists)
+    {
+        // A sparse list promoted from a dense list keeps that list as its origin; compaction must rewrite the
+        // origin in place and put it everywhere the sparse list is reached, so aliases stay one list.
+        var origin = new List<object?> { "stale" };
+        var nested = new Dictionary<object, object?> { ["drop"] = Undefined.Instance, ["keep"] = 1 };
+        var sparse = new SparseList(origin) { [0] = nested };
+        sparse[4L] = "e";
+        var holder = new List<object?> { sparse };
+        var root = new Dictionary<object, object?> { ["a"] = sparse, ["b"] = holder };
+
+        var compacted = Utils.Compact(root, allowSparseLists);
+
+        compacted["a"].Should().BeSameAs(origin);
+        holder[0].Should().BeSameAs(origin);
+        compacted["b"].Should().BeSameAs(holder);
+        if (allowSparseLists)
+            origin.Should().Equal(new object?[] { nested, null, null, null, "e" });
+        else
+            origin.Should().Equal(new object?[] { nested, "e" });
+
+        // The origin's own contents are walked too.
+        nested.Should().ContainKey("keep").And.NotContainKey("drop");
+    }
+
     [Fact]
     public void Compact_ReusesConvertedMap_ForRepeatedNonGenericMapValuesInObjectDictionary()
     {
