@@ -290,6 +290,53 @@ public class Qs6172CompatibilityTests
         CompatJson.ToJson(decoded).Should().Be(expected);
     }
 
+    // A repeated key is appended to in place while the list stays within the limit. A decoder list (L, an
+    // object?[]) or typed list (N, an int[]) that would take it past the limit makes the overflow object instead,
+    // with its elements spread, like qs `combine`. Expected values are Node qs 6.17.2 with the same decoder.
+    [Theory]
+    [InlineData("a=x&a=y&a=L", 3, "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"p\",\"3\":\"q\"}}")]
+    [InlineData("a=x&a=y&a=N", 3, "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":1,\"3\":2}}")]
+    [InlineData("a=x&a=y&a=L", 4, "{\"a\":[\"x\",\"y\",\"p\",\"q\"]}")]
+    [InlineData("a=x&a=y&a=N", 4, "{\"a\":[\"x\",\"y\",1,2]}")]
+    [InlineData("a=x&a=y&a=L&a=z", 3, "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"p\",\"3\":\"q\",\"4\":\"z\"}}")]
+    [InlineData("a=x&a=y&a=N&a=z", 3, "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":1,\"3\":2,\"4\":\"z\"}}")]
+    [InlineData("a=x&a=y&a=N&a=L", 5,
+        "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":1,\"3\":2,\"4\":\"p\",\"5\":\"q\"}}")]
+    [InlineData("a=x&a=y&a=L&a=N", 4,
+        "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"p\",\"3\":\"q\",\"4\":1,\"5\":2}}")]
+    public void ShouldOverflowARepeatedKeyWhenADecoderListTakesItPastTheLimit(
+        string query,
+        int listLimit,
+        string expected
+    )
+    {
+        CompatJson.ToJson(Qs.Decode(query, ListDecoderOptions(listLimit))).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("a=x&a=y&a=L")]
+    [InlineData("a=x&a=y&a=N")]
+    public void ShouldThrowWhenADecoderListTakesARepeatedKeyPastTheLimit(string query)
+    {
+        var options = ListDecoderOptions(3, throwOnLimitExceeded: true);
+
+        var act = () => Qs.Decode(query, options);
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    private static DecodeOptions ListDecoderOptions(int listLimit, bool throwOnLimitExceeded = false) => new()
+    {
+        ListLimit = listLimit,
+        ThrowOnLimitExceeded = throwOnLimitExceeded,
+        Decoder = (s, _) => s switch
+        {
+            "L" => new object?[] { "p", "q" },
+            "N" => new[] { 1, 2 },
+            _ => s
+        }
+    };
+
     [Fact]
     public void ShouldKeepAnIndexPastTheLimitWhenAPlainValueComesFirstInObjectInput()
     {
