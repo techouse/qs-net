@@ -415,6 +415,32 @@ public class Qs6172CompatibilityTests
         beforeAppend["b"].Should().BeEquivalentTo(new List<object?> { date, "y" });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldMergeTwoDatesAtTheSameListIndexIntoAPairLikeTwoObjects(bool strictMerge)
+    {
+        // qs merges two lists index by index: two objects at one index merge, anything else is appended. A date
+        // counts as an object there, and merging one opaque value into another pairs them, so qs 6.17.2 gives
+        // a = [[d1, d2]]; a date and a string give a = [d1, "q"].
+        var d1 = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var d2 = new DateTime(1970, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        var options = new DecodeOptions { StrictMerge = strictMerge };
+
+        var dates = Qs.Decode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { d1 }, ["[a]"] = new List<object?> { d2 } },
+            options
+        );
+        var dateAndString = Qs.Decode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { d1 }, ["[a]"] = new List<object?> { "q" } },
+            options
+        );
+
+        var pair = dates["a"].Should().BeAssignableTo<IList<object?>>().Which.Should().ContainSingle().Subject;
+        pair.Should().BeAssignableTo<IList<object?>>().Which.Should().Equal(d1, d2);
+        dateAndString["a"].Should().BeAssignableTo<IList<object?>>().Which.Should().Equal(d1, "q");
+    }
+
     [Fact]
     public void ShouldNotTurnAPrimitiveIntoAKeyOnADateWithoutStrictMerge()
     {
