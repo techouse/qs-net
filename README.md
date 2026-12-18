@@ -1047,8 +1047,17 @@ These .NET-specific differences also predate v6.17.1 and are unchanged:
   unchanged, like a JavaScript object passed to Node `qs`.
 
 A list a custom decoder returns for several keys is compacted once for all of them: when a sparse index is merged
-into it, every key sees the compacted list, where Node `qs` compacts only the first place it reaches and leaves the
-hole in the others.
+into it, every key sees the compacted list, where Node `qs` `6.17.2` compacted only the first place it reached and
+left the hole in the others.
+
+- **Custom decoder container ownership & custom `IEnumerable<T>` handling:** `Qs.Decode` copies caller-supplied
+  dictionaries, lists, `ISet<object?>` sets, and non-trusted sequences returned by custom decoders through a single
+  `InputCopier` before merging or compaction so caller containers are never mutated and shared references/cycles stay
+  intact. Trusted BCL primitive collections and standard-library iterators (such as `HashSet<int>`, `SortedSet<int>`,
+  `Queue<int>`, `Stack<int>`, `LinkedList<int>`, and `Enumerable.Range`) are passed through as-is; user-defined types
+  implementing primitive `IEnumerable<T>` (including dual-interface dictionaries/sets or custom enumerables) are
+  copied eagerly—dictionaries to `Dictionary<string, object?>`, `ISet<object?>` sets to `HashSet<object?>`, and other
+  custom enumerables to `List<object?>` via non-generic `IEnumerable`.
 
 ---
 
