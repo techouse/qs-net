@@ -533,6 +533,100 @@ public class Qs6172CompatibilityTests
 
     #endregion
 
+    #region decode: promoted conflicts and shared decoder maps
+
+    [Fact]
+    public void ShouldKeepAConflictWhenAnIndexPastTheEndPromotesTheConflictList()
+    {
+        // qs.parse('a=1&a[b]=2&a[5]=x') -> { a: ['1', { b: '2' }, 'x'] }
+        CompatJson.ToJson(Qs.Decode("a=1&a[b]=2&a[5]=x")).Should().Be("{\"a\":[\"1\",{\"b\":\"2\"},\"x\"]}");
+
+        // a[5] pads the conflict list ["1", { b: "2" }] past its end, which makes it a sparse list. It must stay a
+        // conflict: the map merged next continues after index 5, so the scalar after it lands at 6 instead of
+        // pairing with the map.
+        // qs.parse('p[a]=1&p[a][b]=2&p[a][5]=x&p[a][c]=3&p.a=z', { allowDots: true })
+        //   -> { p: { a: { 0: '1', 1: { b: '2' }, 5: 'x', 6: 'z', c: '3' } } }
+        var decoded = Qs.Decode(
+            "p[a]=1&p[a][b]=2&p[a][5]=x&p[a][c]=3&p.a=z",
+            new DecodeOptions { AllowDots = true }
+        );
+
+        CompatJson.ToJson(decoded)
+            .Should().Be("{\"p\":{\"a\":{\"0\":\"1\",\"1\":{\"b\":\"2\"},\"5\":\"x\",\"6\":\"z\",\"c\":\"3\"}}}");
+    }
+
+    [Fact]
+    public void ShouldMarkAListPastTheLimitNamedWhenASharedDecoderMapWithANamedKeyMergesIntoIt()
+    {
+        // The decoder returns one map for both "M" values. a[25] makes it an overflow map, so at c it merges into
+        // the list ["q"] as an array would; its "x" key makes the result an object past the limit, and c[] then
+        // merges into index 0 instead of being appended at 26.
+        // const M = { x: '1' };
+        // qs.parse('a=M&a[25]=z&c[0]=q&c=M&c[]=w', { decoder: (s, d, c, t) => t === 'value' && s === 'M' ? M : d(s) })
+        //   -> { a: { 25: 'z', x: '1' }, c: { 0: ['q', 'w'], 25: 'z', x: '1' } }
+        var shared = new Dictionary<string, object?> { ["x"] = "1" };
+        var options = new DecodeOptions { Decoder = (value, _) => value == "M" ? shared : value };
+
+        var decoded = Qs.Decode("a=M&a[25]=z&c[0]=q&c=M&c[]=w", options);
+
+        CompatJson.ToJson(decoded)
+            .Should().Be("{\"a\":{\"25\":\"z\",\"x\":\"1\"},\"c\":{\"0\":[\"q\",\"w\"],\"25\":\"z\",\"x\":\"1\"}}");
+        // Node qs leaves M as { 25: 'z', x: '1' }; QsNet merges a copy of what the decoder returned (README).
+        shared.Should().BeEquivalentTo(new Dictionary<string, object?> { ["x"] = "1" });
+    }
+
+    [Fact]
+    public void ShouldKeepGeneratedIndicesWhenAScalarGoesInFrontOfASharedOverflowMap()
+    {
+        // The decoder returns one map for both "N" values. At p.m it becomes an overflow map with "w" appended
+        // past 2^53 - 1; at p.t the scalar "s" goes in front of it. The map has no index 0, so its keys keep
+        // their names.
+        // const N = { k: '1' };
+        // qs.parse('p[m]=N&p[m][9007199254740991]=v&p.m=w&p[t]=s&p.t=N',
+        //   { allowDots: true, decoder: (s, d, c, t) => t === 'value' && s === 'N' ? N : d(s) })
+        //   -> p.t: { 0: 's', 9007199254740991: 'v', 9007199254740992: 'w', NaN: '1' }
+        // Decision D9: the key "k" keeps its name where Node qs passes it through parseInt and gets NaN.
+        var shared = new Dictionary<string, object?> { ["k"] = "1" };
+        var options = new DecodeOptions
+        {
+            AllowDots = true,
+            Decoder = (value, _) => value == "N" ? shared : value
+        };
+
+        var decoded = Qs.Decode("p[m]=N&p[m][9007199254740991]=v&p.m=w&p[t]=s&p.t=N", options);
+
+        CompatJson.ToJson(decoded).Should().Be(
+            "{\"p\":{" +
+            "\"m\":{\"k\":\"1\",\"9007199254740991\":\"v\",\"9007199254740992\":\"w\"}," +
+            "\"t\":{\"0\":\"s\",\"k\":\"1\",\"9007199254740991\":\"v\",\"9007199254740992\":\"w\"}}}"
+        );
+        shared.Should().BeEquivalentTo(new Dictionary<string, object?> { ["k"] = "1" });
+    }
+
+    [Fact]
+    public void ShouldSpreadAReadOnlyCollectionADecoderReturnsForARepeatedKey()
+    {
+        // A read-only collection that is not an ICollection still has a known length, so it is appended in place
+        // while it fits and takes the general path past the limit.
+        // qs.parse('a=1&a=2&a=X', { decoder: (s, d, c, t) => t === 'value' && s === 'X' ? ['p', 'q'] : d(s) })
+        //   -> { a: ['1', '2', 'p', 'q'] }; with arrayLimit: 3 -> { a: { 0: '1', 1: '2', 2: 'p', 3: 'q' } }
+        var options = new DecodeOptions { Decoder = (value, _) => value == "X" ? new ReadOnlyItems("p", "q") : value };
+
+        CompatJson.ToJson(Qs.Decode("a=1&a=2&a=X", options)).Should().Be("{\"a\":[\"1\",\"2\",\"p\",\"q\"]}");
+        CompatJson.ToJson(Qs.Decode("a=1&a=2&a=X", options.CopyWith(listLimit: 3)))
+            .Should().Be("{\"a\":{\"0\":\"1\",\"1\":\"2\",\"2\":\"p\",\"3\":\"q\"}}");
+    }
+
+    private sealed class ReadOnlyItems(params object?[] items) : IReadOnlyList<object?>
+    {
+        public object? this[int index] => items[index];
+        public int Count => items.Length;
+        public IEnumerator<object?> GetEnumerator() => ((IEnumerable<object?>)items).GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => items.GetEnumerator();
+    }
+
+    #endregion
+
     #region encode: comma format (Decision B)
 
     // Flags: r = CommaRoundTrip, v = EncodeValuesOnly, e = Encode false, n = StrictNullHandling, 1 = RFC 1738,
