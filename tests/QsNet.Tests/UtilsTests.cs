@@ -1381,6 +1381,113 @@ public class UtilsTests
         });
     }
 
+    // Decode never hands CombineWithLimit a SparseList or a hand-built overflow map today: its callers pass parsed
+    // strings, decoder results and comma lists. These tests pin the internal contract for such operands, which
+    // follows qs utils.combine for JavaScript sparse arrays and overflow objects.
+
+    [Fact]
+    public void Combine_OverflowWithSparseList_OffsetsElementsAndCountsHolesTowardsTheNextIndex()
+    {
+        // const o = utils.combine(['a'], 'b', 1); const s = []; s[2] = 'x'; s[4] = 'y';
+        // utils.combine(o, s, 1) -> 'x' at 4, 'y' at 6, next append at 7. Node also writes the holes 2, 3 and 5
+        // as own keys holding undefined; QsNet leaves holes absent.
+        var options = new DecodeOptions { ListLimit = 1 };
+        var overflow = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+        var sparse = new SparseList { [2] = "x", [4] = "y" };
+
+        Utils.CombineWithLimit(overflow, sparse, options).Should().BeSameAs(overflow);
+        overflow.Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "a", ["1"] = "b", ["4"] = "x", ["6"] = "y" }
+        );
+        Utils.GetOverflowMaxIndex(overflow).Should().Be(6);
+
+        // A trailing hole still counts: s = []; s[1] = 'x'; s.length = 3 puts 'x' at 3 and the next append at 5.
+        var trailing = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+        var withTrailingHole = new SparseList { [1] = "x" };
+        withTrailingHole.Add(Undefined.Instance);
+        withTrailingHole.LogicalLength.Should().Be(3);
+
+        Utils.CombineWithLimit(trailing, withTrailingHole, options);
+        Utils.CombineWithLimit(trailing, "z", options);
+
+        trailing.Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "a", ["1"] = "b", ["3"] = "x", ["5"] = "z" }
+        );
+        Utils.GetOverflowMaxIndex(trailing).Should().Be(5);
+    }
+
+    [Fact]
+    public void Combine_OverflowWithOverflow_KeepsNamedKeysAndMovesGeneratedIndicesExactly()
+    {
+        var options = new DecodeOptions { ListLimit = 1 };
+
+        // A named key keeps its name. Node: utils.combine(o, { 0: 'p', 1: 'q', x: 'named' (overflow) }) writes
+        // 'named' at NaN (Decision D9).
+        var target = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+        var named = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "p" }, "q", options);
+        named["x"] = "named";
+
+        Utils.CombineWithLimit(target, named, options).Should().BeSameAs(target);
+        target.Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "a", ["1"] = "b", ["2"] = "p", ["3"] = "q", ["x"] = "named" }
+        );
+        Utils.GetOverflowMaxIndex(target).Should().Be(3);
+
+        // An index appended past 2^53 - 1 moves with the rest, in exact 64-bit arithmetic. Node:
+        // utils.combine(o, qs.parse('a[9007199254740991]=v&a=w').a) puts 'v' at 9007199254740992 (2 + 2^53 - 1
+        // rounds to 2^53) and 'w' at 9007199254740994 (Decision D9).
+        var past = Utils.MarkOverflow(
+            new Dictionary<object, object?> { ["9007199254740991"] = "v" },
+            Utils.MaxSafeArrayIndex
+        );
+        Utils.CombineWithLimit(past, "w", options);
+        var front = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+
+        Utils.CombineWithLimit(front, past, options);
+        Utils.CombineWithLimit(front, "z", options);
+
+        front.Should().BeEquivalentTo(
+            new Dictionary<object, object?>
+            {
+                ["0"] = "a",
+                ["1"] = "b",
+                ["9007199254740993"] = "v",
+                ["9007199254740994"] = "w",
+                ["9007199254740995"] = "z"
+            }
+        );
+        Utils.GetOverflowMaxIndex(front).Should().Be(9_007_199_254_740_995L);
+    }
+
+    [Fact]
+    public void Combine_ListOrScalarWithSparseList_KeepsTheHolesLikeConcat()
+    {
+        // const s = []; s[2] = 'c';
+        // utils.combine(['a'], s) -> ['a', , , 'c']; utils.combine('s', s) -> ['s', , , 'c'];
+        // utils.combine(s, 's') -> [, , 'c', 's']; utils.combine('s', s, 3) -> { 0: 's', 3: 'c' } (overflow)
+        var options = new DecodeOptions();
+        var sparse = new SparseList { [2] = "c" };
+
+        AssertSparse(Utils.CombineWithLimit(new List<object?> { "a" }, sparse, options), 4, (0, "a"), (3, "c"));
+        AssertSparse(Utils.CombineWithLimit("s", sparse, options), 4, (0, "s"), (3, "c"));
+        AssertSparse(Utils.CombineWithLimit(sparse, "s", options), 4, (2, "c"), (3, "s"));
+
+        // Holes count towards the limit, as the length of a JavaScript array does.
+        var overflow = Utils.CombineWithLimit("s", sparse, new DecodeOptions { ListLimit = 3 });
+        overflow.Should().BeEquivalentTo(new Dictionary<object, object?> { ["0"] = "s", ["3"] = "c" });
+        Utils.GetOverflowMaxIndex(overflow).Should().Be(3);
+        sparse.LogicalLength.Should().Be(3);
+
+        static void AssertSparse(object combined, long length, params (long Index, string Value)[] elements)
+        {
+            var list = combined.Should().BeOfType<SparseList>().Subject;
+            list.LogicalLength.Should().Be(length);
+            list.PresentLongIndices().Should().Equal(elements.Select(e => e.Index));
+            foreach (var (index, value) in elements)
+                list[index].Should().Be(value);
+        }
+    }
+
     [Fact]
     public void Combine_WithPlainMap_DoesNotUseOverflowBehavior()
     {
