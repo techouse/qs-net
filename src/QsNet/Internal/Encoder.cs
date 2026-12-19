@@ -180,18 +180,20 @@ internal static class Encoder
                             && obj is IEnumerable seq
                         )
                         {
+                            // The comma format joins a nested list into the same value, so the dates in it are
+                            // serialized too. The list being walked is not an ancestor of its own elements yet.
+                            // The list is only replaced when an element changed, or when it can be read only once.
                             var normalized = new List<object?>();
+                            var changed = !CanEnumerateAgain(seq);
                             foreach (var raw in seq)
-                                normalized.Add(
-                                    raw switch
-                                    {
-                                        DateTimeOffset inst => inst.ToString("o"),
-                                        DateTime ldt => frame.SerializeDate?.Invoke(ldt) ?? ldt.ToString("o"),
-                                        _ => raw
-                                    }
-                                );
+                            {
+                                var serialized = SerializeJoinedDates(raw, frame.SerializeDate);
+                                changed |= !ReferenceEquals(serialized, raw);
+                                normalized.Add(serialized);
+                            }
 
-                            obj = normalized;
+                            if (changed)
+                                obj = normalized;
                         }
 
                         if (obj is IDictionary || IsSequence(obj))
@@ -237,7 +239,13 @@ internal static class Encoder
                             var keyPart = frame.EncodeValuesOnly
                                 ? GetPathText()
                                 : frame.Encoder(GetPathText(), frame.Charset, frame.Format);
-                            var valuePart = frame.Encoder(obj, frame.Charset, frame.Format);
+                            // The elements of a comma list are encoded already; only its key is left to encode.
+                            // Like qs `encodeKeysOnly`, only the unchanged joined text skips the encoder.
+                            var valuePart = frame.EncodedJoin is { } join && obj is string text
+                                                                          && string.Equals(text, join,
+                                                                              StringComparison.Ordinal)
+                                ? join
+                                : frame.Encoder(obj, frame.Charset, frame.Format);
                             FinishFrame($"{frame.Formatter(keyPart)}={frame.Formatter(valuePart)}");
                             continue;
                         }
@@ -275,8 +283,9 @@ internal static class Encoder
                             commaEffectiveLength = itemsForJoin.Count;
 
                             var strings = new List<string>(itemsForJoin.Count);
-                            // Like qs, the encoder sees each original element, and the join coerces like JavaScript.
-                            if (frame is { EncodeValuesOnly: true, Encoder: not null })
+                            // Like qs, each element is encoded on its own, so a comma inside an element is written as
+                            // %2C while the separator stays a literal comma. The encoder sees the original element.
+                            if (frame.Encoder is not null)
                                 foreach (var el in itemsForJoin)
                                     strings.Add(
                                         el is null
@@ -293,14 +302,11 @@ internal static class Encoder
 
                             if (strings.Count != 0)
                             {
-                                var joined = string.Join(",", strings);
-                                objKeys =
-                                [
-                                    new Dictionary<string, object?>
-                                {
-                                    { "value", string.IsNullOrEmpty(joined) ? null : joined }
-                                }
-                                ];
+                                // A lone null is null; a list of only "" is the empty string, not null.
+                                object? joined = itemsForJoin.Count == 1 && itemsForJoin[0] is null
+                                    ? null
+                                    : string.Join(",", strings);
+                                objKeys = [new Dictionary<string, object?> { { "value", joined } }];
                             }
                             else
                                 objKeys = [new Dictionary<string, object?> { { "value", Undefined.Create() } }];
@@ -374,6 +380,11 @@ internal static class Encoder
                         }
 
                         var key = objKeys[frame.Index++];
+
+                        // A null filter entry names no key, below the top level too.
+                        if (key is null or Undefined)
+                            continue;
+
                         object? value = null;
                         var valueUndefined = true;
 
@@ -472,10 +483,13 @@ internal static class Encoder
                         else
                             keyPath = frame.AdjustedPath!.Append(GetBracketSegment(encodedKey));
 
-                        // Comma lists already joined their encoded values; maps below a comma list still encode.
+                        // Comma lists already joined their encoded elements; maps below a comma list still encode.
                         var childEncoder = frame is { IsCommaGenerator: true, EncodeValuesOnly: true, IsSeq: true }
                             ? null
                             : frame.Encoder;
+                        var encodedJoin = frame is { IsCommaGenerator: true, IsSeq: true } && key is IDictionary
+                            ? value as string
+                            : null;
 
                         frame.Phase = EncodePhase.AwaitChild;
                         stack.Push(
@@ -504,6 +518,7 @@ internal static class Encoder
                                 frame.MaxDepth,
                                 frame.CurrentDepth + 1
                             )
+                            { EncodedJoin = encodedJoin }
                         );
                         break;
                     }
@@ -674,6 +689,88 @@ internal static class Encoder
         {
             for (var i = entered.Count - 1; i >= 0; i--)
                 sideChannel.Exit(entered[i]);
+        }
+    }
+
+    /// <summary>
+    ///     Serializes the dates in a value that a comma list joins, walking nested lists without changing the
+    ///     input, like qs <c>serializeJoinedDates</c>. A list that is already being joined renders as empty.
+    /// </summary>
+    /// <remarks>
+    ///     A list in which nothing changes is returned as it is, so a custom encoder still sees the caller's
+    ///     instance. The walk uses an explicit stack, so deep nesting cannot overflow the call stack.
+    /// </remarks>
+    private static object? SerializeJoinedDates(object? value, DateSerializer? serializeDate)
+    {
+        if (!MayHoldDates(value))
+            return SerializeDateValue(value, serializeDate);
+
+        var ancestors = new HashSet<object>(ReferenceEqualityComparer.Instance) { value! };
+        var stack = new Stack<DateWalk>();
+        stack.Push(new DateWalk((IEnumerable)value!));
+        try
+        {
+            while (true)
+            {
+                var walk = stack.Peek();
+                if (walk.Items.MoveNext())
+                {
+                    var item = walk.Items.Current;
+                    if (!MayHoldDates(item))
+                        walk.Add(item, SerializeDateValue(item, serializeDate));
+                    else if (ancestors.Add(item!))
+                        stack.Push(new DateWalk((IEnumerable)item!));
+                    else
+                        walk.Add(item, string.Empty);
+                    continue;
+                }
+
+                stack.Pop();
+                (walk.Items as IDisposable)?.Dispose();
+                ancestors.Remove(walk.Source);
+                var result = walk.Changed ? walk.Results : (object)walk.Source;
+                if (stack.Count == 0)
+                    return result;
+                stack.Peek().Add(walk.Source, result);
+            }
+        }
+        finally
+        {
+            // An exception leaves walks on the stack; their enumerators may own resources.
+            while (stack.Count > 0)
+                (stack.Pop().Items as IDisposable)?.Dispose();
+        }
+    }
+
+    private static object? SerializeDateValue(object? value, DateSerializer? serializeDate) =>
+        value switch
+        {
+            DateTimeOffset inst => inst.ToString("o"),
+            DateTime dt => serializeDate?.Invoke(dt) ?? dt.ToString("o"),
+            _ => value
+        };
+
+    // A sequence of strings or numbers is not walked: it cannot hold a date.
+    private static bool MayHoldDates(object? value) =>
+        IsSequence(value)
+        && value is not (IEnumerable<string> or IEnumerable<int> or IEnumerable<long> or IEnumerable<double>
+            or IEnumerable<decimal> or IEnumerable<bool> or IEnumerable<char>);
+
+    // Whether reading a sequence here leaves it unchanged for whoever reads it next.
+    private static bool CanEnumerateAgain(IEnumerable value) =>
+        value is ICollection or ICollection<object?> or IReadOnlyCollection<object?>;
+
+    private sealed class DateWalk(IEnumerable source)
+    {
+        public IEnumerable Source { get; } = source;
+        public IEnumerator Items { get; } = source.GetEnumerator();
+        public List<object?> Results { get; } = [];
+        public bool Changed { get; private set; } = !CanEnumerateAgain(source);
+
+        public void Add(object? original, object? result)
+        {
+            Changed |= !ReferenceEquals(original, result);
+            Results.Add(result);
         }
     }
 

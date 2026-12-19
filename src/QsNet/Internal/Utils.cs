@@ -44,24 +44,6 @@ internal static partial class Utils
     private static partial Regex MyRegex();
 #endif
 
-    // Regex for "%uXXXX" percent-encoded Unicode code units.
-#if NETSTANDARD2_0
-    private static readonly Regex MyRegex1Instance = new("%u[0-9a-f]{4}", RegexOptions.IgnoreCase);
-
-    /// <summary>
-    ///     Returns the compiled Unicode percent-escape matcher.
-    /// </summary>
-    /// <returns>A regex matching <c>%uXXXX</c> escape sequences.</returns>
-    private static Regex MyRegex1() => MyRegex1Instance;
-#else
-    /// <summary>
-    ///     Returns the generated Unicode percent-escape matcher.
-    /// </summary>
-    /// <returns>A regex matching <c>%uXXXX</c> escape sequences.</returns>
-    [GeneratedRegex("%u[0-9a-f]{4}", RegexOptions.IgnoreCase, "en-GB")]
-    private static partial Regex MyRegex1();
-#endif
-
     /// <summary>
     ///     A C# representation of the deprecated JavaScript escape function.
     /// </summary>
@@ -197,31 +179,7 @@ internal static partial class Utils
         var nonNullStr = str!;
 
         if (encoding.CodePage == 28591)
-        {
-            // JavaScript's escape() ignores the output format, so parentheses are escaped in every format.
-            // It also leaves '+' untouched, but a literal '+' decodes back to a space, so encode it as %2B.
-#pragma warning disable CS0618 // Type or member is obsolete
-            var latin1 = MyRegex1()
-                .Replace(
-                    Escape(str!),
-                    match =>
-                    {
-#if NETSTANDARD2_0
-                        var code = int.Parse(match.Value.Substring(2), NumberStyles.HexNumber,
-                            CultureInfo.InvariantCulture);
-#else
-                        var code = int.Parse(match.Value[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-#endif
-                        return $"%26%23{code}%3B";
-                    }
-                );
-#pragma warning restore CS0618 // Type or member is obsolete
-#if NETSTANDARD2_0
-            return latin1.IndexOf('+') < 0 ? latin1 : latin1.Replace("+", "%2B");
-#else
-            return latin1.Contains('+') ? latin1.Replace("+", "%2B", StringComparison.Ordinal) : latin1;
-#endif
-        }
+            return EncodeLatin1(nonNullStr);
 
         var buffer = new StringBuilder();
         var j = 0;
@@ -303,6 +261,47 @@ internal static partial class Utils
         }
 
         return buffer.ToString();
+    }
+
+    /// <summary>
+    ///     Encodes a string for ISO-8859-1 like qs <c>utils.encode</c>: JavaScript <c>escape</c> for the code units
+    ///     below 256 (so parentheses are escaped in every format), one decimal numeric entity per code point above
+    ///     them, U+FFFD for a lone surrogate, and <c>+</c> written as <c>%2B</c> because a literal <c>+</c> decodes
+    ///     back to a space.
+    /// </summary>
+    private static string EncodeLatin1(string str)
+    {
+        var sb = new StringBuilder(str.Length + 16);
+        for (var i = 0; i < str.Length; i++)
+        {
+            var c = (int)str[i];
+            switch (c)
+            {
+                case >= 0x30 and <= 0x39:
+                case >= 0x41 and <= 0x5A:
+                case >= 0x61 and <= 0x7A:
+                case 0x40 or 0x2A or 0x5F or 0x2D or 0x2E or 0x2F:
+                    sb.Append((char)c);
+                    continue;
+                case < 0x100:
+                    sb.Append(HexTable.Table[c]);
+                    continue;
+            }
+
+            int codePoint;
+            if (char.IsHighSurrogate((char)c) && i + 1 < str.Length && char.IsLowSurrogate(str[i + 1]))
+            {
+                codePoint = char.ConvertToUtf32((char)c, str[i + 1]);
+                i++;
+            }
+            else
+                // A lone surrogate is not a character; write U+FFFD, as browsers do.
+                codePoint = c is >= 0xD800 and <= 0xDFFF ? 0xFFFD : c;
+
+            sb.Append("%26%23").Append(codePoint.ToString(CultureInfo.InvariantCulture)).Append("%3B");
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>
@@ -458,6 +457,12 @@ internal static partial class Utils
     public static Dictionary<object, object?> Compact(
         Dictionary<object, object?> root,
         bool allowSparseLists = false
+    ) => Compact(root, allowSparseLists, null);
+
+    internal static Dictionary<object, object?> Compact(
+        Dictionary<object, object?> root,
+        bool allowSparseLists,
+        Dictionary<List<object?>, SparseList>? promotedLists
     )
     {
         var stack = new Stack<object>();
@@ -465,6 +470,22 @@ internal static partial class Utils
 
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
         var convertedMaps = new Dictionary<object, Dictionary<object, object?>>(ReferenceEqualityComparer.Instance);
+        var convertedLists = new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance);
+
+        if (promotedLists is not null)
+        {
+            foreach (var sparse in promotedLists.Values)
+            {
+                if (sparse.Origin is { } origin && !convertedLists.ContainsKey(sparse))
+                {
+                    sparse.MaterializeInto(origin, allowSparseLists);
+                    CopyMetadata(sparse, origin);
+                    convertedLists[sparse] = origin;
+                    if (visited.Add(origin))
+                        stack.Push(origin);
+                }
+            }
+        }
 
         while (stack.Count > 0)
         {
@@ -472,93 +493,58 @@ internal static partial class Utils
 
             switch (node)
             {
+                // A dictionary is not written while it is enumerated: netstandard2.0 hosts such as Mono and
+                // .NET Framework invalidate the enumerator even when only a value is replaced.
                 case Dictionary<object, object?> dict:
                     {
-                        var toRemove = new List<object>();
+                        List<object>? removed = null;
+                        List<KeyValuePair<object, object?>>? replaced = null;
                         foreach (var kv in dict)
-                            switch (kv.Value)
+                        {
+                            if (kv.Value is Undefined)
                             {
-                                case Undefined:
-                                    toRemove.Add(kv.Key);
-                                    break;
-                                case Dictionary<object, object?> d when visited.Add(d):
-                                    stack.Push(d);
-                                    break;
-                                case Dictionary<string, object?> ds when visited.Add(ds):
-                                    stack.Push(ds);
-                                    break;
-                                case List<object?> l when visited.Add(l):
-                                    stack.Push(l);
-                                    break;
-                                case HashSet<object?> hs when visited.Add(hs):
-                                    stack.Push(hs);
-                                    break;
-                                case IDictionary id:
-                                    {
-                                        if (convertedMaps.TryGetValue(id, out var cached))
-                                        {
-                                            dict[kv.Key] = cached;
-                                            break;
-                                        }
-
-                                        if (!visited.Add(id))
-                                            break;
-
-                                        // Fallback for non-generic IDictionary (e.g. Hashtable)
-                                        var converted = ToObjectKeyedDictionary(id);
-                                        convertedMaps[id] = converted;
-                                        dict[kv.Key] = converted;
-                                        stack.Push(converted);
-                                        break;
-                                    }
+                                (removed ??= []).Add(kv.Key);
+                                continue;
                             }
 
-                        foreach (var k in toRemove)
-                            dict.Remove(k);
+                            var next = Visit(kv.Value);
+                            if (!ReferenceEquals(next, kv.Value))
+                                (replaced ??= []).Add(new KeyValuePair<object, object?>(kv.Key, next));
+                        }
+
+                        if (replaced is not null)
+                            foreach (var kv in replaced)
+                                dict[kv.Key] = kv.Value;
+                        if (removed is not null)
+                            foreach (var k in removed)
+                                dict.Remove(k);
                         break;
                     }
 
+                // allow mixed nested maps
                 case Dictionary<string, object?> dictS:
                     {
-                        // allow mixed nested maps
-                        var toRemove = new List<string>();
+                        List<string>? removed = null;
+                        List<KeyValuePair<string, object?>>? replaced = null;
                         foreach (var kv in dictS)
-                            switch (kv.Value)
+                        {
+                            if (kv.Value is Undefined)
                             {
-                                case Undefined:
-                                    toRemove.Add(kv.Key);
-                                    break;
-                                case Dictionary<object, object?> d when visited.Add(d):
-                                    stack.Push(d);
-                                    break;
-                                case Dictionary<string, object?> ds when visited.Add(ds):
-                                    stack.Push(ds);
-                                    break;
-                                case List<object?> l when visited.Add(l):
-                                    stack.Push(l);
-                                    break;
-                                case HashSet<object?> hs when visited.Add(hs):
-                                    stack.Push(hs);
-                                    break;
-                                case IDictionary id:
-                                    if (convertedMaps.TryGetValue(id, out var cached))
-                                    {
-                                        dictS[kv.Key] = cached;
-                                        break;
-                                    }
-
-                                    if (!visited.Add(id))
-                                        break;
-
-                                    var converted = ToObjectKeyedDictionary(id);
-                                    convertedMaps[id] = converted;
-                                    dictS[kv.Key] = converted;
-                                    stack.Push(converted);
-                                    break;
+                                (removed ??= []).Add(kv.Key);
+                                continue;
                             }
 
-                        foreach (var k in toRemove)
-                            dictS.Remove(k);
+                            var next = Visit(kv.Value);
+                            if (!ReferenceEquals(next, kv.Value))
+                                (replaced ??= []).Add(new KeyValuePair<string, object?>(kv.Key, next));
+                        }
+
+                        if (replaced is not null)
+                            foreach (var kv in replaced)
+                                dictS[kv.Key] = kv.Value;
+                        if (removed is not null)
+                            foreach (var k in removed)
+                                dictS.Remove(k);
                         break;
                     }
 
@@ -571,49 +557,81 @@ internal static partial class Utils
                     break;
 
                 case List<object?> list:
-                    for (var i = list.Count - 1; i >= 0; i--)
-                        switch (list[i])
+                    {
+                        // One forward pass: removing holes one by one would shift the tail each time.
+                        var write = 0;
+                        for (var i = 0; i < list.Count; i++)
                         {
-                            case Undefined:
-                                if (allowSparseLists)
-                                    list[i] = null;
-                                else
-                                    list.RemoveAt(i);
-                                break;
-                            case Dictionary<object, object?> d when visited.Add(d):
-                                stack.Push(d);
-                                break;
-                            case Dictionary<string, object?> ds when visited.Add(ds):
-                                stack.Push(ds);
-                                break;
-                            case List<object?> l when visited.Add(l):
-                                stack.Push(l);
-                                break;
-                            case HashSet<object?> hs when visited.Add(hs):
-                                stack.Push(hs);
-                                break;
-                            case IDictionary id:
-                                if (convertedMaps.TryGetValue(id, out var cached))
-                                {
-                                    list[i] = cached;
-                                    break;
-                                }
+                            var item = list[i];
+                            if (item is Undefined)
+                            {
+                                if (!allowSparseLists)
+                                    continue;
+                                item = null;
+                            }
+                            else
+                                item = Visit(item);
 
-                                if (!visited.Add(id))
-                                    break;
-
-                                var converted = ToObjectKeyedDictionary(id);
-                                convertedMaps[id] = converted;
-                                list[i] = converted;
-                                stack.Push(converted);
-                                break;
+                            list[write++] = item;
                         }
 
-                    break;
+                        if (write < list.Count)
+                            list.RemoveRange(write, list.Count - write);
+                        break;
+                    }
             }
         }
 
         return root;
+
+        // What belongs where value is: itself, or its converted form. Queues containers that need walking.
+        object? Visit(object? value)
+        {
+            switch (value)
+            {
+                // Without sparse lists only the elements are kept, so the holes are never built.
+                case SparseList sparse:
+                    {
+                        if (convertedLists.TryGetValue(sparse, out var cached))
+                            return cached;
+
+                        if (sparse.Origin is { } origin)
+                        {
+                            sparse.MaterializeInto(origin, allowSparseLists);
+                            CopyMetadata(sparse, origin);
+                            convertedLists[sparse] = origin;
+                            if (visited.Add(origin))
+                                stack.Push(origin);
+                            return origin;
+                        }
+
+                        var list = allowSparseLists ? sparse.ToDenseList() : sparse.ToCompactList();
+                        convertedLists[sparse] = list;
+                        visited.Add(list);
+                        stack.Push(list);
+                        return list;
+                    }
+                case Dictionary<object, object?> or Dictionary<string, object?> or List<object?> or HashSet<object?>:
+                    if (visited.Add(value))
+                        stack.Push(value);
+                    return value;
+                // Fallback for non-generic IDictionary (e.g. Hashtable)
+                case IDictionary id:
+                    {
+                        if (convertedMaps.TryGetValue(id, out var cached))
+                            return cached;
+                        if (!visited.Add(id))
+                            return id;
+
+                        var converted = ToObjectKeyedDictionary(id);
+                        convertedMaps[id] = converted;
+                        stack.Push(converted);
+                        return converted;
+                    }
+                default:
+                    return value;
+            }
+        }
     }
 
     /// <summary>
@@ -725,14 +743,16 @@ internal static partial class Utils
     }
 
     /// <summary>
-    ///     Interprets decimal numeric character references (<c>&amp;#NNN;</c>) in a string, like qs 6.17.1
+    ///     Interprets decimal numeric character references (<c>&amp;#NNN;</c>) in a string, like qs 6.17.2
     ///     <c>interpretNumericEntities</c>.
     /// </summary>
     /// <remarks>
     ///     Only ASCII decimal digits are recognized; hexadecimal references such as <c>&amp;#x41;</c> stay literal,
-    ///     as they do in qs. Code points above <c>U+FFFF</c> become a surrogate pair, a value in the surrogate
-    ///     range becomes that UTF-16 code unit, and a value above <c>U+10FFFF</c> leaves the reference unchanged
-    ///     (Decision D4).
+    ///     as they do in qs. Code points above <c>U+FFFF</c> become a surrogate pair, and a value above
+    ///     <c>U+10FFFF</c> becomes U+FFFD, however many digits it has (Decision A). A surrogate-half reference
+    ///     followed directly by a matching low-half reference (what older ISO-8859-1 output wrote for an astral
+    ///     character) combines into that character; any other surrogate-half reference becomes U+FFFD.
+    ///     The digits are accumulated with a bound, so a very long run needs no big-number arithmetic.
     /// </remarks>
     /// <param name="str">The input string potentially containing numeric entities.</param>
     /// <returns>A new string with numeric entities replaced by their corresponding characters.</returns>
@@ -755,35 +775,71 @@ internal static partial class Utils
         while (i < n)
         {
             var ch = str[i];
-            if (ch == '&' && i + 3 < n && str[i + 1] == '#' && str[i + 2] is >= '0' and <= '9')
+            if (ch != '&' || !TryReadNumericEntity(str, i, out var code, out var end))
             {
-                // Bounded accumulation: once past U+10FFFF the value only needs to stay "too large".
-                var j = i + 2;
-                var code = 0;
-                while (j < n && str[j] is >= '0' and <= '9')
-                {
-                    if (code <= 0x10FFFF)
-                        code = code * 10 + (str[j] - '0');
-                    j++;
-                }
-
-                if (j < n && str[j] == ';' && code <= 0x10FFFF)
-                {
-                    if (code <= 0xFFFF)
-                        sb.Append((char)code);
-                    else
-                        sb.Append(char.ConvertFromUtf32(code));
-
-                    i = j + 1;
-                    continue;
-                }
+                sb.Append(ch);
+                i++;
+                continue;
             }
 
-            sb.Append(ch);
-            i++;
+            i = end;
+            switch (code)
+            {
+                case > 0x10FFFF:
+                    // Not a code point; U+FFFD, as HTML does.
+                    sb.Append('\uFFFD');
+                    break;
+                case > 0xFFFF:
+                    sb.Append((char)(0xD800 | ((code - 0x10000) >> 10)))
+                        .Append((char)(0xDC00 | ((code - 0x10000) & 0x3FF)));
+                    break;
+                case >= 0xD800 and <= 0xDFFF:
+                    if (code <= 0xDBFF
+                        && TryReadNumericEntity(str, i, out var low, out var lowEnd)
+                        && low is >= 0xDC00 and <= 0xDFFF)
+                    {
+                        // Older ISO-8859-1 output wrote an astral character as two surrogate-half entities.
+                        sb.Append((char)code).Append((char)low);
+                        i = lowEnd;
+                    }
+                    else
+                        sb.Append('\uFFFD');
+
+                    break;
+                default:
+                    sb.Append((char)code);
+                    break;
+            }
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    ///     Reads <c>&amp;#digits;</c> at <paramref name="start" />. The value saturates just above U+10FFFF, so
+    ///     any longer run of digits stays "too large" without overflowing.
+    /// </summary>
+    private static bool TryReadNumericEntity(string str, int start, out int code, out int end)
+    {
+        code = 0;
+        end = start;
+        var n = str.Length;
+        if (start + 3 >= n || str[start] != '&' || str[start + 1] != '#' || str[start + 2] is < '0' or > '9')
+            return false;
+
+        var j = start + 2;
+        while (j < n && str[j] is >= '0' and <= '9')
+        {
+            if (code <= 0x10FFFF)
+                code = code * 10 + (str[j] - '0');
+            j++;
+        }
+
+        if (j >= n || str[j] != ';')
+            return false;
+
+        end = j + 1;
+        return true;
     }
 
     /// <summary>

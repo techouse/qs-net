@@ -120,7 +120,8 @@ public class UtilsTests
     public void Encode_UnicodeWithIso88591Charset()
     {
         var latin1 = Encoding.GetEncoding("ISO-8859-1");
-        Utils.Encode("abc 123 💩", latin1).Should().Be("abc%20123%20%26%2355357%3B%26%2356489%3B");
+        // One numeric entity per code point, as browsers write it (qs 6.17.2).
+        Utils.Encode("abc 123 💩", latin1).Should().Be("abc%20123%20%26%23128169%3B");
     }
 
     [Fact]
@@ -161,7 +162,7 @@ public class UtilsTests
     public void Encode_EmojiWithIso88591Charset()
     {
         var latin1 = Encoding.GetEncoding("ISO-8859-1");
-        Utils.Encode("💩", latin1).Should().Be("%26%2355357%3B%26%2356489%3B");
+        Utils.Encode("💩", latin1).Should().Be("%26%23128169%3B");
     }
 
     [Fact]
@@ -1380,6 +1381,113 @@ public class UtilsTests
         });
     }
 
+    // Decode never hands CombineWithLimit a SparseList or a hand-built overflow map today: its callers pass parsed
+    // strings, decoder results and comma lists. These tests pin the internal contract for such operands, which
+    // follows qs utils.combine for JavaScript sparse arrays and overflow objects.
+
+    [Fact]
+    public void Combine_OverflowWithSparseList_OffsetsElementsAndCountsHolesTowardsTheNextIndex()
+    {
+        // const o = utils.combine(['a'], 'b', 1); const s = []; s[2] = 'x'; s[4] = 'y';
+        // utils.combine(o, s, 1) -> 'x' at 4, 'y' at 6, next append at 7. Node also writes the holes 2, 3 and 5
+        // as own keys holding undefined; QsNet leaves holes absent.
+        var options = new DecodeOptions { ListLimit = 1 };
+        var overflow = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+        var sparse = new SparseList { [2] = "x", [4] = "y" };
+
+        Utils.CombineWithLimit(overflow, sparse, options).Should().BeSameAs(overflow);
+        overflow.Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "a", ["1"] = "b", ["4"] = "x", ["6"] = "y" }
+        );
+        Utils.GetOverflowMaxIndex(overflow).Should().Be(6);
+
+        // A trailing hole still counts: s = []; s[1] = 'x'; s.length = 3 puts 'x' at 3 and the next append at 5.
+        var trailing = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+        var withTrailingHole = new SparseList { [1] = "x" };
+        withTrailingHole.Add(Undefined.Instance);
+        withTrailingHole.LogicalLength.Should().Be(3);
+
+        Utils.CombineWithLimit(trailing, withTrailingHole, options);
+        Utils.CombineWithLimit(trailing, "z", options);
+
+        trailing.Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "a", ["1"] = "b", ["3"] = "x", ["5"] = "z" }
+        );
+        Utils.GetOverflowMaxIndex(trailing).Should().Be(5);
+    }
+
+    [Fact]
+    public void Combine_OverflowWithOverflow_KeepsNamedKeysAndMovesGeneratedIndicesExactly()
+    {
+        var options = new DecodeOptions { ListLimit = 1 };
+
+        // A named key keeps its name. Node: utils.combine(o, { 0: 'p', 1: 'q', x: 'named' (overflow) }) writes
+        // 'named' at NaN (Decision D9).
+        var target = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+        var named = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "p" }, "q", options);
+        named["x"] = "named";
+
+        Utils.CombineWithLimit(target, named, options).Should().BeSameAs(target);
+        target.Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "a", ["1"] = "b", ["2"] = "p", ["3"] = "q", ["x"] = "named" }
+        );
+        Utils.GetOverflowMaxIndex(target).Should().Be(3);
+
+        // An index appended past 2^53 - 1 moves with the rest, in exact 64-bit arithmetic. Node:
+        // utils.combine(o, qs.parse('a[9007199254740991]=v&a=w').a) puts 'v' at 9007199254740992 (2 + 2^53 - 1
+        // rounds to 2^53) and 'w' at 9007199254740994 (Decision D9).
+        var past = Utils.MarkOverflow(
+            new Dictionary<object, object?> { ["9007199254740991"] = "v" },
+            Utils.MaxSafeArrayIndex
+        );
+        Utils.CombineWithLimit(past, "w", options);
+        var front = (Dictionary<object, object?>)Utils.CombineWithLimit(new List<object?> { "a" }, "b", options);
+
+        Utils.CombineWithLimit(front, past, options);
+        Utils.CombineWithLimit(front, "z", options);
+
+        front.Should().BeEquivalentTo(
+            new Dictionary<object, object?>
+            {
+                ["0"] = "a",
+                ["1"] = "b",
+                ["9007199254740993"] = "v",
+                ["9007199254740994"] = "w",
+                ["9007199254740995"] = "z"
+            }
+        );
+        Utils.GetOverflowMaxIndex(front).Should().Be(9_007_199_254_740_995L);
+    }
+
+    [Fact]
+    public void Combine_ListOrScalarWithSparseList_KeepsTheHolesLikeConcat()
+    {
+        // const s = []; s[2] = 'c';
+        // utils.combine(['a'], s) -> ['a', , , 'c']; utils.combine('s', s) -> ['s', , , 'c'];
+        // utils.combine(s, 's') -> [, , 'c', 's']; utils.combine('s', s, 3) -> { 0: 's', 3: 'c' } (overflow)
+        var options = new DecodeOptions();
+        var sparse = new SparseList { [2] = "c" };
+
+        AssertSparse(Utils.CombineWithLimit(new List<object?> { "a" }, sparse, options), 4, (0, "a"), (3, "c"));
+        AssertSparse(Utils.CombineWithLimit("s", sparse, options), 4, (0, "s"), (3, "c"));
+        AssertSparse(Utils.CombineWithLimit(sparse, "s", options), 4, (2, "c"), (3, "s"));
+
+        // Holes count towards the limit, as the length of a JavaScript array does.
+        var overflow = Utils.CombineWithLimit("s", sparse, new DecodeOptions { ListLimit = 3 });
+        overflow.Should().BeEquivalentTo(new Dictionary<object, object?> { ["0"] = "s", ["3"] = "c" });
+        Utils.GetOverflowMaxIndex(overflow).Should().Be(3);
+        sparse.LogicalLength.Should().Be(3);
+
+        static void AssertSparse(object combined, long length, params (long Index, string Value)[] elements)
+        {
+            var list = combined.Should().BeOfType<SparseList>().Subject;
+            list.LogicalLength.Should().Be(length);
+            list.PresentLongIndices().Should().Equal(elements.Select(e => e.Index));
+            foreach (var (index, value) in elements)
+                list[index].Should().Be(value);
+        }
+    }
+
     [Fact]
     public void Combine_WithPlainMap_DoesNotUseOverflowBehavior()
     {
@@ -1730,14 +1838,17 @@ public class UtilsTests
         );
         Utils.IsOverflow(overflow).Should().BeTrue();
 
+        // An array merging into an overflow map merges as an array does (qs 6.17.2): a taken index appends the
+        // value after the highest one.
         var merged = Utils.Merge(overflow, new List<object?> { "c", Undefined.Create(), "d" });
 
         merged.Should().BeEquivalentTo(
             new Dictionary<object, object?>
             {
-                ["0"] = new List<object?> { "a", "c" },
+                ["0"] = "a",
                 ["1"] = "b",
-                ["2"] = "d"
+                ["2"] = "c",
+                ["3"] = "d"
             }
         );
         Utils.IsOverflow(merged).Should().BeTrue();
@@ -1746,10 +1857,11 @@ public class UtilsTests
         appended.Should().BeEquivalentTo(
             new Dictionary<object, object?>
             {
-                ["0"] = new List<object?> { "a", "c" },
+                ["0"] = "a",
                 ["1"] = "b",
-                ["2"] = "d",
-                ["3"] = "tail"
+                ["2"] = "c",
+                ["3"] = "d",
+                ["4"] = "tail"
             }
         );
     }
@@ -1770,7 +1882,8 @@ public class UtilsTests
             new Dictionary<object, object?>
             {
                 ["0"] = "a",
-                ["1"] = new List<object?> { "b", "c" }
+                ["1"] = "b",
+                ["2"] = "c"
             }
         );
         Utils.IsOverflow(merged).Should().BeTrue();
@@ -1780,8 +1893,9 @@ public class UtilsTests
             new Dictionary<object, object?>
             {
                 ["0"] = "a",
-                ["1"] = new List<object?> { "b", "c" },
-                ["2"] = "tail"
+                ["1"] = "b",
+                ["2"] = "c",
+                ["3"] = "tail"
             }
         );
     }
@@ -1824,9 +1938,10 @@ public class UtilsTests
         appended.Should().BeEquivalentTo(
             new Dictionary<object, object?>
             {
-                ["0"] = new List<object?> { "x", "a" },
-                ["1"] = "b",
-                ["2"] = "tail"
+                ["0"] = "x",
+                ["1"] = "a",
+                ["2"] = "b",
+                ["3"] = "tail"
             }
         );
     }
@@ -1918,10 +2033,10 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_OutOfRangeCodePointsRemainUnchanged()
+    public void InterpretNumericEntities_OutOfRangeCodePointsBecomeReplacementCharacter()
     {
-        // Max valid is 0x10FFFF (1114111). One above should be left as literal.
-        Utils.InterpretNumericEntities("&#1114112;").Should().Be("&#1114112;");
+        // Max valid is 0x10FFFF (1114111). One above is not a code point, so it becomes U+FFFD (Decision A).
+        Utils.InterpretNumericEntities("&#1114112;").Should().Be("\uFFFD");
     }
 
     [Fact]
@@ -1935,12 +2050,12 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_AcceptsMaxValidDecimalAndRejectsBeyond()
+    public void InterpretNumericEntities_AcceptsMaxValidDecimalAndReplacesBeyond()
     {
         Utils.InterpretNumericEntities("&#1114111;").Should().Be(char.ConvertFromUtf32(0x10FFFF));
-        Utils.InterpretNumericEntities("&#1114112;").Should().Be("&#1114112;");
-        // Bounded parsing: a huge digit run stays literal instead of overflowing.
-        Utils.InterpretNumericEntities("&#99999999999999999999;").Should().Be("&#99999999999999999999;");
+        Utils.InterpretNumericEntities("&#1114112;").Should().Be("\uFFFD");
+        // Bounded parsing: a huge digit run becomes U+FFFD instead of overflowing.
+        Utils.InterpretNumericEntities("&#99999999999999999999;").Should().Be("\uFFFD");
     }
 
     [Fact]
@@ -1963,8 +2078,8 @@ public class UtilsTests
     {
         // U+1F4A9 as surrogate halves: 0xD83D, 0xDCA9
         Utils.InterpretNumericEntities("&#55357;&#56489;").Should().Be("💩");
-        // A lone half stays a lone UTF-16 code unit, as in qs.
-        Utils.InterpretNumericEntities("&#55357;").Should().Be("\uD83D");
+        // A lone half is not a character, so it becomes U+FFFD (Decision A).
+        Utils.InterpretNumericEntities("&#55357;").Should().Be("\uFFFD");
     }
 
     [Fact]
@@ -2426,6 +2541,34 @@ public class UtilsTests
         mapConverted.Should().NotContainKey("drop");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compact_MaterializesAnOriginBackedSparseListIntoItsOriginWhereverItIsReached(bool allowSparseLists)
+    {
+        // A sparse list promoted from a dense list keeps that list as its origin; compaction must rewrite the
+        // origin in place and put it everywhere the sparse list is reached, so aliases stay one list.
+        var origin = new List<object?> { "stale" };
+        var nested = new Dictionary<object, object?> { ["drop"] = Undefined.Instance, ["keep"] = 1 };
+        var sparse = new SparseList(origin) { [0] = nested };
+        sparse[4L] = "e";
+        var holder = new List<object?> { sparse };
+        var root = new Dictionary<object, object?> { ["a"] = sparse, ["b"] = holder };
+
+        var compacted = Utils.Compact(root, allowSparseLists);
+
+        compacted["a"].Should().BeSameAs(origin);
+        holder[0].Should().BeSameAs(origin);
+        compacted["b"].Should().BeSameAs(holder);
+        if (allowSparseLists)
+            origin.Should().Equal(new object?[] { nested, null, null, null, "e" });
+        else
+            origin.Should().Equal(new object?[] { nested, "e" });
+
+        // The origin's own contents are walked too.
+        nested.Should().ContainKey("keep").And.NotContainKey("drop");
+    }
+
     [Fact]
     public void Compact_ReusesConvertedMap_ForRepeatedNonGenericMapValuesInObjectDictionary()
     {
@@ -2701,11 +2844,22 @@ public class UtilsTests
     }
 
     [Fact]
-    public void Merge_ReturnsTargetWhenSourceIsNull()
+    public void Merge_ReturnsTargetWhenSourceIsUndefined()
     {
         var target = new Dictionary<string, object?> { ["a"] = "b" };
-        var result = Utils.Merge(target, null);
+        var result = Utils.Merge(target, Undefined.Create());
         result.Should().BeSameAs(target);
+    }
+
+    [Fact]
+    public void Merge_KeepsANullSourceAsAValue()
+    {
+        // qs 6.17.2: null, like "", 0 and false, is a value to merge, not the absence of one.
+        var target = new Dictionary<string, object?> { ["a"] = "b" };
+
+        var result = Utils.Merge(target, null);
+
+        result.Should().BeEquivalentTo(new List<object?> { target, null });
     }
 
     [Fact]
@@ -2942,10 +3096,10 @@ public class UtilsTests
     }
 
     [Fact]
-    public void InterpretNumericEntities_OverflowDigitsAreLeftAlone()
+    public void InterpretNumericEntities_OverflowDigitsBecomeReplacementCharacter()
     {
         const string input = "&#99999999999999;";
-        Utils.InterpretNumericEntities(input).Should().Be(input);
+        Utils.InterpretNumericEntities(input).Should().Be("\uFFFD");
     }
 
     private sealed class ThrowingEncoding : Encoding
@@ -3316,8 +3470,10 @@ public class UtilsTests
     public void ShouldSkipKeysThatStayInPlaceWhenShiftingOverflowIntoAScalar()
     {
         // Decision D9: "9007199254740992" is a plain key, so the shifted canonical index moves past it.
+        // The source holds index 0, so it is an appended list and shifts by one (qs 6.17.2).
         var source = new Dictionary<object, object?>
         {
+            ["0"] = "w",
             ["9007199254740991"] = "x",
             ["9007199254740992"] = "y"
         };
@@ -3329,6 +3485,7 @@ public class UtilsTests
         map.Should().Equal(new Dictionary<object, object?>
         {
             ["0"] = "z",
+            ["1"] = "w",
             ["9007199254740993"] = "x",
             ["9007199254740992"] = "y"
         });
@@ -3342,14 +3499,29 @@ public class UtilsTests
     [Fact]
     public void ShouldKeepEncounterOrderWhenMixedKeysShareAShiftIndex()
     {
-        var source = new Dictionary<object, object?> { [8] = "a", ["8"] = "b" };
+        var source = new Dictionary<object, object?> { ["0"] = "w", [8] = "a", ["8"] = "b" };
         Utils.MarkOverflow(source, 8);
 
         var result = Utils.Merge("z", source);
 
         result.Should().BeAssignableTo<IDictionary<object, object?>>().Which.Should().Equal(
-            new Dictionary<object, object?> { ["0"] = "z", ["9"] = "a", ["10"] = "b" }
+            new Dictionary<object, object?> { ["0"] = "z", ["1"] = "w", ["9"] = "a", ["10"] = "b" }
         );
+    }
+
+    [Fact]
+    public void ShouldKeepTheIndicesOfAnOverflowSourceWithoutIndexZeroWhenAScalarComesFirst()
+    {
+        // qs 6.17.2: a source without 0 (like `a[20]` past the limit) is not an appended list, so nothing shifts.
+        var source = new Dictionary<object, object?> { ["8"] = "a" };
+        Utils.MarkOverflow(source, 8);
+
+        var result = Utils.Merge("z", source);
+
+        result.Should().BeAssignableTo<IDictionary<object, object?>>().Which.Should().Equal(
+            new Dictionary<object, object?> { ["0"] = "z", ["8"] = "a" }
+        );
+        Utils.GetOverflowMaxIndex(result!).Should().Be(8);
     }
 
     private static void MarkAsOverflow(IDictionary map, int maxIndex) => Utils.MarkOverflow(map, maxIndex);

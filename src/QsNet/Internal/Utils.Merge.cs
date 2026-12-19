@@ -89,8 +89,20 @@ internal static partial class Utils
     /// </summary>
     /// <param name="list">List to convert.</param>
     /// <returns>An overflow dictionary keeping every element at its index, with the last index tracked.</returns>
-    internal static Dictionary<object, object?> MarkListOverflow(List<object?> list) =>
-        (Dictionary<object, object?>)MarkOverflow(ArrayToObject(list), list.Count - 1);
+    internal static Dictionary<object, object?> MarkListOverflow(IList<object?> list) =>
+        (Dictionary<object, object?>)MarkOverflow(ArrayToObject(list), LogicalLengthOf(list) - 1);
+
+    /// <summary>
+    ///     Resolves a dense list that was promoted to an origin-backed <see cref="SparseList" /> during the
+    ///     current decode, or returns <paramref name="value" /> unchanged.
+    /// </summary>
+    internal static object? ResolvePromoted(
+        object? value,
+        Dictionary<List<object?>, SparseList>? promotedLists
+    ) =>
+        promotedLists is not null && value is List<object?> list && promotedLists.TryGetValue(list, out var sparse)
+            ? sparse
+            : value;
 
     private static void RecordGeneratedIndex(object obj, long index)
     {
@@ -117,10 +129,22 @@ internal static partial class Utils
         return obj;
     }
 
+    /// <summary>
+    ///     Marks an overflow map that began as an object, or holds a named key: it is an object past the limit, not
+    ///     a stand-in for an array, so a list merges into it key by key instead of being appended.
+    /// </summary>
+    private static void MarkNamedOverflow(object obj) => OverflowTable.GetOrCreateValue(obj).Named = true;
+
+    private static bool IsNamedOverflow(object obj) => OverflowTable.TryGetValue(obj, out var state) && state.Named;
+
     internal static void CopyMetadata(object from, object to)
     {
         if (OverflowTable.TryGetValue(from, out var overflow))
+        {
             MarkOverflow(to, overflow.MaxIndex);
+            if (overflow.Named)
+                MarkNamedOverflow(to);
+        }
 
         if (ConflictTable.TryGetValue(from, out var conflict))
             MarkConflict(to, conflict.MaxIndex);
@@ -312,6 +336,25 @@ internal static partial class Utils
     private static bool IsContainer(object? value) => value is IDictionary || IsListLike(value);
 
     /// <summary>
+    ///     Whether a value is a JavaScript object for merging: a container, or an opaque value such as a date.
+    ///     Strings, booleans, numbers, enums and holes are primitives.
+    /// </summary>
+    private static bool IsJsObject(object? value) =>
+        value switch
+        {
+            null or Undefined or string or bool or char or Enum => false,
+            DateTime => true,
+            IConvertible => false, // the numeric types
+            _ => true
+        };
+
+    /// <summary>
+    ///     A date, a byte array, or another built-in object: a value like a primitive, which merge neither merges
+    ///     into nor reads the keys of (qs <c>isOpaqueObject</c>).
+    /// </summary>
+    private static bool IsOpaqueObject(object? value) => IsJsObject(value) && !IsContainer(value);
+
+    /// <summary>
     ///     Stringifies a scalar the way a JavaScript property key would read it.
     /// </summary>
     internal static string ToKeyString(object value) =>
@@ -441,6 +484,9 @@ internal static partial class Utils
     /// </summary>
     internal static int CountElements(IList<object?> list)
     {
+        if (list is SparseList sparse)
+            return sparse.ElementCount;
+
         var count = 0;
         for (var i = 0; i < list.Count; i++)
             if (list[i] is not Undefined)
@@ -448,25 +494,45 @@ internal static partial class Utils
         return count;
     }
 
+    /// <summary>The exact 64-bit logical length of a dense or sparse list.</summary>
+    internal static long LogicalLengthOf(IList<object?> list) =>
+        list is SparseList sparse ? sparse.LogicalLength : list.Count;
+
+    /// <summary>Reads an element at a 64-bit index from a dense or sparse list.</summary>
+    internal static object? GetListItem(IList<object?> list, long index) =>
+        list is SparseList sparse ? sparse[index] : list[(int)index];
+
+    /// <summary>
+    ///     The positions of a list that hold an element, ascending, like qs <c>arrayIndices</c>.
+    /// </summary>
+    private static IEnumerable<long> PresentIndices(IList<object?> list) =>
+        list is SparseList sparse ? sparse.PresentLongIndices() : DensePresentIndices(list);
+
+    private static IEnumerable<long> DensePresentIndices(IList<object?> list)
+    {
+        for (var i = 0; i < list.Count; i++)
+            if (list[i] is not Undefined)
+                yield return i;
+    }
+
     /// <summary>
     ///     Converts a list into a map keyed by index strings, skipping holes.
     /// </summary>
-    private static Dictionary<object, object?> ArrayToObject(List<object?> list)
+    private static Dictionary<object, object?> ArrayToObject(IList<object?> list)
     {
-        var map = new Dictionary<object, object?>(list.Count);
-        for (var i = 0; i < list.Count; i++)
-            if (list[i] is not Undefined)
-                map[IndexKey(i)] = list[i];
+        var map = new Dictionary<object, object?>(CountElements(list));
+        foreach (var i in PresentIndices(list))
+            map[IndexKey(i)] = GetListItem(list, i);
         return map;
     }
 
     private static IList<object?> AsReadOnlyList(object value) =>
         value as IList<object?> ?? MaterializeList((IEnumerable)value);
 
-    private static List<object?> AsMutableList(object value)
+    private static IList<object?> AsMutableList(object value)
     {
-        if (value is List<object?> list)
-            return list;
+        if (value is List<object?> or SparseList)
+            return (IList<object?>)value;
 
         var copy = MaterializeList((IEnumerable)value);
         CopyMetadata(value, copy);
@@ -491,23 +557,30 @@ internal static partial class Utils
         return copy;
     }
 
-    private static void SetAt(List<object?> list, int index, object? value)
+    private static void SetAt(IList<object?> list, long index, object? value)
     {
-        while (list.Count < index)
+        if (list is SparseList sparse)
+        {
+            sparse[index] = value;
+            return;
+        }
+
+        var denseIndex = checked((int)index);
+        while (list.Count < denseIndex)
             list.Add(Undefined.Instance);
 
-        if (index == list.Count)
+        if (denseIndex == list.Count)
             list.Add(value);
         else
-            list[index] = value;
+            list[denseIndex] = value;
     }
 
     /// <summary>
     ///     Keeps an in-limit list, throws in strict mode, or converts the list to an overflow map.
     /// </summary>
-    private static object EnforceListLimit(List<object?> values, DecodeOptions options)
+    private static object EnforceListLimit(IList<object?> values, DecodeOptions options)
     {
-        if (values.Count <= options.ListLimit)
+        if (LogicalLengthOf(values) <= options.ListLimit)
             return values;
 
         return options.ThrowOnLimitExceeded
@@ -550,6 +623,11 @@ internal static partial class Utils
     /// </remarks>
     private static Dictionary<object, object?> ShiftOverflow(object? target, IDictionary source)
     {
+        // The target goes at 0. A source that already holds 0 is an appended list and shifts up by one; one
+        // without 0 (like `a[20]` past the limit) keeps the indices it was given.
+        if (!source.Contains("0") && !source.Contains(0))
+            return PrependWithoutShift(target, source);
+
         var entries = new List<KeyValuePair<object, object?>>(source.Count);
         foreach (DictionaryEntry entry in source)
             entries.Add(new KeyValuePair<object, object?>(entry.Key, entry.Value));
@@ -584,6 +662,19 @@ internal static partial class Utils
         MarkOverflow(result, resultMax);
         foreach (var index in generated)
             RecordGeneratedIndex(result, index);
+
+        return result;
+    }
+
+    private static Dictionary<object, object?> PrependWithoutShift(object? target, IDictionary source)
+    {
+        var result = new Dictionary<object, object?>(source.Count + 1) { ["0"] = target };
+        foreach (DictionaryEntry entry in source)
+            result[entry.Key] = entry.Value;
+
+        MarkOverflow(result, Math.Max(0, GetOverflowMaxIndex(source)));
+        if (GeneratedTable.TryGetValue(source, out var generated))
+            GeneratedTable.GetOrCreateValue(result).UnionWith(generated);
 
         return result;
     }
@@ -638,21 +729,113 @@ internal static partial class Utils
         // qs `[].concat(a, b)` spreads any array, so a typed list (int[], List<int>) spreads too.
         a = AsSpreadable(a);
         b = AsSpreadable(b);
-        if (!IsOverflow(a) || a is not IDictionary overflow)
-            return EnforceListLimit(Combine<object?>(a, b), options);
+        if (IsOverflow(a) && a is IDictionary overflow)
+        {
+            if (options.ThrowOnLimitExceeded)
+                throw CreateListLimitExceededException(options.ListLimit);
 
-        if (options.ThrowOnLimitExceeded)
-            throw CreateListLimitExceededException(options.ListLimit);
+            var target = AsMutableMap(overflow);
+            if (IsOverflow(b) && b is IDictionary appendedOverflow)
+                // An overflow map stands for a list past the limit, so its values append like a spread list.
+                AppendOverflowMap(target, Increment(GetOverflowMaxIndex(target)), appendedOverflow);
+            else if (b is SparseList sparseValues)
+            {
+                var baseOffset = Increment(GetOverflowMaxIndex(target));
+                var max = GetOverflowMaxIndex(target);
+                foreach (var i in sparseValues.PresentLongIndices())
+                {
+                    var dest = checked(baseOffset + i);
+                    while (target.ContainsKey(IndexKey(dest)))
+                        dest = Increment(dest);
+                    target[IndexKey(dest)] = sparseValues[i];
+                    RecordGeneratedIndex(target, dest);
+                    if (dest > max)
+                        max = dest;
+                }
 
-        var target = AsMutableMap(overflow);
-        // Match Combine<object?>: spread one level, retaining nested list elements.
-        if (b is IEnumerable<object?> values)
-            foreach (var value in values)
-                AppendOverflow(target, value);
-        else
-            AppendOverflow(target, b);
+                if (sparseValues.LogicalLength > 0)
+                    MarkOverflow(
+                        target,
+                        Math.Max(max, checked(baseOffset + sparseValues.LogicalLength - 1))
+                    );
+            }
+            // Match Combine<object?>: spread one level, retaining nested list elements.
+            else if (b is IEnumerable<object?> values)
+                foreach (var value in values)
+                    AppendOverflow(target, value);
+            else
+                AppendOverflow(target, b);
 
-        return target;
+            return target;
+        }
+
+        if (IsOverflow(b) && b is IDictionary overflowTail)
+        {
+            IList<object?> head = a is SparseList sp ? sp : Combine<object?>(a, new List<object?>());
+            var map = ArrayToObject(head);
+            var headLength = LogicalLengthOf(head);
+            MarkOverflow(map, headLength - 1);
+            AppendOverflowMap(map, headLength, overflowTail);
+            return map;
+        }
+
+        // Like qs `[].concat(a, b)`, concatenating a sparse list keeps its holes without paying for them.
+        if (a is SparseList || b is SparseList)
+        {
+            var joined = new SparseList();
+            AppendSpread(joined, a);
+            AppendSpread(joined, b);
+            return EnforceListLimit(joined, options);
+        }
+
+        return EnforceListLimit(Combine<object?>(a, b), options);
+    }
+
+    /// <summary>
+    ///     Appends the values of an overflow map to <paramref name="target" />, moving each index up by
+    ///     <paramref name="offset" />, like qs <c>appendOverflow</c>.
+    /// </summary>
+    private static void AppendOverflowMap(Dictionary<object, object?> target, long offset, IDictionary source)
+    {
+        var max = Math.Max(GetOverflowMaxIndex(target), offset - 1);
+        foreach (var key in InJavaScriptKeyOrder(source.Keys))
+        {
+            long destination;
+            if (TryParseCanonicalIndex(key, out var index))
+                destination = checked(offset + index);
+            else if (key is string s && TryParseDecimalIndex(s, 19, out var generated) &&
+                     IsGeneratedIndex(source, generated))
+                destination = checked(offset + generated);
+            else
+            {
+                target[key] = source[key];
+                continue;
+            }
+
+            target[IndexKey(destination)] = source[key];
+            RecordGeneratedIndex(target, destination);
+            max = Math.Max(max, destination);
+        }
+
+        MarkOverflow(target, Math.Max(max, offset + GetOverflowMaxIndex(source)));
+    }
+
+    // One operand of `Combine<object?>`, appended to a sparse result.
+    private static void AppendSpread(SparseList target, object? value)
+    {
+        switch (value)
+        {
+            case SparseList sparse:
+                sparse.AppendTo(target);
+                break;
+            case IEnumerable<object?> items:
+                foreach (var item in items)
+                    target.Add(item);
+                break;
+            default:
+                target.Add(value);
+                break;
+        }
     }
 
     private static object? AsSpreadable(object? value) =>
@@ -662,19 +845,43 @@ internal static partial class Utils
 
     #region scalar merges
 
-    private static HashSet<object?> ToSet(List<object?> list)
+    private static HashSet<object?> ToSet(
+        IList<object?> list,
+        ref Dictionary<List<object?>, SparseList>? promotedLists,
+        bool trackPromotions
+    )
     {
         var set = new HashSet<object?>();
-        foreach (var item in list)
-            if (item is not Undefined)
-                set.Add(item);
+        foreach (var i in PresentIndices(list))
+            set.Add(AsSetMember(GetListItem(list, i), ref promotedLists, trackPromotions));
         return set;
     }
 
+    // Compact cannot replace a member inside a HashSet, so a SparseList enters as its origin List<object?>
+    // (materialized in place during Compact), keeping alias identity intact across later writes.
+    private static object? AsSetMember(
+        object? value,
+        ref Dictionary<List<object?>, SparseList>? promotedLists,
+        bool trackPromotions
+    )
+    {
+        if (value is not SparseList sparse)
+            return value;
+
+        if (!trackPromotions)
+            return sparse.ToDenseList();
+
+        var origin = sparse.EnsureOrigin();
+        (promotedLists ??= new Dictionary<List<object?>, SparseList>(ReferenceEqualityComparer.Instance))[origin] =
+            sparse;
+        return origin;
+    }
+
     /// <summary>
-    ///     Merges a truthy scalar source into any target.
+    ///     Merges a scalar source into any target. A falsy value (<see langword="null" />, <c>""</c>, <c>0</c>,
+    ///     <c>false</c>) is a value like any other; only <see cref="Undefined" /> is the absence of one.
     /// </summary>
-    private static object? MergeScalar(object? target, object source, DecodeOptions options)
+    private static object? MergeScalar(object? target, object? source, DecodeOptions options)
     {
         switch (target)
         {
@@ -708,20 +915,28 @@ internal static partial class Utils
                         return conflict is List<object?> ? MarkConflict(conflict, 1) : conflict;
                     }
 
-                    targetMap[ToKeyString(source)] = true;
+                    if (IsOpaqueObject(source))
+                        return LimitedPair(targetMap, source, options);
+
+                    // A null or empty value names no key.
+                    if (source is not (null or ""))
+                        targetMap[ToKeyString(source)] = true;
                     return targetMap;
                 }
 
             case not null when IsListLike(target):
                 {
                     var targetList = AsMutableList(target);
-                    if (CountElements(targetList) >= options.ListLimit)
+                    var targetLength = LogicalLengthOf(targetList);
+                    if (targetLength >= options.ListLimit && CountElements(targetList) >= options.ListLimit)
                     {
                         if (options.ThrowOnLimitExceeded)
                             throw CreateListLimitExceededException(options.ListLimit);
 
-                        List<object?> appended = [with(targetList.Count + 1), .. targetList, source];
-                        return MarkOverflow(ArrayToObject(appended), targetList.Count);
+                        var appended = ArrayToObject(targetList);
+                        if (source is not Undefined)
+                            appended[IndexKey(targetLength)] = source;
+                        return MarkOverflow(appended, targetLength);
                     }
 
                     targetList.Add(source);
@@ -748,14 +963,38 @@ internal static partial class Utils
         if (source is IDictionary sourceMap && IsOverflow(sourceMap))
             return ShiftOverflow(target, sourceMap);
 
-        var combined = new List<object?> { target };
-        if (IsListLike(source))
-            foreach (var item in (IEnumerable)source)
-                combined.Add(item);
+        IList<object?> combined;
+        if (source is SparseList sparseSource)
+        {
+            var sparse = new SparseList { target };
+            sparseSource.AppendTo(sparse);
+            combined = sparse;
+        }
         else
-            combined.Add(source);
+        {
+            combined = new List<object?> { target };
+            if (IsListLike(source))
+                foreach (var item in (IEnumerable)source)
+                    combined.Add(item);
+            else
+                combined.Add(source);
+        }
 
-        return EnforceListLimit(combined, options);
+        // Holes in a sparse list do not count towards the limit.
+        var combinedLength = LogicalLengthOf(combined);
+        if (combinedLength > options.ListLimit && CountElements(combined) > options.ListLimit)
+        {
+            if (options.ThrowOnLimitExceeded)
+                throw CreateListLimitExceededException(options.ListLimit);
+
+            return MarkListOverflow(combined);
+        }
+
+        // A map joining the scalar is a conflict, so a later conflict on this path appends to the list.
+        if (options.StrictMerge && !IsListLike(source))
+            MarkConflict(combined, combinedLength - 1);
+
+        return combined;
     }
 
     #endregion
@@ -763,6 +1002,7 @@ internal static partial class Utils
     private sealed class OverflowState
     {
         public long MaxIndex;
+        public bool Named;
     }
 
     private sealed class ConflictState

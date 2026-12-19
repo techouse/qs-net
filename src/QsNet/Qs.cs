@@ -81,6 +81,7 @@ public static class Qs
         // Structured input, or containers from a custom decoder, can hold cycles; skip a merge pair that is
         // already in progress (Decision D6).
         var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
+        Dictionary<List<object?>, SparseList>? promotedLists = null;
 
         foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
@@ -94,23 +95,24 @@ public static class Qs
             )
             {
                 obj[key] = obj.TryGetValue(key, out var existing)
-                    ? Utils.Merge(existing, value, opts, activePairs)
+                    ? Utils.Merge(existing, value, opts, activePairs, ref promotedLists)
                     : value;
 
                 continue;
             }
 
-            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString);
+            // Index keys give sparse lists, which cost what they hold until Compact makes ordinary lists of them.
+            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true, promotedLists);
 
             if (parsed is null)
                 continue;
 
-            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs));
+            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, ref promotedLists));
         }
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
         return Utils.ToStringKeyDeepNonRecursive(
-            Utils.Compact(obj, opts.AllowSparseLists)
+            Utils.Compact(obj, opts.AllowSparseLists, promotedLists)
         );
     }
 
@@ -266,6 +268,8 @@ public static class Qs
         var decodedKeyBuckets = new Dictionary<string, string>();
         // One copier for every pair, so values shared between pairs stay shared in the copy.
         var copier = new InputCopier();
+        // Lists a repeated key's combine created, so the next repeat appends instead of copying.
+        Dictionary<string, List<object?>>? ownedLists = null;
 
         foreach (var (rawKey, decodedKey, rawValue) in pairs)
         {
@@ -285,7 +289,7 @@ public static class Qs
                 case Duplicates.Combine:
                 case Duplicates.First when isBracketArrayKey:
                 case Duplicates.Last when isBracketArrayKey:
-                    result[bucketKey] = Utils.CombineWithLimit(existing, value, options);
+                    result[bucketKey] = Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedLists);
                     break;
                 case Duplicates.Last:
                     result[bucketKey] = value;
@@ -393,6 +397,7 @@ public static class Qs
         }
 
         var wroteBodyPart = false;
+        var hasBody = false;
 
         for (var i = 0; i < objKeys.Count; i++)
         {
@@ -441,19 +446,22 @@ public static class Qs
                         if (p is not null)
                             AppendBodyPart(p.ToString() ?? string.Empty);
                     break;
-                case string { Length: > 0 } s:
+                case string s:
                     AppendBodyPart(s);
                     break;
             }
         }
 
-        return sb.ToString();
+        // Like qs, a charset sentinel (or `?`) is only output when the joined pairs are not empty.
+        return hasBody ? sb.ToString() : string.Empty;
 
         void AppendBodyPart(string part)
         {
             if (wroteBodyPart || wroteSentinel)
                 sb.Append(opts.Delimiter);
 
+            // Empty pairs (a strict-null empty key) are joined like any other; a lone one leaves no body.
+            hasBody |= part.Length > 0 || wroteBodyPart && opts.Delimiter.Length > 0;
             sb.Append(part);
             wroteBodyPart = true;
         }

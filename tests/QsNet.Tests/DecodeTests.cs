@@ -4857,7 +4857,7 @@ public partial class DecodeTest
     }
 
     [Fact]
-    public void ShouldAppendIncomingCommaOverflowAsSingleElementWhenExistingValueIsList()
+    public void ShouldFlattenIncomingCommaOverflowWhenExistingValueIsList()
     {
         var opts = new DecodeOptions
         {
@@ -4868,20 +4868,18 @@ public partial class DecodeTest
             Duplicates = Duplicates.Combine
         };
 
+        // qs 6.17.2 spreads an oversized comma group appended to a list, so the result is one overflow map.
         var result = Qs.Decode("a=1,2&a=3,4,5,6", opts);
 
         var dict = Assert.IsType<Dictionary<string, object?>>(result);
-        var list = Assert.IsType<List<object?>>(dict["a"]);
-        list[0].Should().Be("1");
-        list[1].Should().Be("2");
-
-        var overflow = Assert.IsAssignableFrom<IDictionary<string, object?>>(list[2]);
-        overflow.Should().BeEquivalentTo(new Dictionary<string, object?>
+        dict["a"].Should().BeEquivalentTo(new Dictionary<string, object?>
         {
-            ["0"] = "3",
-            ["1"] = "4",
-            ["2"] = "5",
-            ["3"] = "6"
+            ["0"] = "1",
+            ["1"] = "2",
+            ["2"] = "3",
+            ["3"] = "4",
+            ["4"] = "5",
+            ["5"] = "6"
         });
     }
 
@@ -5891,44 +5889,28 @@ public partial class DecodeTest
     [Fact]
     public void Decode_Qs6153_OverflowValuesMergeWithBracketAssignments()
     {
+        // Expected values come from qs 6.17.2: an array merging into an overflow map appends after the highest index.
         var cases = new (string Query, int ListLimit, Dictionary<string, object?> Expected)[]
         {
             (
                 "a=1,2&a[]=x",
                 1,
-                new Dictionary<string, object?>
-                {
-                    ["0"] = new Dictionary<string, object?> { ["0"] = "1", ["1"] = "x" },
-                    ["1"] = "2"
-                }
+                new Dictionary<string, object?> { ["0"] = "1", ["1"] = "2", ["2"] = "x" }
             ),
             (
                 "a[]=x&a=1,2",
                 1,
-                new Dictionary<string, object?>
-                {
-                    ["0"] = new Dictionary<string, object?> { ["0"] = "x", ["1"] = "1" },
-                    ["1"] = "2"
-                }
+                new Dictionary<string, object?> { ["0"] = "x", ["1"] = "1", ["2"] = "2" }
             ),
             (
                 "a=x&a=x&a[]=x",
                 1,
-                new Dictionary<string, object?>
-                {
-                    ["0"] = new Dictionary<string, object?> { ["0"] = "x", ["1"] = "x" },
-                    ["1"] = "x"
-                }
+                new Dictionary<string, object?> { ["0"] = "x", ["1"] = "x", ["2"] = "x" }
             ),
             (
                 "a=1,2&a[2]=z&a[]=x",
                 2,
-                new Dictionary<string, object?>
-                {
-                    ["0"] = new List<object?> { "1", "x" },
-                    ["1"] = "2",
-                    ["2"] = "z"
-                }
+                new Dictionary<string, object?> { ["0"] = "1", ["1"] = "2", ["2"] = "z", ["3"] = "x" }
             )
         };
 
@@ -6244,6 +6226,94 @@ public partial class DecodeTest
 
         // Non-enumerable decoded scalars are stringified before InterpretNumericEntities handling.
         decoded.Should().BeEquivalentTo(new Dictionary<string, object?> { ["a"] = "123" });
+    }
+
+    [Fact]
+    public void Decode_InterpretNumericEntities_TurnsTrueIntoTextAndKeepsFalse()
+    {
+        // Like qs `value ? interpretNumericEntities(String(value)) : value`, also for each element of a list.
+        // qs.parse('a=1&b=0&c[]=1&c[]=0', { charset: 'iso-8859-1', interpretNumericEntities: true,
+        //   decoder: (s, d, c, t) => t === 'key' ? d(s, d, c) : s === '1' })
+        //   -> { a: 'true', b: false, c: ['true', false] }
+        var opts = new DecodeOptions
+        {
+            Charset = Encoding.Latin1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (value, _, kind) => kind == DecodeKind.Value ? value == "1" : value
+        };
+
+        var decoded = Qs.Decode("a=1&b=0&c[]=1&c[]=0", opts);
+
+        decoded["a"].Should().Be("true");
+        decoded["b"].Should().Be(false);
+        decoded["c"].Should().BeEquivalentTo(new List<object?> { "true", false }, o => o.WithStrictOrdering());
+    }
+
+    [Fact]
+    public void Decode_RepeatedKey_SpreadsALazySequenceADecoderReturns()
+    {
+        // A sequence of unknown length cannot be appended in place; the general combine spreads it one level like
+        // a list, and past the limit makes an overflow map. QsNet-specific: Node qs does not spread a generator
+        // (qs.parse('a=1&a=2&a=X', { decoder: ... gen() }) -> { a: ['1', '2', <generator>] }).
+        static IEnumerable<object?> Lazy()
+        {
+            yield return "p";
+            yield return "q";
+        }
+
+        var opts = new DecodeOptions { Decoder = (value, _) => value == "X" ? Lazy() : value };
+
+        Qs.Decode("a=1&a=2&a=X", opts)["a"]
+            .Should().BeEquivalentTo(new List<object?> { "1", "2", "p", "q" }, o => o.WithStrictOrdering());
+        Qs.Decode("a=1&a=2&a=X", opts.CopyWith(listLimit: 3))["a"]
+            .Should().BeEquivalentTo(
+                new Dictionary<string, object?> { ["0"] = "1", ["1"] = "2", ["2"] = "p", ["3"] = "q" }
+            );
+    }
+
+    [Fact]
+    public void Decode_DecoderSetOfMaps_MergesAListOfMapsPositionByPositionAndUnitesAnythingElse()
+    {
+        // Legacy QsNet set semantics (no Node qs equivalent: a JavaScript Set is an opaque value there). A list of
+        // maps merges into a set of maps position by position; a list holding anything else is added to the set.
+        var original = new Dictionary<string, object?> { ["x"] = "1" };
+        var opts = new DecodeOptions
+        {
+            Decoder = (value, _) => value == "S" ? new HashSet<object?> { original } : value
+        };
+
+        var maps = Qs.Decode("a=S&a[0][y]=2", opts)["a"].Should().BeOfType<HashSet<object?>>().Subject;
+        maps.Should().ContainSingle().Which
+            .Should().BeEquivalentTo(new Dictionary<string, object?> { ["x"] = "1", ["y"] = "2" });
+
+        var mixed = Qs.Decode("a=S&a[0]=2", opts)["a"].Should().BeOfType<HashSet<object?>>().Subject;
+        mixed.Should().HaveCount(2);
+        mixed.Should().Contain("2");
+        mixed.OfType<IDictionary<string, object?>>().Should().ContainSingle().Which
+            .Should().BeEquivalentTo(new Dictionary<string, object?> { ["x"] = "1" });
+
+        // The decoder's set and map are copied before merging, never updated.
+        original.Should().BeEquivalentTo(new Dictionary<string, object?> { ["x"] = "1" });
+    }
+
+    [Fact]
+    public void Decode_EmptyStringDelimiter_Throws()
+    {
+        // QsNet rejects an empty delimiter; Node qs splits every character instead
+        // (qs.parse('a=b', { delimiter: '' }) -> { a: '', b: '' }).
+        var act = () => Qs.Decode("a=b", new DecodeOptions { Delimiter = new StringDelimiter("") });
+
+        act.Should().Throw<ArgumentException>().WithMessage("Delimiter must not be empty.");
+    }
+
+    [Theory]
+    [InlineData(",", "a,b,,c")]
+    [InlineData("&&", "a&&b&&&&c")]
+    public void StringDelimiter_Split_KeepsEmptySegments(string delimiter, string input)
+    {
+        // Like JavaScript 'a,b,,c'.split(',') -> ['a', 'b', '', 'c'].
+        new StringDelimiter(delimiter).Split(input)
+            .Should().Equal("a", "b", "", "c");
     }
 
     [GeneratedRegex("^test$")]

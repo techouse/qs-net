@@ -82,7 +82,7 @@ public class Qs6171EncodeCompatibilityTests
         var comma = new EncodeOptions { ListFormat = ListFormat.Comma };
 
         Qs.Encode(new Dictionary<string, object?> { ["a"] = new List<object?> { true, false } }, comma)
-            .Should().Be("a=true%2Cfalse");
+            .Should().Be("a=true,false");
         Qs.Encode(
                 new Dictionary<string, object?>
                 {
@@ -94,11 +94,11 @@ public class Qs6171EncodeCompatibilityTests
                 },
                 comma
             )
-            .Should().Be("a=%5Bobject%20Object%5D%2Cb%2Cc");
+            .Should().Be("a=%5Bobject%20Object%5D,b%2Cc");
     }
 
     [Theory]
-    [InlineData(false, "a=hello%2Cworld")]
+    [InlineData(false, "a=hello,world")]
     [InlineData(true, "a=hello,world")]
     public void ShouldJoinByteArraysInACommaListAsText(bool encodeValuesOnly, string expected)
     {
@@ -205,7 +205,7 @@ public class Qs6171EncodeCompatibilityTests
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true })
             .Should().Be("a=%5Bobject%20Object%5D,b%2Cc");
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma })
-            .Should().Be("a=%5Bobject%20Object%5D%2Cb%2Cc");
+            .Should().Be("a=%5Bobject%20Object%5D,b%2Cc");
     }
 
     [Fact]

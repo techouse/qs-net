@@ -1,5 +1,6 @@
 #if NETSTANDARD2_0
 using System.Collections.Generic;
+using System.Linq;
 #endif
 using System;
 using System.Collections;
@@ -61,11 +62,11 @@ internal sealed class InputCopier(bool decoderResults = false)
         if (_copies.TryGetValue(value, out var existing))
             return existing;
 
-        // A set or lazy sequence of primitive values (HashSet<int>, an IEnumerable<long>) cannot hold containers
-        // and merging never updates it, so it is kept as it is. A list of them (int[], List<int>) is copied like
-        // any list, because merging into it updates every place that shares it, as with a JavaScript array.
-        // Anything else, including non-generic sequences, may hold the caller's maps, so it is copied.
-        if (decoderResults && value is not IList && HoldsOnlyPrimitives(value))
+        // A trusted BCL set or lazy sequence of primitive values (such as HashSet<int> or Enumerable.Range)
+        // cannot hold containers and merging never updates it, so it is kept as it is. Lists, dictionaries,
+        // supported object sets, and caller-defined types (which may implement both IDictionary/ISet<object?>
+        // and IEnumerable<int>, or expose a different non-generic IEnumerable view) are always copied.
+        if (decoderResults && IsTrustedPrimitiveSequence(value))
             return value;
 
         object copy = value switch
@@ -111,6 +112,32 @@ internal sealed class InputCopier(bool decoderResults = false)
         SetFiller.Fill(_setFills, _created.Contains);
         // Copies from this drain are complete and hold no set a later drain fills, so later fills skip them.
         _created.Clear();
+    }
+
+    private static bool IsTrustedPrimitiveSequence(object value)
+    {
+        if (value is IList or IDictionary or ISet<object?> or IEnumerable<object?>)
+            return false;
+
+        if (!HoldsOnlyPrimitives(value))
+            return false;
+
+        var type = value.GetType();
+        if (type.IsGenericType)
+        {
+            var def = type.GetGenericTypeDefinition();
+            if (def == typeof(HashSet<>)
+                || def == typeof(SortedSet<>)
+                || def == typeof(Queue<>)
+                || def == typeof(Stack<>)
+                || def == typeof(LinkedList<>))
+                return true;
+        }
+
+        // Standard library iterators (e.g. Enumerable.Range) delegate non-generic IEnumerable directly to IEnumerable<T>.
+        return type.Assembly == typeof(Enumerable).Assembly
+               || type.Assembly == typeof(HashSet<>).Assembly
+               || type.Assembly == typeof(int).Assembly;
     }
 
     private static bool HoldsOnlyPrimitives(object value) =>

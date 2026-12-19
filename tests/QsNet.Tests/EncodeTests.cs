@@ -59,7 +59,7 @@ public class EncodeTests
             new Dictionary<string, object?> { { "a", ValueArray } },
             new EncodeOptions { ListFormat = ListFormat.Comma, CommaRoundTrip = null }
         );
-        result3.Should().Be("a=b%2Cc");
+        result3.Should().Be("a=b,c");
     }
 
     [Fact]
@@ -712,14 +712,14 @@ public class EncodeTests
 
         Qs.Encode(listData, new EncodeOptions { ListFormat = ListFormat.Comma })
             .Should()
-            .Be("a=b%2Cc%2Cd");
+            .Be("a=b,c,d");
 
         Qs.Encode(
                 listData,
                 new EncodeOptions { ListFormat = ListFormat.Comma, CommaRoundTrip = true }
             )
             .Should()
-            .Be("a=b%2Cc%2Cd");
+            .Be("a=b,c,d");
 
         Qs.Encode(listData).Should().Be("a%5B0%5D=b&a%5B1%5D=c&a%5B2%5D=d");
     }
@@ -951,7 +951,7 @@ public class EncodeTests
 
         Qs.Encode(commaInsideData, new EncodeOptions { ListFormat = ListFormat.Comma })
             .Should()
-            .Be("a=c%2Cd%2Ce");
+            .Be("a=c%2Cd,e");
 
         Qs.Encode(
                 commaInsideData,
@@ -970,7 +970,7 @@ public class EncodeTests
                 new EncodeOptions { ListFormat = ListFormat.Comma, CommaRoundTrip = true }
             )
             .Should()
-            .Be("a=c%2Cd%2Ce");
+            .Be("a=c%2Cd,e");
     }
 
     [Fact]
@@ -1125,7 +1125,7 @@ public class EncodeTests
                 }
             )
             .Should()
-            .Be("a=%2C%2C%2Cc%2Cd%25");
+            .Be("a=%2C,,c%2Cd%25");
 
         Qs.Encode(
                 commaListData,
@@ -3573,8 +3573,8 @@ public class EncodeTests
         var b = DateTime.Parse("2021-02-03T04:05:06Z").ToUniversalTime();
 
         var opts = new EncodeOptions { ListFormat = ListFormat.Comma };
-        var joined = $"{a:O},{b:O}";
-        var expected = $"a={Utils.Encode(joined)}";
+        // qs 6.17.2 encodes each element and joins them with a literal comma.
+        var expected = $"a={Utils.Encode($"{a:O}")},{Utils.Encode($"{b:O}")}";
 
         Qs.Encode(
                 new Dictionary<string, object?>
@@ -3976,10 +3976,10 @@ public class EncodeTests
             .Be("a%5B%5D=b&a%5B%5D=c&a%5B%5D=d");
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma })
             .Should()
-            .Be("a=b%2Cc%2Cd");
+            .Be("a=b,c,d");
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, CommaRoundTrip = true })
             .Should()
-            .Be("a=b%2Cc%2Cd");
+            .Be("a=b,c,d");
 
         Qs.Encode(data).Should().Be("a%5B0%5D=b&a%5B1%5D=c&a%5B2%5D=d");
     }
@@ -4146,7 +4146,7 @@ public class EncodeTests
 
         Qs.Encode(value, new EncodeOptions { ListFormat = ListFormat.Comma })
             .Should()
-            .Be("a=c%2Cd%2Ce");
+            .Be("a=c%2Cd,e");
         Qs.Encode(
                 value,
                 new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
@@ -4263,7 +4263,7 @@ public class EncodeTests
                 new EncodeOptions { EncodeValuesOnly = false, ListFormat = ListFormat.Comma }
             )
             .Should()
-            .Be("a=%2C%2C%2Cc%2Cd%25");
+            .Be("a=%2C,,c%2Cd%25");
         Qs.Encode(
                 value,
                 new EncodeOptions { EncodeValuesOnly = false, ListFormat = ListFormat.Repeat }
@@ -5392,7 +5392,7 @@ public class EncodeTests
     }
 
     [Fact]
-    public void ShouldReturnQuestionMarkWhenAddQueryPrefixAndOnlySkippedPairs()
+    public void ShouldReturnEmptyStringWhenAddQueryPrefixAndOnlySkippedPairs()
     {
         var data = new Dictionary<string, object?> { ["a"] = null };
 
@@ -5404,11 +5404,11 @@ public class EncodeTests
                 AddQueryPrefix = true,
                 SkipNulls = true
             }
-        ).Should().Be("?");
+        ).Should().Be("");
     }
 
     [Fact]
-    public void ShouldReturnPrefixedSentinelWhenAddQueryPrefixAndCharsetSentinelWithOnlySkippedPairs()
+    public void ShouldReturnEmptyStringWhenAddQueryPrefixAndCharsetSentinelWithOnlySkippedPairs()
     {
         var data = new Dictionary<string, object?> { ["a"] = null };
 
@@ -5421,7 +5421,7 @@ public class EncodeTests
                 CharsetSentinel = true,
                 SkipNulls = true
             }
-        ).Should().Be("?utf8=%E2%9C%93");
+        ).Should().Be("");
     }
 
     [Fact]

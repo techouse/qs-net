@@ -4,7 +4,7 @@
 
 A query string encoding and decoding library for C#/.NET.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.1).
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.2).
 
 [![Targets](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftechouse%2Fqs-net%2Fmain%2Fsrc%2FQsNet%2FQsNet.csproj&query=string(//TargetFrameworks%7C//TargetFramework)&label=targets&logo=dotnet&color=512BD4&labelColor=222222&logoColor=white&style=flat-square)](https://www.nuget.org/packages/QsNet)
 [![DocFX Docs](https://img.shields.io/badge/DocFX-docs-512BD4?logo=dotnet&logoColor=white&labelColor=222222&style=flat-square)](https://techouse.github.io/qs-net/)
@@ -463,10 +463,13 @@ Qs.Decode(
 // => { "a": "☺" }
 ```
 
-As in `qs` 6.17.1, only decimal references are interpreted (`&#x41;` stays
+As in `qs` 6.17.2, only decimal references are interpreted (`&#x41;` stays
 literal), code points above `U+FFFF` become surrogate pairs, and each value of a
-comma-split list is interpreted on its own. A reference above `U+10FFFF` stays
-literal instead of wrapping around (Decision D4).
+comma-split list is interpreted on its own. A reference above `U+10FFFF`, however
+many digits it has, and a lone surrogate-half reference (`&#55357;` on its own)
+become `U+FFFD` (Decision A); a high-half reference directly followed by a
+low-half one (what older ISO-8859-1 output wrote for an astral character) still
+combines into that character.
 
 ### Lists
 
@@ -631,7 +634,8 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 // => "a=b,c"
 ```
 
-**Note:** When `ListFormat.Comma` is selected, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` to append
+**Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,` (like Node `qs`
+6.17.2): `["c,d", "e"]` is `a=c%2Cd,e`, not `a=c%2Cd%2Ce`. When it is selected, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` to append
 `[]` on single-item lists so they round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` alongside
 the comma format when you'd like to drop `null` entries instead of keeping empty slots (for example,
 `["one", null, "two"]` becomes `one,two`).
@@ -1008,9 +1012,9 @@ its own way, so `{ a: "é@/" }` becomes `a=%E9@/`.
 - **Interop:** Exposes knobs similar to qs (filters, sorters, custom encoders/decoders) to make migrations
   straightforward.
 
-### Node `qs` v6.17.1 parity and intentional divergences
+### Node `qs` v6.17.2 parity and intentional divergences
 
-QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared with the sibling ports:
+QsNet targets Node `qs` **v6.17.2**, with these deliberate differences shared with the sibling ports:
 
 - **Safe list-index cap (`2^53 - 1`, Decision D9):** a numeric key is recognized as a canonical list index only if it
   is an ASCII decimal without leading zeros up to `9007199254740991`. Larger numeric-looking input keys stay ordinary
@@ -1019,10 +1023,10 @@ QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared wi
   and skip keys that are already taken. When a value is put in front of an overflow map, only those indices move up
   by one; other keys such as `01` keep their name, where Node `qs` passes every key through `parseInt` (`01` becomes
   `2`, a non-numeric key becomes `NaN`).
-- **Numeric entities above `U+10FFFF` (Decision D4):** stay literal instead of wrapping around.
+- **Numeric entities (Decision A):** a reference above `U+10FFFF` or a lone surrogate half decodes to `U+FFFD`, like
+  Node `qs` 6.17.2; digit runs of any length are parsed with a bound, so they cannot overflow.
 - **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
-  already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after
-  v6.17.1.
+  already being merged instead of recursing forever, matching Node `qs` 6.17.2 (upstream commit `32d0ea54`).
 - **Structured `X[]` list lengths (Decision D10):** with `ThrowOnLimitExceeded = true`, a structured key such as
   `0[]` counts the length of the list (or the UTF-16 length of the string) at that index of a list value; dictionary
   `length` keys and JavaScript `Array.prototype` members are not treated as lengths.
@@ -1043,8 +1047,17 @@ These .NET-specific differences also predate v6.17.1 and are unchanged:
   unchanged, like a JavaScript object passed to Node `qs`.
 
 A list a custom decoder returns for several keys is compacted once for all of them: when a sparse index is merged
-into it, every key sees the compacted list, where Node `qs` compacts only the first place it reaches and leaves the
-hole in the others.
+into it, every key sees the compacted list, where Node `qs` `6.17.2` compacted only the first place it reached and
+left the hole in the others.
+
+- **Custom decoder container ownership & custom `IEnumerable<T>` handling:** `Qs.Decode` copies caller-supplied
+  dictionaries, lists, `ISet<object?>` sets, and non-trusted sequences returned by custom decoders through a single
+  `InputCopier` before merging or compaction so caller containers are never mutated and shared references/cycles stay
+  intact. Trusted BCL primitive collections and standard-library iterators (such as `HashSet<int>`, `SortedSet<int>`,
+  `Queue<int>`, `Stack<int>`, `LinkedList<int>`, and `Enumerable.Range`) are passed through as-is; user-defined types
+  implementing primitive `IEnumerable<T>` (including dual-interface dictionaries/sets or custom enumerables) are
+  copied eagerly—dictionaries to `Dictionary<string, object?>`, `ISet<object?>` sets to `HashSet<object?>`, and other
+  custom enumerables to `List<object?>` via non-generic `IEnumerable`.
 
 ---
 

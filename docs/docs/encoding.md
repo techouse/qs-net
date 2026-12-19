@@ -84,14 +84,14 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 // => "a=b,c"
 ```
 
-**Note:** When `ListFormat.Comma` is used, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
+**Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,`, so `["c,d", "e"]` is `a=c%2Cd,e` (older QsNet versions wrote `%2C` between items). You can also set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
 
 ### Compatibility notes
 
 - Deep/nested object encoding is iterative (stack-safe), so very deep graphs do not recurse the call stack.
 - With `EncodeOptions.Encode = false`, `byte[]` values are converted to strings using the selected charset (`UTF-8`/`Latin1`) instead of using runtime type names.
 - `FunctionFilter` output still flows through `DateSerializer` and comma-list temporal normalization.
-- Behavior matches Node `qs` v6.17.1: a lone UTF-16 surrogate is written as `%EF%BF%BD`, Latin-1 output encodes `+` as
+- Behavior matches Node `qs` v6.17.2: a lone UTF-16 surrogate is written as `%EF%BF%BD`, Latin-1 output encodes `+` as
   `%2B`, `EncodeDotInKeys` encodes the dots of each key once, and `AllowEmptyLists` encodes the key of an empty list
   unless `EncodeValuesOnly` is set.
 - A few legacy JavaScript `qs` edge-case limitations are intentionally not mirrored when they conflict with safety or deterministic behavior.

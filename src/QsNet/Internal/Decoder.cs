@@ -107,6 +107,7 @@ internal static class Decoder
 
 #if NETSTANDARD2_0
         var tmp = options.IgnoreQueryPrefix ? str.TrimStart('?') : str;
+        var rawStr = tmp;
         // Only scan/replace when there's any percent-encoding in the string
         if (tmp.IndexOf('%') >= 0)
         {
@@ -117,6 +118,7 @@ internal static class Decoder
         var cleanStr = tmp;
 #else
         var tmp = options.IgnoreQueryPrefix ? str.TrimStart('?') : str;
+        var rawStr = tmp;
         // Only scan/replace when there's any percent-encoding in the string
         if (tmp.Contains('%'))
             tmp = tmp.Replace("%5B", "[", StringComparison.OrdinalIgnoreCase)
@@ -128,27 +130,51 @@ internal static class Decoder
         var limit = options.ParameterLimit == int.MaxValue ? (int?)null : options.ParameterLimit;
         var parts = CollectNonEmptyParts(cleanStr, options.Delimiter);
 
+        // Only a literal `]=` still ends the key after the first `=`; splitting the raw string is deferred to the
+        // rare part that needs it, like qs `hasLiteralBracketEquals`.
+        List<string>? rawParts = null;
+        var rawIsCleaned = ReferenceEquals(rawStr, cleanStr);
+
+        bool HasLiteralBracketEquals(int index)
+        {
+            if (rawIsCleaned)
+                return true;
+
+            rawParts ??= CollectNonEmptyParts(rawStr, options.Delimiter);
+            return rawParts.Count != parts.Count
+                   || ContainsOrdinal(rawParts[index], "]=");
+        }
+
         var obj = new Dictionary<string, object?>(parts.Count);
         var skipIndex = -1; // Keep track of where the utf8 sentinel was found
         var charset = options.Charset;
 
         if (options.CharsetSentinel)
-            for (var i = 0; i < parts.Count; i++)
+            // `preceding` counts what uses up the parameter limit before the sentinel: empty keys do not.
+            for (int i = 0, preceding = 0; i < parts.Count; i++)
                 if (parts[i].StartsWith("utf8=", StringComparison.Ordinal))
                 {
-                    charset = parts[i] switch
-                    {
-                        var p when p == Sentinel.Charset.GetEncoded() => Encoding.UTF8,
-                        var p when p == Sentinel.Iso.GetEncoded() => Latin1Encoding,
-                        _ => charset
-                    };
+                    // Like qs, a sentinel past the parameter limit does not choose the charset.
+                    if (!(preceding >= limit))
+                        // Percent escapes are case-insensitive, so the sentinel matches in either hex case.
+                        charset = parts[i] switch
+                        {
+                            var p when string.Equals(p, Sentinel.Charset.GetEncoded(),
+                                StringComparison.OrdinalIgnoreCase) => Encoding.UTF8,
+                            var p when string.Equals(p, Sentinel.Iso.GetEncoded(), StringComparison.OrdinalIgnoreCase)
+                                => Latin1Encoding,
+                            _ => charset
+                        };
                     skipIndex = i;
                     break;
                 }
+                else if (parts[i][0] != '=')
+                    preceding++;
 
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
         var decodedContainer = false;
+        Dictionary<string, List<object?>>? ownedLists = null;
 
         for (var i = 0; i < parts.Count; i++)
         {
@@ -159,31 +185,44 @@ internal static class Decoder
                 break;
 
             var part = parts[i];
+            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens before the first `=`.
+            var equalsPos = part.IndexOf('=');
             var bracketEqualsPos = part.IndexOf("]=", StringComparison.Ordinal);
-            var pos = bracketEqualsPos == -1 ? part.IndexOf('=') : bracketEqualsPos + 1;
+            var pos = bracketEqualsPos == -1
+                      || bracketEqualsPos + 1 == equalsPos
+                      || (part.LastIndexOf('[', equalsPos) == -1 && !HasLiteralBracketEquals(i))
+                ? equalsPos
+                : bracketEqualsPos + 1;
+
+            // An empty key is skipped before the decoder runs.
+            if (pos == 0)
+                continue;
 
             string key;
-            var rawKey = string.Empty;
             object? value;
 
+            // `[]` belongs to the key, so look for it at the split point, not anywhere in the part.
+            var keyEnd = pos == -1 ? part.Length : pos;
+            var isBracketArrayKey = keyEnd > 1 && part[keyEnd - 2] == '[' && part[keyEnd - 1] == ']';
+
             if (pos == -1)
-            {
                 key = options.DecodeKey(part, charset) ?? string.Empty;
-                if (key.Length == 0)
-                    continue;
-            }
             else
             {
 #if NETSTANDARD2_0
-                rawKey = part.Substring(0, pos);
-                key = options.DecodeKey(rawKey, charset) ?? string.Empty;
+                key = options.DecodeKey(part.Substring(0, pos), charset) ?? string.Empty;
 #else
-                rawKey = part[..pos];
-                key = options.DecodeKey(rawKey, charset) ?? string.Empty;
+                key = options.DecodeKey(part[..pos], charset) ?? string.Empty;
 #endif
-                if (key.Length == 0)
-                    continue;
             }
+
+            if (key.Length == 0)
+                continue;
+
+            // The decoder cannot tell `%2e` from `%2E`, and ParseObject decodes both, so give each one spelling
+            // for `Duplicates` (qs does the same for decodeDotInKeys).
+            if (options.DecodeDotInKeys)
+                key = NormalizeEncodedDotCase(key);
 
             accepted++;
             if (accepted > limit)
@@ -195,8 +234,6 @@ internal static class Decoder
                 break;
             }
 
-            // `[]` belongs to the key, so look for it at the split point.
-            var isBracketArrayKey = pos != -1 && rawKey.EndsWith("[]", StringComparison.Ordinal);
             var hadExisting = obj.TryGetValue(key, out var existingVal);
             if (pos == -1)
                 value = options.StrictNullHandling ? null : "";
@@ -247,7 +284,7 @@ internal static class Decoder
                     case Duplicates.Combine:
                     case Duplicates.First when isBracketArrayKey:
                     case Duplicates.Last when isBracketArrayKey:
-                        obj[key] = Utils.CombineWithLimit(existingVal, value, options);
+                        obj[key] = CombineDuplicate(key, existingVal, value, options, ref ownedLists);
                         break;
                     case Duplicates.Last:
                         obj[key] = value;
@@ -269,7 +306,90 @@ internal static class Decoder
     }
 
     /// <summary>
-    ///     Splits the query string by delimiter and keeps only tokens with non-empty raw keys.
+    ///     Combines a repeated key's value into the existing one. A list this parse created for the key by an
+    ///     earlier combine is appended to in place while it stays within <see cref="DecodeOptions.ListLimit" />
+    ///     (copying it for every repeat would make a key repeated <c>n</c> times cost <c>O(n²)</c>); everything
+    ///     else, including the step past the limit, takes <see cref="Utils.CombineWithLimit" />.
+    /// </summary>
+    internal static object? CombineDuplicate(
+        string key,
+        object? existing,
+        object? value,
+        DecodeOptions options,
+        ref Dictionary<string, List<object?>>? ownedLists
+    )
+    {
+        if (existing is List<object?> list
+            && ownedLists is not null
+            && ownedLists.TryGetValue(key, out var owned)
+            && ReferenceEquals(owned, list))
+        {
+            if (TryAppend(list, value, options.ListLimit))
+                return list;
+        }
+
+        var combined = Utils.CombineWithLimit(existing, value, options);
+        if (combined is List<object?> fresh)
+            (ownedLists ??= new Dictionary<string, List<object?>>(StringComparer.Ordinal))[key] = fresh;
+        else
+            ownedLists?.Remove(key);
+        return combined;
+    }
+
+    /// <summary>
+    ///     Appends <paramref name="value" /> to <paramref name="list" /> as <see cref="Utils.CombineWithLimit" />
+    ///     would: a list (also a typed one, such as <c>int[]</c>) is spread one level, anything else is one element.
+    ///     Returns <see langword="false" />, leaving the list alone, when the result would pass the limit or the
+    ///     value needs the general path (an overflow map, or a sequence whose length is unknown).
+    /// </summary>
+    private static bool TryAppend(List<object?> list, object? value, int limit)
+    {
+        switch (value)
+        {
+            case IEnumerable<object?> items:
+                var count = items switch
+                {
+                    ICollection collection => collection.Count,
+                    IReadOnlyCollection<object?> readOnly => readOnly.Count,
+                    _ => -1
+                };
+                if (count < 0 || list.Count > limit - count)
+                    return false;
+                list.AddRange(items);
+                return true;
+            case IList typed and not byte[]:
+                if (list.Count > limit - typed.Count)
+                    return false;
+                foreach (var item in typed)
+                    list.Add(item);
+                return true;
+            default:
+                if (list.Count >= limit || Utils.IsOverflow(value))
+                    return false;
+                list.Add(value);
+                return true;
+        }
+    }
+
+    private static bool ContainsOrdinal(string value, string part) =>
+#if NETSTANDARD2_0
+        value.IndexOf(part, StringComparison.Ordinal) >= 0;
+#else
+        value.Contains(part, StringComparison.Ordinal);
+#endif
+
+    /// <summary>
+    ///     Writes every <c>%2e</c> escape of a decoded key as <c>%2E</c>.
+    /// </summary>
+    internal static string NormalizeEncodedDotCase(string key) =>
+#if NETSTANDARD2_0
+        !ContainsOrdinal(key, "%2e") ? key : key.Replace("%2e", "%2E");
+#else
+        ContainsOrdinal(key, "%2e") ? key.Replace("%2e", "%2E", StringComparison.Ordinal) : key;
+#endif
+
+    /// <summary>
+    ///     Splits the query string by delimiter and drops the empty tokens.
     /// </summary>
     private static List<string> CollectNonEmptyParts(string input, IDelimiter delimiter) =>
         delimiter switch
@@ -302,7 +422,7 @@ internal static class Decoder
                 : input.IndexOf(delimiter, start, StringComparison.Ordinal);
 
             var end = next >= 0 ? next : input.Length;
-            if (end > start && HasNonEmptyRawKey(input, start, end))
+            if (end > start)
                 parts.Add(input.Substring(start, end - start));
 
             if (next < 0)
@@ -386,7 +506,7 @@ internal static class Decoder
 
         foreach (var part in parts)
         {
-            if (!HasNonEmptyRawKey(part))
+            if (part.Length == 0)
                 continue;
 
             outParts.Add(part);
@@ -396,46 +516,33 @@ internal static class Decoder
     }
 
     /// <summary>
-    ///     Determines whether a raw query-string token contains a non-empty key portion.
-    /// </summary>
-    /// <param name="part">The raw token (for example <c>key=value</c>).</param>
-    /// <returns>
-    ///     <see langword="true" /> when the key portion is non-empty; otherwise <see langword="false" />.
-    /// </returns>
-    private static bool HasNonEmptyRawKey(string part) => HasNonEmptyRawKey(part, 0, part.Length);
-
-    private static bool HasNonEmptyRawKey(string input, int start, int end)
-    {
-        if (end <= start)
-            return false;
-
-        var bracketEqualsPos = input.IndexOf("]=", start, end - start, StringComparison.Ordinal);
-        var pos = bracketEqualsPos == -1
-            ? input.IndexOf('=', start, end - start)
-            : bracketEqualsPos + 1;
-
-        if (pos >= 0)
-            pos -= start;
-
-        return pos != 0;
-    }
-
-    /// <summary>
     ///     Parses a chain of keys into an object, handling nested structures and lists.
     /// </summary>
     /// <param name="chain">The list of keys representing the structure to parse.</param>
     /// <param name="value">The value to assign to the last key in the chain.</param>
     /// <param name="options">The decoding options that affect how the object is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
+    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
+    ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
+    /// <param name="promotedLists">Optional map of dense lists promoted to origin-backed sparse lists.</param>
     /// <returns>The resulting object after parsing the chain.</returns>
     private static object? ParseObject(
         List<string> chain,
         object? value,
         DecodeOptions options,
-        bool valuesParsed
+        bool valuesParsed,
+        bool sparseSingle = false,
+        Dictionary<List<object?>, SparseList>? promotedLists = null
     )
     {
-        var leaf = valuesParsed ? value : ParseListValue(value, options, StructuredListLength(chain, value));
+        value = Utils.ResolvePromoted(value, promotedLists);
+        var leaf = valuesParsed
+            ? value
+            : ParseListValue(value, options, StructuredListLength(chain, value, promotedLists));
+
+        // A comma value split just now converts past the limit like one parsed from a string.
+        if (!ReferenceEquals(leaf, value) && leaf is List<object?> splitValues && splitValues.Count > options.ListLimit)
+            leaf = Utils.CombineWithLimit(new List<object?>(), splitValues, options);
 
         for (var i = chain.Count - 1; i >= 0; i--)
         {
@@ -493,11 +600,16 @@ internal static class Decoder
                 else if (isListIndex && index < options.ListLimit)
                 {
                     // Build a sparse list up to index; Undefined marks the holes.
-                    var size = (int)index + 1;
-                    var list = new List<object?>(size);
-                    for (var j = 0; j < size; j++)
-                        list.Add(j == index ? leaf : Undefined.Instance);
-                    obj = list;
+                    if (sparseSingle)
+                        obj = new SparseList(index, leaf);
+                    else
+                    {
+                        var size = (int)index + 1;
+                        var list = new List<object?>(size);
+                        for (var j = 0; j < size; j++)
+                            list.Add(j == index ? leaf : Undefined.Instance);
+                        obj = list;
+                    }
                 }
                 else if (isListIndex && options.ThrowOnLimitExceeded)
                     throw Utils.CreateListLimitExceededException(options.ListLimit);
@@ -523,7 +635,11 @@ internal static class Decoder
     ///     string element counts its UTF-16 code units, the way a JavaScript <c>length</c> would. Anything else
     ///     counts as 0.
     /// </remarks>
-    private static int StructuredListLength(List<string> chain, object? value)
+    private static int StructuredListLength(
+        List<string> chain,
+        object? value,
+        Dictionary<List<object?>, SparseList>? promotedLists = null
+    )
     {
         if (chain.Count < 2 || value is not IList<object?> list ||
 #if NETSTANDARD2_0
@@ -538,7 +654,7 @@ internal static class Decoder
         if (!Utils.TryParseCanonicalIndex(parentKey, out var index) || index >= list.Count)
             return 0;
 
-        return list[(int)index] switch
+        return Utils.ResolvePromoted(list[(int)index], promotedLists) switch
         {
             IList<object?> element => element.Count,
             string s => s.Length,
@@ -553,12 +669,17 @@ internal static class Decoder
     /// <param name="value">The value associated with the key.</param>
     /// <param name="options">The decoding options that affect how the key-value pair is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
+    /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
+    ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
+    /// <param name="promotedLists">Optional map of dense lists promoted to origin-backed sparse lists.</param>
     /// <returns>The resulting object after parsing the key-value pair.</returns>
     internal static object? ParseKeys(
         string? givenKey,
         object? value,
         DecodeOptions options,
-        bool valuesParsed
+        bool valuesParsed,
+        bool sparseSingle = false,
+        Dictionary<List<object?>, SparseList>? promotedLists = null
     )
     {
         if (string.IsNullOrEmpty(givenKey))
@@ -571,7 +692,7 @@ internal static class Decoder
             options.StrictDepth
         );
 
-        return ParseObject(segments, value, options, valuesParsed);
+        return ParseObject(segments, value, options, valuesParsed, sparseSingle, promotedLists);
     }
 
     /// <summary>
