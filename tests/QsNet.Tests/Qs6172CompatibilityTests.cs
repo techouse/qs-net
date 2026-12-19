@@ -897,4 +897,81 @@ public class Qs6172CompatibilityTests
     }
 
     #endregion
+
+    #region decode: a key sent both plain and with [] (upstream 33059e1)
+
+    // Upstream 33059e1 (after 6.17.2); expected values are Node qs 6.17.2's. Cases that need options added
+    // after 6.17.2, Symbol keys or JavaScript prototype keys are not ported.
+
+    public static TheoryData<string, DecodeOptions, string> PlainAndBracketSpellings =>
+        new()
+        {
+            { "a[]=x&a[]=z&a=y", new DecodeOptions(), "{\"a\":[\"x\",\"z\",\"y\"]}" },
+            { "a[]=x&a=y", new DecodeOptions { Depth = 0 }, "{\"a[]\":\"x\",\"a\":\"y\"}" },
+            { "a[]&a=x", new DecodeOptions { AllowEmptyLists = true }, "{\"a\":[\"x\"]}" },
+            { "a[0]=x&a[0][]=y", new DecodeOptions(), "{\"a\":[\"x\",[\"y\"]]}" },
+            { "a[]=x&a[][]=y", new DecodeOptions(), "{\"a\":[\"x\",\"y\"]}" },
+            { "a[][b]=x&a[][b][]=y", new DecodeOptions(), "{\"a\":[{\"b\":[\"x\",\"y\"]}]}" },
+            { "a[]x=v0&a[1]=v1&a[]x[]=v2", new DecodeOptions(), "{\"a\":[\"v0\",\"v1\",\"v2\"]}" },
+            { "a[]=x&a=y&a[b]=z", new DecodeOptions(), "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"b\":\"z\"}}" },
+            {
+                "a[]=x&a=y&a.b=z",
+                new DecodeOptions { AllowDots = true },
+                "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"b\":\"z\"}}"
+            },
+            {
+                "a=x,y&a=z&a[]=w",
+                new DecodeOptions { Comma = true, ListLimit = 1 },
+                "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\",\"3\":\"w\"}}"
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(PlainAndBracketSpellings))]
+    public void PlainAndBracketSpellingsOfOneKeyCombineLikeNode(
+        string query,
+        DecodeOptions options,
+        string expectedJson
+    )
+    {
+        CompatJson.ToJson(Qs.Decode(query, options)).Should().Be(expectedJson);
+    }
+
+    [Fact]
+    public void AKeyTheDecoderRenamesJoinsTheOtherSpellings()
+    {
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+            {
+                var decoded = Utils.Decode(value, charset);
+                return kind == DecodeKind.Key && decoded == "a[]" ? "b" : decoded;
+            }
+        };
+
+        CompatJson.ToJson(Qs.Decode("a[]=1&b=2&b[]=3", options)).Should().Be("{\"b\":[\"1\",\"2\",\"3\"]}");
+    }
+
+    [Fact]
+    public void StrictDepthStillThrowsForAnotherKeyAfterBothSpellings()
+    {
+        var act = () => Qs.Decode("a[]=x&a=y&b[c][d]=1", new DecodeOptions { Depth = 1, StrictDepth = true });
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public void AListTheDecoderReturnsTwiceIsNotMutated()
+    {
+        var shared = new List<object?> { "s" };
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, _, kind) => kind == DecodeKind.Value && value == "S" ? shared : value
+        };
+
+        CompatJson.ToJson(Qs.Decode("a=S&a[]=x&a=S", options)).Should().Be("{\"a\":[\"s\",\"s\",\"x\"]}");
+        shared.Should().Equal("s");
+    }
+
+    #endregion
 }
