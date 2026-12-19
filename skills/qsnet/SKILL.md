@@ -398,8 +398,9 @@ Use these options with `Qs.Decode(query, new DecodeOptions { ... })`:
   `Encoding.GetEncoding("iso-8859-1")` where `Encoding.Latin1` is unavailable;
   use `CharsetSentinel = true` when a form may include `utf8=...` to signal the
   real charset.
-- HTML numeric entities: `InterpretNumericEntities = true`, usually with
-  ISO-8859-1 or charset sentinel handling.
+- HTML numeric entities: `InterpretNumericEntities = true`, which applies only
+  when the effective charset is ISO-8859-1 (set directly or detected by the
+  charset sentinel).
 - Custom scalar decoding: use `DecoderWithKind` when key/value behavior differs;
   key decoding must return `string` or `null`.
 - Untrusted input: keep `Depth`, `ParameterLimit`, and `ListLimit` bounded; use

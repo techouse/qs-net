@@ -182,8 +182,10 @@ Qs.Decode(
 // => { "a": "☺" }
 ```
 
-Only decimal references are interpreted (`&#x41;` stays literal), code points above `U+FFFF` become surrogate pairs,
-each value of a comma-split list is interpreted on its own, and a reference above `U+10FFFF` stays literal.
+References are only interpreted when the effective charset is ISO-8859-1 (set directly or detected by `CharsetSentinel`);
+with UTF-8 they stay literal. Only decimal references are interpreted (`&#x41;` stays literal), code points above
+`U+FFFF` become surrogate pairs, each value of a comma-split list is interpreted on its own, and a reference above
+`U+10FFFF` or a lone surrogate half becomes `U+FFFD` (Decision A).
 
 ### Lists
 

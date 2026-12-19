@@ -84,7 +84,7 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 // => "a=b,c"
 ```
 
-**Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,`, so `["c,d", "e"]` is `a=c%2Cd,e` (older QsNet versions wrote `%2C` between items). You can also set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
+**Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,`, so with encoding on `["c,d", "e"]` is `a=c%2Cd,e` (older QsNet versions wrote `%2C` between items); with `Encode = false`, as in the examples above, it is `a=c,d,e`. You can also set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
 
 ### Compatibility notes
 
