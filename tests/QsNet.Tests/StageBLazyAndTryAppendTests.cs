@@ -214,7 +214,8 @@ public class StageBLazyAndTryAppendTests
         ReferenceEquals(res4["a"], res4["c"]).Should().BeTrue();
         CompatJson.ToJson(res4).Should().Be("{\"a\":[\"only\",\"x\",\"y\"],\"c\":[\"only\",\"x\",\"y\"]}");
 
-        // Same one-shot S appearing twice inside one folded group plus external alias b=S.
+        // Same one-shot S appearing twice as plain `a` plus `a[]` and external alias `b=S`:
+        // plain duplicate detaches `a` from `b` (matching List<object?> on main), with single enumeration.
         var seq5 = new OneShotSequence("only");
         var opts5 = new DecodeOptions
         {
@@ -222,8 +223,8 @@ public class StageBLazyAndTryAppendTests
         };
         var res5 = Qs.Decode("a=S&a[]=b&a=S&b=S", opts5);
         seq5.Enumerations.Should().Be(1);
-        ReferenceEquals(res5["a"], res5["b"]).Should().BeTrue();
-        CompatJson.ToJson(res5).Should().Be("{\"a\":[\"only\",\"b\",\"only\"],\"b\":[\"only\",\"b\",\"only\"]}");
+        ReferenceEquals(res5["a"], res5["b"]).Should().BeFalse();
+        CompatJson.ToJson(res5).Should().Be("{\"a\":[\"only\",\"b\",\"only\"],\"b\":[\"only\"]}");
 
         // Bracket-first folding a[]=S&a=x&b=S shares the inner copy without mutating it.
         var seq6 = new OneShotSequence("only");
@@ -325,16 +326,49 @@ public class StageBLazyAndTryAppendTests
         ReferenceEquals(bInner[0], res3["c"]).Should().BeTrue();
         ReferenceEquals(res3["c"], inner).Should().BeFalse();
 
-        // Plain duplicate followed by bracket fold: a=S&a=x&a[]=y&b=S preserves DEC-12 shared growth.
-        var seq4 = new OneShotSequence("only");
-        var opts4 = new DecodeOptions
+        // Plain duplicate followed by bracket fold: a=S&a=x&a[]=y&b=S keeps plain-duplicate isolation on `b`
+        // for both direct List<object?> (matching main & frozen) and OneShotSequence (1 enumeration).
+        foreach (var comma in new[] { false, true })
         {
-            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq4 : v
-        };
-        var res4 = Qs.Decode("a=S&a=x&a[]=y&b=S", opts4);
-        seq4.Enumerations.Should().Be(1);
-        ReferenceEquals(res4["a"], res4["b"]).Should().BeTrue();
-        CompatJson.ToJson(res4).Should().Be("{\"a\":[\"only\",\"x\",\"y\"],\"b\":[\"only\",\"x\",\"y\"]}");
+            var seq4 = new OneShotSequence("only");
+            var res4 = Qs.Decode(
+                "a=S&a=x&a[]=y&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq4 : v
+                }
+            );
+            seq4.Enumerations.Should().Be(1);
+            ReferenceEquals(res4["a"], res4["b"]).Should().BeFalse();
+            CompatJson.ToJson(res4).Should().Be("{\"a\":[\"only\",\"x\",\"y\"],\"b\":[\"only\"]}");
+
+            var list4 = new List<object?> { "only" };
+            var listRes4 = Qs.Decode(
+                "a=S&a=z&a[]=x&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? list4 : v
+                }
+            );
+            ReferenceEquals(listRes4["a"], listRes4["b"]).Should().BeFalse();
+            CompatJson.ToJson(listRes4).Should().Be("{\"a\":[\"only\",\"z\",\"x\"],\"b\":[\"only\"]}");
+
+            var list4Lim2 = new List<object?> { "only" };
+            var listRes4Lim2 = Qs.Decode(
+                "a=S&a=z&a[]=x&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    ListLimit = 2,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? list4Lim2 : v
+                }
+            );
+            CompatJson.ToJson(listRes4Lim2)
+                .Should()
+                .Be("{\"a\":{\"0\":\"only\",\"1\":\"z\",\"2\":\"x\"},\"b\":[\"only\"]}");
+        }
     }
 
     [Fact]
@@ -831,6 +865,103 @@ public class StageBLazyAndTryAppendTests
             }
         );
         CompatJson.ToJson(wrappedLyingRes).Should().Be("{\"a\":{\"0\":\"m\",\"1\":\"n\"}}");
+
+        // ReadOnlyCollection wrapping a single-pass custom backing is read once for in-limit a=S and a=S&a[]=x.
+        foreach (var strict in new[] { false, true })
+        {
+            var singlePassBacking = new CustomCountBacking(declaredCount: 1, throwOnSecondEnumeration: true, "only");
+            var singlePassView = new ReadOnlyCollection<object?>(singlePassBacking);
+            var singlePassRes = Qs.Decode(
+                "a=S",
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ListLimit = 3,
+                    ThrowOnLimitExceeded = strict,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? singlePassView : v
+                }
+            );
+            singlePassBacking.Enumerations.Should().Be(1);
+            CompatJson.ToJson(singlePassRes).Should().Be("{\"a\":[\"only\"]}");
+
+            var foldBacking = new CustomCountBacking(declaredCount: 1, throwOnSecondEnumeration: true, "only");
+            var foldView = new ReadOnlyCollection<object?>(foldBacking);
+            var foldRes = Qs.Decode(
+                "a=S&a[]=x",
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ListLimit = 3,
+                    ThrowOnLimitExceeded = strict,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? foldView : v
+                }
+            );
+            foldBacking.Enumerations.Should().Be(1);
+            CompatJson.ToJson(foldRes).Should().Be("{\"a\":[\"only\",\"x\"]}");
+        }
+
+        // Strict validation uses real element count (not over-reported Count=9) for wrapped and direct backings.
+        foreach (var comma in new[] { false, true })
+            foreach (var query in new[] { "a=S&a=x", "a=S&a=x,y" })
+            {
+                var overReporting = new CustomCountBacking(declaredCount: 9, throwOnSecondEnumeration: false, "only");
+                var overView = new ReadOnlyCollection<object?>(overReporting);
+                var overRes = Qs.Decode(
+                    query,
+                    new DecodeOptions
+                    {
+                        Comma = comma,
+                        ListLimit = 3,
+                        ThrowOnLimitExceeded = true,
+                        DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? overView : v
+                    }
+                );
+                var expected = query == "a=S&a=x"
+                    ? "{\"a\":[\"only\",\"x\"]}"
+                    : comma
+                        ? "{\"a\":[\"only\",\"x\",\"y\"]}"
+                        : "{\"a\":[\"only\",\"x,y\"]}";
+                CompatJson.ToJson(overRes).Should().Be(expected);
+            }
+
+        // In-place mutation of a trusted ReadOnlyCollection backing (same Count) and nested wrappers stay live.
+        var elemData = new List<object?> { "init" };
+        var nestedTrusted = new ReadOnlyCollection<object?>(new Collection<object?>(elemData));
+        var elemMutRes = Qs.Decode(
+            "a=S&b=t",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return nestedTrusted;
+                    if (v == "t") elemData[0] = "changed";
+                    return v;
+                }
+            }
+        );
+        CompatJson.ToJson(elemMutRes).Should().Be("{\"a\":[\"changed\"],\"b\":\"t\"}");
+    }
+
+    private sealed class CustomCountBacking(int declaredCount, bool throwOnSecondEnumeration, params object?[] items)
+        : List<object?>, IList<object?>, ICollection
+    {
+        public int Enumerations { get; private set; }
+        int ICollection.Count => declaredCount;
+        int ICollection<object?>.Count => declaredCount;
+
+        IEnumerator<object?> IEnumerable<object?>.GetEnumerator()
+        {
+            if (++Enumerations > 1 && throwOnSecondEnumeration)
+                throw new InvalidOperationException("CustomCountBacking enumerated more than once");
+            foreach (var item in items)
+                yield return item;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<object?>)this).GetEnumerator();
     }
 
     [Fact]
@@ -926,6 +1057,23 @@ public class StageBLazyAndTryAppendTests
             CompatJson.ToJson(pairRes)
                 .Should()
                 .Be("{\"a\":{\"0\":\"p\",\"1\":\"q\",\"2\":\"x\",\"3\":\"y\"},\"b\":[\"p\",\"q\",\"x\",\"y\"]}");
+
+            // When `a[]` already overflows at ListLimit = 2 (3 bracket tokens), `b=S` stays completely unmutated
+            // (no partial growth of "x" before promotion on "y").
+            var seqPreOverflow2 = new OneShotSequence("only");
+            var preOverflow2Res = Qs.Decode(
+                "a=S&a[]=x&a[]=y&a[]=z&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    ListLimit = 2,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqPreOverflow2 : v
+                }
+            );
+            seqPreOverflow2.Enumerations.Should().Be(1);
+            CompatJson.ToJson(preOverflow2Res)
+                .Should()
+                .Be("{\"a\":{\"0\":\"only\",\"1\":\"x\",\"2\":\"y\",\"3\":\"z\"},\"b\":[\"only\"]}");
 
             // When plain `a` already overflowed (`a=S&a=z`), `b=S` stays unmutated.
             var seqPlainOverflow = new OneShotSequence("only");
