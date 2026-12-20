@@ -101,10 +101,15 @@ public class StageBLazyAndTryAppendTests
     }
 
     /// <summary>
-    ///     Custom non-generic IList whose Count (1) underreports its actual 2 yielded elements.
+    ///     Custom non-generic IList whose Count (1) underreports its actual yielded elements,
+    ///     optionally throwing on a second enumeration.
     /// </summary>
-    private sealed class InconsistentTypedList(params object?[] items) : IList
+    private sealed class InconsistentTypedList(bool throwOnSecondEnumeration, params object?[] items) : IList
     {
+        public InconsistentTypedList(params object?[] items) : this(false, items)
+        {
+        }
+
         public int Enumerations { get; private set; }
         public int Count => 1;
         public bool IsFixedSize => true;
@@ -129,10 +134,30 @@ public class StageBLazyAndTryAppendTests
 
         public IEnumerator GetEnumerator()
         {
+            if (++Enumerations > 1 && throwOnSecondEnumeration)
+                throw new InvalidOperationException("InconsistentTypedList enumerated more than once");
+            foreach (var item in items)
+                yield return item;
+        }
+    }
+
+    /// <summary>
+    ///     Subclass of List&lt;object?&gt; overriding ICollection.Count and reimplementing enumeration.
+    /// </summary>
+    private sealed class LyingListSubclass(params object?[] items)
+        : List<object?>, ICollection, IEnumerable<object?>
+    {
+        public int Enumerations { get; private set; }
+        int ICollection.Count => 1;
+
+        IEnumerator<object?> IEnumerable<object?>.GetEnumerator()
+        {
             Enumerations++;
             foreach (var item in items)
                 yield return item;
         }
+
+        IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<object?>)this).GetEnumerator();
     }
 
     [Fact]
@@ -228,7 +253,7 @@ public class StageBLazyAndTryAppendTests
         CompatJson.ToJson(res7).Should().Be("{\"a\":[[\"deep\"],\"x\"],\"c\":[\"deep\"]}");
         ReferenceEquals(res7["a"].Should().BeOfType<List<object?>>().Subject[0], res7["c"]).Should().BeTrue();
 
-        // Soft & strict ListLimit = 1 overflow on folded alias: a overflows without mutating b's copy.
+        // Soft & strict ListLimit = 1 overflow on folded alias: preserves main's growth visibility on b (DEC-12 Option A).
         var seqOverflowSoft = new OneShotSequence("only");
         var resOverflowSoft = Qs.Decode(
             "a=S&a[]=x&b=S",
@@ -239,7 +264,7 @@ public class StageBLazyAndTryAppendTests
             }
         );
         seqOverflowSoft.Enumerations.Should().Be(1);
-        CompatJson.ToJson(resOverflowSoft).Should().Be("{\"a\":{\"0\":\"only\",\"1\":\"x\"},\"b\":[\"only\"]}");
+        CompatJson.ToJson(resOverflowSoft).Should().Be("{\"a\":{\"0\":\"only\",\"1\":\"x\"},\"b\":[\"only\",\"x\"]}");
 
         var seqOverflowStrict = new OneShotSequence("only");
         var overflowStrictAct = () => Qs.Decode(
@@ -530,6 +555,106 @@ public class StageBLazyAndTryAppendTests
         );
         leftDual.Enumerations.Should().Be(1);
         CompatJson.ToJson(leftDualRes).Should().Be("{\"a\":{\"0\":\"one\",\"1\":\"two\",\"2\":\"x\",\"3\":\"y\"}}");
+
+        // Comma-mode folded replay with throwing single-pass custom IList & List<object?> subclass reads once.
+        var onePassListSoft = new InconsistentTypedList(throwOnSecondEnumeration: true, "m", "n");
+        var commaFoldSoft = Qs.Decode(
+            "a=S&a[]=x",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? onePassListSoft : v
+            }
+        );
+        onePassListSoft.Enumerations.Should().Be(1);
+        CompatJson.ToJson(commaFoldSoft).Should().Be("{\"a\":[\"m\",\"n\",\"x\"]}");
+
+        var onePassListStrict = new InconsistentTypedList(throwOnSecondEnumeration: true, "m", "n");
+        var commaFoldStrict = Qs.Decode(
+            "a=S&a[]=x",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 3,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? onePassListStrict : v
+            }
+        );
+        onePassListStrict.Enumerations.Should().Be(1);
+        CompatJson.ToJson(commaFoldStrict).Should().Be("{\"a\":[\"m\",\"n\",\"x\"]}");
+
+        var lyingSub = new LyingListSubclass("m", "n");
+        var commaSub = Qs.Decode(
+            "a=S&a[]=x",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? lyingSub : v
+            }
+        );
+        lyingSub.Enumerations.Should().Be(1);
+        CompatJson.ToJson(commaSub).Should().Be("{\"a\":[\"m\",\"n\",\"x\"]}");
+
+        // Comma-mode ReadOnlyCollection<object?> preserves later mutations, shared aliases, and folded growth.
+        var backing = new List<object?> { "init" };
+        var readOnlyView = backing.AsReadOnly();
+        var commaLive = Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return readOnlyView;
+                    if (v == "t") backing.Add("later");
+                    return v;
+                }
+            }
+        );
+        ReferenceEquals(commaLive["a"], commaLive["c"]).Should().BeTrue();
+        CompatJson.ToJson(commaLive).Should().Be("{\"a\":[\"init\",\"later\"],\"b\":\"t\",\"c\":[\"init\",\"later\"]}");
+
+        var backing2 = new List<object?> { "init" };
+        var readOnlyView2 = backing2.AsReadOnly();
+        var commaAlias = Qs.Decode(
+            "a=S&b=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? readOnlyView2 : v
+            }
+        );
+        ReferenceEquals(commaAlias["a"], commaAlias["b"]).Should().BeTrue();
+
+        var backing3 = new List<object?> { "init" };
+        var readOnlyView3 = backing3.AsReadOnly();
+        var commaFoldedAlias = Qs.Decode(
+            "a=S&a[]=x&b=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? readOnlyView3 : v
+            }
+        );
+        ReferenceEquals(commaFoldedAlias["a"], commaFoldedAlias["b"]).Should().BeTrue();
+        CompatJson.ToJson(commaFoldedAlias).Should().Be("{\"a\":[\"init\",\"x\"],\"b\":[\"init\",\"x\"]}");
+
+        // Comma-mode soft promotion of a 1-item ReadOnlyCollection alias still matches main: a overflows, b grows as list.
+        var backing4 = new List<object?> { "init" };
+        var readOnlyView4 = backing4.AsReadOnly();
+        var commaSoftPromo = Qs.Decode(
+            "a=S&a[]=x&b=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? readOnlyView4 : v
+            }
+        );
+        CompatJson.ToJson(commaSoftPromo).Should().Be("{\"a\":{\"0\":\"init\",\"1\":\"x\"},\"b\":[\"init\",\"x\"]}");
     }
 
     [Fact]
