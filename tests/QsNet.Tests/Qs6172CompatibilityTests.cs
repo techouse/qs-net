@@ -1192,5 +1192,148 @@ public class Qs6172CompatibilityTests
         borrowedOverflow["1"].Should().Be("2");
     }
 
+    private sealed class SingleUseEnumerable(params object?[] items) : IEnumerable<object?>
+    {
+        private bool _consumed;
+
+        public IEnumerator<object?> GetEnumerator()
+        {
+            if (_consumed)
+                throw new InvalidOperationException("Enumerable can only be enumerated once.");
+            _consumed = true;
+            foreach (var item in items)
+                yield return item;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class CountingEnumerable(params object?[] items) : IEnumerable<object?>
+    {
+        public int Enumerations { get; set; }
+
+        public IEnumerator<object?> GetEnumerator()
+        {
+            Enumerations++;
+            foreach (var item in items)
+                yield return item;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void FoldedBracketSpellingsSnapshotLazyEnumerablesOnceWithoutLosingElements()
+    {
+        static IEnumerable<object?> CapturedOnce(IEnumerator<object?> it)
+        {
+            while (it.MoveNext())
+                yield return it.Current;
+        }
+
+        // Later-token and first-token captured-enumerator iterators keep their elements.
+        var it1 = ((IEnumerable<object?>)["x"]).GetEnumerator();
+        CompatJson.ToJson(
+            Qs.Decode(
+                "a=t&a[]=b&a=S",
+                new DecodeOptions
+                {
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? CapturedOnce(it1) : v
+                }
+            )
+        ).Should().Be("{\"a\":[\"t\",\"b\",\"x\"]}");
+
+        var it2 = ((IEnumerable<object?>)["x"]).GetEnumerator();
+        CompatJson.ToJson(
+            Qs.Decode(
+                "a=S&a[]=b&a=t",
+                new DecodeOptions
+                {
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? CapturedOnce(it2) : v
+                }
+            )
+        ).Should().Be("{\"a\":[\"x\",\"b\",\"t\"]}");
+
+        // Single-use IEnumerable throwing on second enumeration succeeds across first, later, and fold-only paths.
+        var singleUseOpts = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? new SingleUseEnumerable("x") : v
+        };
+        CompatJson.ToJson(Qs.Decode("a=t&a[]=b&a=S", singleUseOpts)).Should().Be("{\"a\":[\"t\",\"b\",\"x\"]}");
+        CompatJson.ToJson(Qs.Decode("a=S&a[]=b&a=t", singleUseOpts)).Should().Be("{\"a\":[\"x\",\"b\",\"t\"]}");
+        CompatJson.ToJson(Qs.Decode("a=S&a=t&a[]=b", singleUseOpts)).Should().Be("{\"a\":[\"x\",\"t\",\"b\"]}");
+        CompatJson.ToJson(Qs.Decode("a=S&a[]=b", singleUseOpts)).Should().Be("{\"a\":[\"x\",\"b\"]}");
+        CompatJson.ToJson(Qs.Decode("a[]=b&a=S", singleUseOpts)).Should().Be("{\"a\":[\"b\",\"x\"]}");
+        CompatJson.ToJson(Qs.Decode("a[]=S&a=t", singleUseOpts)).Should().Be("{\"a\":[[\"x\"],\"t\"]}");
+        CompatJson.ToJson(Qs.Decode("a=S&b[]=b&a=t", singleUseOpts)).Should()
+            .Be("{\"a\":[\"x\",\"t\"],\"b\":[\"b\"]}");
+        CompatJson.ToJson(Qs.Decode("b=S&a=1&a[]=2&a=3", singleUseOpts)).Should()
+            .Be("{\"b\":[\"x\"],\"a\":[\"1\",\"2\",\"3\"]}");
+
+        // Repeatable lazy enumerable is enumerated at most once per combined token and once on output copy when uncombined.
+        var counted = new CountingEnumerable("x");
+        var countedOpts = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? counted : v
+        };
+        CompatJson.ToJson(Qs.Decode("a=S&a[]=b&a=t", countedOpts)).Should().Be("{\"a\":[\"x\",\"b\",\"t\"]}");
+        counted.Enumerations.Should().Be(1);
+
+        counted.Enumerations = 0;
+        CompatJson.ToJson(Qs.Decode("a=S&a=t&a[]=b", countedOpts)).Should().Be("{\"a\":[\"x\",\"t\",\"b\"]}");
+        counted.Enumerations.Should().Be(1);
+
+        counted.Enumerations = 0;
+        CompatJson.ToJson(Qs.Decode("a=t&a[]=b&a=S", countedOpts)).Should().Be("{\"a\":[\"t\",\"b\",\"x\"]}");
+        counted.Enumerations.Should().Be(1);
+
+        counted.Enumerations = 0;
+        CompatJson.ToJson(Qs.Decode("a=S&a[]=b&a=S", countedOpts)).Should().Be("{\"a\":[\"x\",\"b\",\"x\"]}");
+        counted.Enumerations.Should().Be(2);
+
+        counted.Enumerations = 0;
+        var uncombined = Qs.Decode("b=S&a=1&a[]=2&a=3", countedOpts);
+        CompatJson.ToJson(uncombined["a"]).Should().Be("[\"1\",\"2\",\"3\"]");
+        CompatJson.ToJson(uncombined["b"]).Should().Be("[\"x\"]");
+        uncombined["b"].Should().NotBeSameAs(counted);
+        counted.Enumerations.Should().Be(1);
+
+        // Non-folding overflow map + `[]` merge with opaque objects stays on the merge path.
+        var d1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var d2 = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+        var overflowMergeOpts = new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 2,
+            DecoderWithKind = (v, _, k) =>
+                k == DecodeKind.Value ? v switch { "D1" => d1, "D2" => d2, _ => v } : v
+        };
+        var overflowMerged = Qs.Decode("a=D1,x,y&a[3]=z&a[]=D2", overflowMergeOpts);
+        var overflowMap = overflowMerged["a"].Should().BeOfType<Dictionary<string, object?>>().Subject;
+        overflowMap["0"].Should().BeOfType<List<object?>>().Which.Should().Equal(d1, d2);
+        overflowMap["1"].Should().Be("x");
+        overflowMap["2"].Should().Be("y");
+        overflowMap["3"].Should().Be("z");
+
+        // Non-folding control with parseLists=false and duplicates=Last.
+        var noListsOpts = new DecodeOptions
+        {
+            ParseLists = false,
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? new SingleUseEnumerable("x") : v
+        };
+        CompatJson.ToJson(Qs.Decode("a=S&a=t", noListsOpts)).Should().Be("{\"a\":[\"x\",\"t\"]}");
+        CompatJson.ToJson(Qs.Decode("a=t&a=S", noListsOpts)).Should().Be("{\"a\":[\"t\",\"x\"]}");
+        CompatJson.ToJson(
+            Qs.Decode(
+                "a=S&a=t",
+                new DecodeOptions
+                {
+                    Duplicates = Duplicates.Last,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? new SingleUseEnumerable("x") : v
+                }
+            )
+        ).Should().Be("{\"a\":\"t\"}");
+    }
+
     #endregion
 }

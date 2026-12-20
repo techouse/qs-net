@@ -109,6 +109,48 @@ public class DecodeScalingTests
         ((double)large / small).Should().BeLessThan(7.0, $"{workload} must not allocate quadratically");
     }
 
+    [Theory]
+    [InlineData("b[]=b")]
+    [InlineData("a[]=b")]
+    public void ShouldAllocateLinearlyForRepeatedConstantSizeLazyEnumerables(string prefix)
+    {
+        static IEnumerable<object?> LazyOne()
+        {
+            yield return "x";
+        }
+
+        var options = new DecodeOptions
+        {
+            ParameterLimit = 20_000,
+            ListLimit = 20_000,
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? LazyOne() : v
+        };
+
+        string Build(int n)
+        {
+            var sb = new StringBuilder(prefix.Length + n * 4);
+            sb.Append(prefix);
+            for (var i = 0; i < n; i++)
+                sb.Append("&a=S");
+            return sb.ToString();
+        }
+
+        var smallQuery = Build(2_000);
+        var largeQuery = Build(8_000);
+        Qs.Decode(smallQuery, options); // warm up
+
+        var beforeSmall = GC.GetAllocatedBytesForCurrentThread();
+        Qs.Decode(smallQuery, options);
+        var smallBytes = GC.GetAllocatedBytesForCurrentThread() - beforeSmall;
+
+        var beforeLarge = GC.GetAllocatedBytesForCurrentThread();
+        Qs.Decode(largeQuery, options);
+        var largeBytes = GC.GetAllocatedBytesForCurrentThread() - beforeLarge;
+
+        ((double)largeBytes / smallBytes).Should()
+            .BeLessThan(7.0, $"repeated lazy enumerables with {prefix} must not allocate quadratically");
+    }
+
     // Shapes that leave holes, at indices that grow with the number of pairs, so anything that pays per hole
     // grows about 16x. "Roots" shapes repeat a small sparse list under many keys.
     private static readonly string[] SparseShapeNames =

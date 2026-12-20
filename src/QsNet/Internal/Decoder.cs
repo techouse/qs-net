@@ -178,6 +178,7 @@ internal static class Decoder
         var trackLog = options.Duplicates == Duplicates.Combine && options.ParseLists;
         List<string>? logKeys = trackLog ? [] : null;
         List<object?>? logValues = trackLog ? [] : null;
+        Dictionary<string, int>? lazyFirstLogIndex = null;
         var hasBracketKey = false;
         var hasPair = false;
 
@@ -279,6 +280,7 @@ internal static class Decoder
                 value = new List<object?> { value };
 
             // Logged before soft comma-overflow promotion below, since later duplicates grow an overflow map in place.
+            var logIdx = logValues?.Count ?? -1;
             if (logKeys is not null && logValues is not null)
             {
                 logKeys.Add(key);
@@ -307,7 +309,27 @@ internal static class Decoder
                     case Duplicates.Combine:
                     case Duplicates.First when isBracketArrayKey:
                     case Duplicates.Last when isBracketArrayKey:
-                        obj[key] = CombineDuplicate(key, existingVal, value, options, ref ownedContainers);
+                        var current = existingVal;
+                        if (IsLazyEnumerable(current))
+                        {
+                            current = SnapshotLazyEnumerable(current);
+                            if (lazyFirstLogIndex is not null && lazyFirstLogIndex.TryGetValue(key, out var firstIdx))
+                            {
+                                lazyFirstLogIndex.Remove(key);
+                                if (logValues is not null)
+                                    logValues[firstIdx] = current;
+                            }
+                        }
+
+                        var incoming = value;
+                        if (IsLazyEnumerable(incoming))
+                        {
+                            incoming = SnapshotLazyEnumerable(incoming);
+                            if (logValues is not null)
+                                logValues[logIdx] = incoming;
+                        }
+
+                        obj[key] = CombineDuplicate(key, current, incoming, options, ref ownedContainers);
                         break;
                     case Duplicates.Last:
                         obj[key] = value;
@@ -319,7 +341,11 @@ internal static class Decoder
                         break;
                 }
             else
+            {
                 obj[key] = value;
+                if (logValues is not null && IsLazyEnumerable(value))
+                    (lazyFirstLogIndex ??= new Dictionary<string, int>(StringComparer.Ordinal))[key] = logIdx;
+            }
         }
 
         if (hasPair && logKeys is not null && logValues is not null)
@@ -366,14 +392,30 @@ internal static class Decoder
         return copy;
     }
 
+    private static bool IsLazyEnumerable(object? value) =>
+        value is IEnumerable<object?> and not (ICollection or IReadOnlyCollection<object?>);
+
+    private static object? SnapshotLazyEnumerable(object? value)
+    {
+        if (!IsLazyEnumerable(value))
+            return value;
+
+        var items = new List<object?>();
+        foreach (var item in (IEnumerable<object?>)value!)
+            items.Add(item);
+        return items;
+    }
+
     private static object CombineDuplicateValue(object? existing, object? value, bool own, DecodeOptions options)
     {
-        if (own && existing is List<object?> list && TryAppend(list, value, options.ListLimit))
+        var left = own ? existing : SnapshotLazyEnumerable(existing);
+        var right = SnapshotLazyEnumerable(value);
+        if (own && left is List<object?> list && TryAppend(list, right, options.ListLimit))
             return list;
 
         // `CombineWithLimit` mutates a mutable overflow target in place, so copy one that was not created here.
-        var target = own ? existing : CopyUnownedOverflow(existing);
-        return Utils.CombineWithLimit(target, value, options);
+        var target = own ? left : CopyUnownedOverflow(left);
+        return Utils.CombineWithLimit(target, right, options);
     }
 
     /// <summary>
