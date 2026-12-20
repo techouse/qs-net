@@ -418,7 +418,8 @@ internal static class Decoder
     private readonly record struct TrustedListInfo(
         bool InheritsBclContract,
         PropertyInfo? ItemsProperty,
-        FieldInfo? InnerListField
+        FieldInfo? InnerListField,
+        bool WrappedOnly = false
     );
 
     private static readonly ConcurrentDictionary<Type, TrustedListInfo> TrustedListTypeCache = new();
@@ -428,18 +429,64 @@ internal static class Decoder
         if (type == typeof(ArrayList) || type == typeof(StringCollection))
             return new TrustedListInfo(true, null, null);
 
-        // Standard BCL ArrayList wrappers (ReadOnly, FixedSize, Synchronized, Adapter, Range) live as
-        // nested types of ArrayList and store their backing IList in `_list` or `_baseList`.
-        if (type.DeclaringType == typeof(ArrayList))
+        if (type.IsSealed
+            && type.Namespace == "System.Collections.Immutable"
+            && type.Assembly.GetName().Name == "System.Collections.Immutable")
+            return new TrustedListInfo(true, null, null);
+
+        if (type == typeof(SortedList))
+            return new TrustedListInfo(true, null, null, WrappedOnly: true);
+
+        const BindingFlags nonPublicInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+
+        // Standard BCL ArrayList and SortedList wrappers/views live as nested types of their owner.
+        if (type.DeclaringType == typeof(ArrayList) || type.DeclaringType == typeof(SortedList))
         {
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            var field = type.GetField("_list", flags) ?? type.GetField("_baseList", flags);
+            var field = type.GetField("_list", nonPublicInstance)
+                        ?? type.GetField("_baseList", nonPublicInstance)
+                        ?? type.GetField("sortedList", nonPublicInstance)
+                        ?? type.GetField("_sortedList", nonPublicInstance);
             if (field is not null)
                 return new TrustedListInfo(true, null, field);
         }
 
-        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ArraySegment<>))
-            return new TrustedListInfo(true, null, null);
+        if (type.DeclaringType == typeof(OrderedDictionary))
+        {
+            var field = type.GetField("_objects", nonPublicInstance);
+            if (field is not null)
+                return new TrustedListInfo(true, null, field);
+        }
+
+        if (type.DeclaringType is { IsGenericType: true } declaring)
+        {
+            var declaringDef = declaring.GetGenericTypeDefinition();
+            if (declaringDef == typeof(SortedList<,>))
+            {
+                var field = type.GetField("_dict", nonPublicInstance);
+                if (field is not null)
+                    return new TrustedListInfo(true, null, field);
+            }
+
+            if (declaring.Assembly == typeof(SortedList<,>).Assembly
+                && declaringDef.FullName == "System.Collections.Generic.OrderedDictionary`2")
+            {
+                var field = type.GetField("_dictionary", nonPublicInstance);
+                if (field is not null)
+                    return new TrustedListInfo(true, null, field);
+            }
+        }
+
+        if (type.IsGenericType)
+        {
+            var topDef = type.GetGenericTypeDefinition();
+            if (topDef == typeof(ArraySegment<>))
+                return new TrustedListInfo(true, null, null);
+
+            if (topDef == typeof(SortedList<,>)
+                || (type.Assembly == typeof(SortedList<,>).Assembly
+                    && topDef.FullName == "System.Collections.Generic.OrderedDictionary`2"))
+                return new TrustedListInfo(true, null, null, WrappedOnly: true);
+        }
 
         for (var cur = type; cur is not null && cur != typeof(object); cur = cur.BaseType)
         {
@@ -456,7 +503,7 @@ internal static class Decoder
                 return default;
 
             var itemsProp = isWrapper
-                ? cur.GetProperty("Items", BindingFlags.Instance | BindingFlags.NonPublic)
+                ? cur.GetProperty("Items", nonPublicInstance)
                 : null;
             return new TrustedListInfo(true, itemsProp, null);
         }
@@ -505,7 +552,7 @@ internal static class Decoder
                 return true;
 
             var info = TrustedListTypeCache.GetOrAdd(type, InspectListType);
-            if (!info.InheritsBclContract)
+            if (!info.InheritsBclContract || (info.WrappedOnly && !isWrapped))
                 return false;
 
             object? inner;

@@ -1,7 +1,10 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Linq;
 using FluentAssertions;
 using QsNet.Enums;
@@ -1378,6 +1381,186 @@ public class StageBLazyAndTryAppendTests
         CompatJson.ToJson(obsRes)
             .Should()
             .Be("{\"a\":[\"changed\",\"later\"],\"b\":\"t\",\"c\":[\"changed\",\"later\"]}");
+
+        // Live BCL views matrix: SortedList (key/value & synchronized), generic SortedList<K,V> wrapped & direct,
+        // non-generic & generic OrderedDictionary views, StringCollection, BindingList<T>, and ImmutableList.Builder.
+        (string Expected, Func<(object View, Action Mutate)> Factory)[] liveViews =
+        [
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var sl = new SortedList { { "only", "only" } };
+                return (sl.GetValueList(), () => { sl["only"] = "changed"; sl.Add("two", "later"); });
+            }),
+            ("[\"only\",\"two\"]", () =>
+            {
+                var sl = new SortedList { { "only", "only" } };
+                return (sl.GetKeyList(), () => { sl["only"] = "changed"; sl.Add("two", "later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var sl = SortedList.Synchronized(new SortedList { { "only", "only" } });
+                return (sl.GetValueList(), () => { sl["only"] = "changed"; sl.Add("two", "later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var gsl = new SortedList<string, string> { { "only", "only" } };
+                return (new ReadOnlyCollection<string>(gsl.Values), () => { gsl["only"] = "changed"; gsl.Add("two", "later"); });
+            }),
+            ("[\"only\",\"two\"]", () =>
+            {
+                var gsl = new SortedList<string, string> { { "only", "only" } };
+                return (new ReadOnlyCollection<string>(gsl.Keys), () => { gsl["only"] = "changed"; gsl.Add("two", "later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var od = new OrderedDictionary { { "only", "only" } };
+                return (od.Values, () => { od["only"] = "changed"; od.Add("two", "later"); });
+            }),
+            ("[\"only\",\"two\"]", () =>
+            {
+                var od = new OrderedDictionary { { "only", "only" } };
+                return (od.Keys, () => { od["only"] = "changed"; od.Add("two", "later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var god = new OrderedDictionary<string, string> { { "only", "only" } };
+                return (god.Values, () => { god["only"] = "changed"; god.Add("two", "later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var god = new OrderedDictionary<string, string> { { "only", "only" } };
+                return (new ReadOnlyCollection<string>(god.Values), () => { god["only"] = "changed"; god.Add("two", "later"); });
+            }),
+            ("[\"only\",\"two\"]", () =>
+            {
+                var god = new OrderedDictionary<string, string> { { "only", "only" } };
+                return (god.Keys, () => { god["only"] = "changed"; god.Add("two", "later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var sc = new StringCollection { "only" };
+                return (sc, () => { sc[0] = "changed"; sc.Add("later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var bl = new BindingList<object?> { "only" };
+                return (bl, () => { bl[0] = "changed"; bl.Add("later"); });
+            }),
+            ("[\"changed\",\"later\"]", () =>
+            {
+                var ib = ImmutableList.CreateBuilder<object?>();
+                ib.Add("only");
+                return (ib, () => { ib[0] = "changed"; ib.Add("later"); });
+            })
+        ];
+
+        foreach (var (expected, factory) in liveViews)
+        {
+            foreach (var comma in new[] { false, true })
+            {
+                var (view20, mutate20) = factory();
+                var res20 = Qs.Decode(
+                    "a=S&b=t&c=S",
+                    new DecodeOptions
+                    {
+                        Comma = comma,
+                        DecoderWithKind = (v, _, k) =>
+                        {
+                            if (k != DecodeKind.Value) return v;
+                            if (v == "S") return view20;
+                            if (v == "t") mutate20();
+                            return v;
+                        }
+                    }
+                );
+                ReferenceEquals(res20["a"], res20["c"]).Should().BeTrue();
+                CompatJson.ToJson(res20).Should().Be($"{{\"a\":{expected},\"b\":\"t\",\"c\":{expected}}}");
+
+                foreach (var strict in new[] { false, true })
+                {
+                    var (viewSingle, mutateSingle) = factory();
+                    var resSingle = Qs.Decode(
+                        "a=S&b=t",
+                        new DecodeOptions
+                        {
+                            Comma = comma,
+                            ListLimit = strict ? 1 : 20,
+                            ThrowOnLimitExceeded = strict,
+                            DecoderWithKind = (v, _, k) =>
+                            {
+                                if (k != DecodeKind.Value) return v;
+                                if (v == "S") return viewSingle;
+                                if (v == "t") mutateSingle();
+                                return v;
+                            }
+                        }
+                    );
+                    CompatJson.ToJson(resSingle).Should().Be($"{{\"a\":{expected},\"b\":\"t\"}}");
+                }
+            }
+
+            // Comma = true, strict limit 1 rejects the grown second occurrence `c=S`.
+            var (viewStrict, mutateStrict) = factory();
+            var strictViewAct = () => Qs.Decode(
+                "a=S&b=t&c=S",
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ListLimit = 1,
+                    ThrowOnLimitExceeded = true,
+                    DecoderWithKind = (v, _, k) =>
+                    {
+                        if (k != DecodeKind.Value) return v;
+                        if (v == "S") return viewStrict;
+                        if (v == "t") mutateStrict();
+                        return v;
+                    }
+                }
+            );
+            strictViewAct.Should().Throw<InvalidOperationException>()
+                .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+
+            // Comma = false, strict limit 1 has no comma token check and keeps live edits.
+            var (viewNoComma, mutateNoComma) = factory();
+            var noCommaViewRes = Qs.Decode(
+                "a=S&b=t&c=S",
+                new DecodeOptions
+                {
+                    Comma = false,
+                    ListLimit = 1,
+                    ThrowOnLimitExceeded = true,
+                    DecoderWithKind = (v, _, k) =>
+                    {
+                        if (k != DecodeKind.Value) return v;
+                        if (v == "S") return viewNoComma;
+                        if (v == "t") mutateNoComma();
+                        return v;
+                    }
+                }
+            );
+            ReferenceEquals(noCommaViewRes["a"], noCommaViewRes["c"]).Should().BeTrue();
+            CompatJson.ToJson(noCommaViewRes).Should().Be($"{{\"a\":{expected},\"b\":\"t\",\"c\":{expected}}}");
+        }
+
+        // A SortedList subclass returning a custom IList view still enforces real count in a single pass.
+        var customSlView = new InconsistentTypedList(throwOnSecondEnumeration: true, "one", "two");
+        var customSl = new CustomViewSortedList(customSlView);
+        var customSlRes = Qs.Decode(
+            "a=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? customSl.GetValueList() : v
+            }
+        );
+        customSlView.Enumerations.Should().Be(1);
+        CompatJson.ToJson(customSlRes).Should().Be("{\"a\":{\"0\":\"one\",\"1\":\"two\"}}");
+    }
+
+    private sealed class CustomViewSortedList(IList view) : SortedList
+    {
+        public override IList GetValueList() => view;
     }
 
     private sealed class PassThroughReadOnlyBytes(IList<byte> list) : ReadOnlyCollection<byte>(list);
