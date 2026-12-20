@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 #endif
 using System.Collections;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 using QsNet.Enums;
@@ -179,7 +180,6 @@ internal static class Decoder
         List<string>? logKeys = trackLog ? [] : null;
         List<object?>? logValues = trackLog ? [] : null;
         Dictionary<object, List<object?>>? lazySnapshots = null;
-        HashSet<string>? deferredCommaKeys = null;
         var hasBracketKey = false;
         var hasPair = false;
 
@@ -251,7 +251,9 @@ internal static class Decoder
                 var currentLength =
                     existingVal is IList existingList and not byte[]
                     && (options.Duplicates == Duplicates.Combine || isBracketArrayKey)
-                        ? existingList.Count
+                        ? lazySnapshots is not null && lazySnapshots.TryGetValue(existingList, out var snap)
+                            ? snap.Count
+                            : existingList.Count
                         : 0;
 
 #if NETSTANDARD2_0
@@ -289,10 +291,11 @@ internal static class Decoder
 
             // A comma list longer than the limit, or any list a custom decoder returned in comma mode, becomes an
             // overflow map (or throws), like qs `combine([], val)`, which copies the elements.
-            // Untrusted IList implementations (including ReadOnlyCollection<T> wrappers and custom ILists whose
-            // Count may be inconsistent) are checked after final copying so live references, shared aliases, and
-            // single-pass custom collections are neither prematurely frozen nor enumerated twice.
-            var deferCommaCheck = false;
+            // - Known-consistent BCL lists/arrays check `Count` in O(1).
+            // - Standard BCL live wrappers (ReadOnlyCollection<T>, Collection<T>) count actual items at token time
+            //   so discarded oversized duplicates still throw and live references remain uncopied when in-limit.
+            // - Other custom IList types snapshot once into `lazySnapshots` so they are never double-enumerated
+            //   across comma checks, shared aliases, and bracket-spelling replay.
             if (options.Comma && value is IList longList and not byte[])
             {
                 if (IsTrustedCountCollection(longList))
@@ -300,8 +303,27 @@ internal static class Decoder
                     if (longList.Count > options.ListLimit)
                         value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
                 }
+                else if (IsBclLiveListWrapper(longList))
+                {
+                    var items = new List<object?>();
+                    foreach (var item in longList)
+                        items.Add(item);
+                    if (items.Count > options.ListLimit)
+                        value = Utils.CombineWithLimit(new List<object?>(), items, options);
+                }
                 else
-                    deferCommaCheck = true;
+                {
+                    if (lazySnapshots is null || !lazySnapshots.TryGetValue(longList, out var items))
+                    {
+                        items = [];
+                        foreach (var item in longList)
+                            items.Add(item);
+                        (lazySnapshots ??= new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance))[longList] = items;
+                    }
+
+                    if (items.Count > options.ListLimit)
+                        value = Utils.CombineWithLimit(new List<object?>(), items, options);
+                }
             }
 
             if (logKeys is not null && !hadExisting && !hasPair)
@@ -321,7 +343,6 @@ internal static class Decoder
                     case Duplicates.Combine:
                     case Duplicates.First when isBracketArrayKey:
                     case Duplicates.Last when isBracketArrayKey:
-                        deferredCommaKeys?.Remove(key);
                         var current = SnapshotLazyEnumerable(existingVal, ref lazySnapshots);
                         var incoming = SnapshotLazyEnumerable(value, ref lazySnapshots);
 
@@ -337,10 +358,6 @@ internal static class Decoder
                     case Duplicates.Last:
                         obj[key] = value;
                         ownedContainers?.Remove(key);
-                        if (deferCommaCheck)
-                            (deferredCommaKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
-                        else
-                            deferredCommaKeys?.Remove(key);
                         break;
                     case Duplicates.First:
                     default:
@@ -348,29 +365,18 @@ internal static class Decoder
                         break;
                 }
             else
-            {
                 obj[key] = value;
-                if (deferCommaCheck)
-                    (deferredCommaKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
-            }
         }
 
         var copier = decodedContainer ? new InputCopier(decoderResults: true, lazySnapshots) : null;
 
         if (hasPair && logKeys is not null && logValues is not null)
-            FoldBracketSpellings(obj, logKeys, logValues, options, copier, ref lazySnapshots, deferredCommaKeys);
+            FoldBracketSpellings(obj, logKeys, logValues, options, copier, ref lazySnapshots);
 
         // Parsing reads decoder results through live references, as qs does; merging is what updates
         // containers, so copy them once, before merging, with what the decoder left in them.
         if (copier is not null)
             CopyDecoderResults(obj, copier);
-
-        if (deferredCommaKeys is not null && copier is not null)
-            foreach (var key in deferredCommaKeys)
-                if (obj.TryGetValue(key, out var copiedVal)
-                    && copiedVal is List<object?> copiedList
-                    && copier.GetInitialCount(copiedList) > options.ListLimit)
-                    obj[key] = Utils.CombineWithLimit(new List<object?>(), copiedList, options);
 
         return obj;
     }
@@ -418,12 +424,18 @@ internal static class Decoder
             return true;
 
         var type = value.GetType();
-        if (type == typeof(List<object?>))
-            return true;
+        return type == typeof(List<object?>)
+               || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>));
+    }
 
-        return type.IsGenericType
-               && type.GetGenericTypeDefinition() == typeof(List<>)
-               && type.Assembly == typeof(List<>).Assembly;
+    private static bool IsBclLiveListWrapper(object value)
+    {
+        var type = value.GetType();
+        if (!type.IsGenericType)
+            return false;
+
+        var def = type.GetGenericTypeDefinition();
+        return def == typeof(ReadOnlyCollection<>) || def == typeof(Collection<>);
     }
 
     private static object? SnapshotLazyEnumerable(
@@ -431,11 +443,11 @@ internal static class Decoder
         ref Dictionary<object, List<object?>>? lazySnapshots
     )
     {
+        if (value is not null && lazySnapshots is not null && lazySnapshots.TryGetValue(value, out var cached))
+            return cached;
+
         if (!IsLazyEnumerable(value))
             return value;
-
-        if (lazySnapshots is not null && lazySnapshots.TryGetValue(value!, out var cached))
-            return cached;
 
         var items = new List<object?>();
         foreach (var item in (IEnumerable<object?>)value!)
@@ -480,49 +492,12 @@ internal static class Decoder
             ? existing
             : MaterializeUntrustedCollection(SnapshotLazyEnumerable(existing, ref lazySnapshots));
         var right = MaterializeUntrustedCollection(SnapshotLazyEnumerable(value, ref lazySnapshots));
-        if (own && left is List<object?> list)
-        {
-            if (TryAppend(list, right, options.ListLimit))
-                return list;
-
-            // On soft overflow promotion of an owned list (e.g. a shared copier list folded past ListLimit),
-            // append into the owned list before promoting to an overflow map so shared aliases observe the
-            // same growth as main's merge-then-promote path (DEC-12 Option A).
-            if (!options.ThrowOnLimitExceeded && !Utils.IsOverflow(right))
-            {
-                AppendSpreadableInPlace(list, right);
-                return Utils.CombineWithLimit(list, Array.Empty<object?>(), options);
-            }
-        }
+        if (own && left is List<object?> list && TryAppend(list, right, options.ListLimit))
+            return list;
 
         // `CombineWithLimit` mutates a mutable overflow target in place, so copy one that was not created here.
         var target = own ? left : CopyUnownedOverflow(left);
         return Utils.CombineWithLimit(target, right, options);
-    }
-
-    private static void AppendSpreadableInPlace(List<object?> list, object? value)
-    {
-        switch (value)
-        {
-            case List<object?> exactList when exactList.GetType() == typeof(List<object?>):
-                list.AddRange(exactList);
-                break;
-            case Array arr and not byte[]:
-                foreach (var item in arr)
-                    list.Add(item);
-                break;
-            case IList typed and not byte[]:
-                foreach (var item in typed)
-                    list.Add(item);
-                break;
-            case IEnumerable<object?> items:
-                foreach (var item in items)
-                    list.Add(item);
-                break;
-            default:
-                list.Add(value);
-                break;
-        }
     }
 
     /// <summary>
@@ -536,8 +511,7 @@ internal static class Decoder
         List<object?> logValues,
         DecodeOptions options,
         InputCopier? copier,
-        ref Dictionary<object, List<object?>>? lazySnapshots,
-        HashSet<string>? deferredCommaKeys
+        ref Dictionary<object, List<object?>>? lazySnapshots
     )
     {
         var keys = new List<string>(obj.Keys);
@@ -641,6 +615,10 @@ internal static class Decoder
         foreach (var group in groupOrder)
         {
             var survivor = firstByGroup[group];
+            var otherKey = survivor == group ? group + "[]" : group;
+            var allowSoftGrowth = options.ListLimit >= 1
+                                  && !Utils.IsOverflow(obj[group])
+                                  && !Utils.IsOverflow(obj[group + "[]"]);
             var vals = valsByGroup[group];
             if (copier is not null)
                 for (var v = 0; v < vals.Count; v++)
@@ -665,22 +643,34 @@ internal static class Decoder
                         vals[v] = selfSnapshot ??= CopyUnownedOverflow(ownedFirstOverflow);
             }
 
-            for (var v = 1; v < vals.Count; v++)
-                // When `vals[0]` is a copier-owned copy of a decoder container, grow it in place so aliases
-                // resolved through the shared `InputCopier` observe the folded growth (DEC-12 Option A).
-                folded = CombineDuplicateValue(
-                    folded,
-                    vals[v],
-                    own: v > 1 || firstOwned,
-                    options,
-                    ref lazySnapshots
-                );
+            if (allowSoftGrowth && !options.ThrowOnLimitExceeded && firstOwned && folded is List<object?> ownedList)
+            {
+                // Grow the shared copier-owned list in place before soft promotion so shared aliases observe
+                // the same growth as main's merge-then-promote path (DEC-12 Option A), but only when neither
+                // spelling already overflowed independently and `ListLimit >= 1`.
+                for (var v = 1; v < vals.Count; v++)
+                    if (vals[v] is IEnumerable<object?> items)
+                        ownedList.AddRange(items);
+                    else
+                        ownedList.Add(vals[v]);
+
+                if (ownedList.Count > options.ListLimit)
+                    folded = Utils.MarkListOverflow(ownedList);
+            }
+            else
+                for (var v = 1; v < vals.Count; v++)
+                    // When `vals[0]` is a copier-owned copy of a decoder container, grow it in place so aliases
+                    // resolved through the shared `InputCopier` observe the folded growth (DEC-12 Option A).
+                    folded = CombineDuplicateValue(
+                        folded,
+                        vals[v],
+                        own: v > 1 || firstOwned,
+                        options,
+                        ref lazySnapshots
+                    );
 
             copier?.TrackOwned(folded);
-            var otherKey = survivor == group ? group + "[]" : group;
             obj.Remove(otherKey);
-            deferredCommaKeys?.Remove(otherKey);
-            deferredCommaKeys?.Remove(survivor);
             obj[survivor] = folded;
         }
     }

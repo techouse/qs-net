@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using FluentAssertions;
 using QsNet.Enums;
@@ -655,6 +656,311 @@ public class StageBLazyAndTryAppendTests
             }
         );
         CompatJson.ToJson(commaSoftPromo).Should().Be("{\"a\":{\"0\":\"init\",\"1\":\"x\"},\"b\":[\"init\",\"x\"]}");
+    }
+
+    [Fact]
+    public void CommaModeEnforcesTokenTimeLimitsOnDiscardedDuplicatesAndLaterMutations()
+    {
+        // Strict comma validation must fire at token time even when Duplicates.First/Last discards the token.
+        foreach (var (query, duplicates) in new[]
+                 {
+                     ("a=first&a=S", Duplicates.First),
+                     ("a=S&a=last", Duplicates.Last)
+                 })
+        {
+            var roView = new List<object?> { "init", "second" }.AsReadOnly();
+            var roAct = () => Qs.Decode(
+                query,
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ThrowOnLimitExceeded = true,
+                    ListLimit = 1,
+                    Duplicates = duplicates,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? roView : v
+                }
+            );
+            roAct.Should().Throw<InvalidOperationException>()
+                .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+
+            var colView = new Collection<object?> { "init", "second" };
+            var colAct = () => Qs.Decode(
+                query,
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ThrowOnLimitExceeded = true,
+                    ListLimit = 1,
+                    Duplicates = duplicates,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? colView : v
+                }
+            );
+            colAct.Should().Throw<InvalidOperationException>()
+                .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+
+            var customList = new InconsistentTypedList(throwOnSecondEnumeration: true, "m", "n");
+            var customAct = () => Qs.Decode(
+                query,
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ThrowOnLimitExceeded = true,
+                    ListLimit = 1,
+                    Duplicates = duplicates,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? customList : v
+                }
+            );
+            customAct.Should().Throw<InvalidOperationException>()
+                .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+            customList.Enumerations.Should().Be(1);
+
+            // Genuinely lazy discarded sequences remain unread in comma mode.
+            var untouched = new OneShotSequence("x", "y");
+            var lazyRes = Qs.Decode(
+                query,
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ThrowOnLimitExceeded = true,
+                    ListLimit = 1,
+                    Duplicates = duplicates,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? untouched : v
+                }
+            );
+            lazyRes["a"].Should().Be(duplicates == Duplicates.First ? "first" : "last");
+            untouched.Enumerations.Should().Be(0);
+        }
+
+        // Later mutation during a subsequent token must not retroactively fail or promote an already-accepted token:
+        // direct List<object?> and ReadOnlyCollection<object?> behave identically in both soft and strict modes.
+        foreach (var strict in new[] { false, true })
+        {
+            var directData = new List<object?> { "init" };
+            var directRes = Qs.Decode(
+                "a=S&b=t",
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ListLimit = 1,
+                    ThrowOnLimitExceeded = strict,
+                    DecoderWithKind = (v, _, k) =>
+                    {
+                        if (k != DecodeKind.Value) return v;
+                        if (v == "S") return directData;
+                        if (v == "t") directData.Add("later");
+                        return v;
+                    }
+                }
+            );
+
+            var wrappedData = new List<object?> { "init" };
+            var wrappedView = wrappedData.AsReadOnly();
+            var wrappedRes = Qs.Decode(
+                "a=S&b=t",
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ListLimit = 1,
+                    ThrowOnLimitExceeded = strict,
+                    DecoderWithKind = (v, _, k) =>
+                    {
+                        if (k != DecodeKind.Value) return v;
+                        if (v == "S") return wrappedView;
+                        if (v == "t") wrappedData.Add("later");
+                        return v;
+                    }
+                }
+            );
+
+            CompatJson.ToJson(directRes).Should().Be("{\"a\":[\"init\",\"later\"],\"b\":\"t\"}");
+            CompatJson.ToJson(wrappedRes).Should().Be(CompatJson.ToJson(directRes));
+        }
+
+        // A later occurrence of the same mutated wrapper sees the grown length at its own token time.
+        var softMutData = new List<object?> { "init" };
+        var softMutView = softMutData.AsReadOnly();
+        var softMutRes = Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return softMutView;
+                    if (v == "t") softMutData.Add("later");
+                    return v;
+                }
+            }
+        );
+        CompatJson.ToJson(softMutRes)
+            .Should()
+            .Be("{\"a\":[\"init\",\"later\"],\"b\":\"t\",\"c\":{\"0\":\"init\",\"1\":\"later\"}}");
+
+        var strictMutData = new List<object?> { "init" };
+        var strictMutView = strictMutData.AsReadOnly();
+        var strictMutAct = () => Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return strictMutView;
+                    if (v == "t") strictMutData.Add("later");
+                    return v;
+                }
+            }
+        );
+        strictMutAct.Should().Throw<InvalidOperationException>()
+            .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+
+        // ReadOnlyCollection wrapping a lying IList<object?> still checks real element count in comma mode.
+        var wrappedLying = new ReadOnlyCollection<object?>(new LyingListSubclass("m", "n"));
+        var wrappedLyingRes = Qs.Decode(
+            "a=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? wrappedLying : v
+            }
+        );
+        CompatJson.ToJson(wrappedLyingRes).Should().Be("{\"a\":{\"0\":\"m\",\"1\":\"n\"}}");
+    }
+
+    [Fact]
+    public void SoftOverflowAliasGrowthMatchesMainContractAtLowLimitsAndPreOverflowedGroups()
+    {
+        foreach (var comma in new[] { false, true })
+        {
+            // When `a[]` already overflows at ListLimit = 1, `b=S` stays unmutated (matching main).
+            var seqPreOverflow = new OneShotSequence("only");
+            var preOverflowRes = Qs.Decode(
+                "a=S&a[]=x&a[]=y&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    ListLimit = 1,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqPreOverflow : v
+                }
+            );
+            seqPreOverflow.Enumerations.Should().Be(1);
+            CompatJson.ToJson(preOverflowRes)
+                .Should()
+                .Be("{\"a\":{\"0\":\"only\",\"1\":\"x\",\"2\":\"y\"},\"b\":[\"only\"]}");
+
+            // When `ListLimit <= 0`, `a[]` itself would overflow on main, so `b=S` stays unmutated.
+            foreach (var nonPositiveLimit in new[] { 0, -1 })
+            {
+                var seqLow = new OneShotSequence("only");
+                var lowRes = Qs.Decode(
+                    "a=S&a[]=x&b=S",
+                    new DecodeOptions
+                    {
+                        Comma = comma,
+                        ListLimit = nonPositiveLimit,
+                        DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqLow : v
+                    }
+                );
+                seqLow.Enumerations.Should().Be(1);
+                CompatJson.ToJson(lowRes)
+                    .Should()
+                    .Be("{\"a\":{\"0\":\"only\",\"1\":\"x\"},\"b\":[\"only\"]}");
+            }
+
+            // Nested box alias B=[S] at ListLimit = -1 stays unchanged.
+            var seqBoxNeg = new OneShotSequence("only");
+            var callerBoxNeg = new List<object?> { seqBoxNeg };
+            var boxNegRes = Qs.Decode(
+                "a=S&a[]=x&b=B",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    ListLimit = -1,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                        ? v switch { "S" => seqBoxNeg, "B" => callerBoxNeg, _ => v }
+                        : v
+                }
+            );
+            seqBoxNeg.Enumerations.Should().Be(1);
+            // Under Comma = true, `B` itself (length 1 > -1) becomes an overflow map `{"0":["only"]}`,
+            // while the inner aliased sequence `S` stays unmutated in both comma modes.
+            var expectedBox = comma ? "{\"0\":[\"only\"]}" : "[[\"only\"]]";
+            CompatJson.ToJson(boxNegRes)
+                .Should()
+                .Be($"{{\"a\":{{\"0\":\"only\",\"1\":\"x\"}},\"b\":{expectedBox}}}");
+
+            // At ListLimit = 2, `a[]` = ["x", "y"] is within limit, so shared alias receives full folded growth.
+            var seqTwo = new OneShotSequence("only");
+            var twoRes = Qs.Decode(
+                "a=S&a[]=x&a[]=y&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    ListLimit = 2,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqTwo : v
+                }
+            );
+            seqTwo.Enumerations.Should().Be(1);
+            CompatJson.ToJson(twoRes)
+                .Should()
+                .Be("{\"a\":{\"0\":\"only\",\"1\":\"x\",\"2\":\"y\"},\"b\":[\"only\",\"x\",\"y\"]}");
+
+            // Multi-item S at ListLimit = 2 (in-limit `a[]`) still grows by both `x` and `y` before promotion.
+            var seqPair = new OneShotSequence("p", "q");
+            var pairRes = Qs.Decode(
+                "a=S&a[]=x&a[]=y&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    ListLimit = 2,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqPair : v
+                }
+            );
+            seqPair.Enumerations.Should().Be(1);
+            CompatJson.ToJson(pairRes)
+                .Should()
+                .Be("{\"a\":{\"0\":\"p\",\"1\":\"q\",\"2\":\"x\",\"3\":\"y\"},\"b\":[\"p\",\"q\",\"x\",\"y\"]}");
+
+            // When plain `a` already overflowed (`a=S&a=z`), `b=S` stays unmutated.
+            var seqPlainOverflow = new OneShotSequence("only");
+            var plainOverflowRes = Qs.Decode(
+                "a=S&a=z&a[]=x&b=S",
+                new DecodeOptions
+                {
+                    Comma = comma,
+                    ListLimit = 1,
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqPlainOverflow : v
+                }
+            );
+            seqPlainOverflow.Enumerations.Should().Be(1);
+            CompatJson.ToJson(plainOverflowRes)
+                .Should()
+                .Be("{\"a\":{\"0\":\"only\",\"1\":\"z\",\"2\":\"x\"},\"b\":[\"only\"]}");
+        }
+
+        // When comma mode overflows `a=S` itself at ListLimit = 1, boxed alias B=[S] stays unmutated.
+        var commaOverList = new List<object?> { "p", "q" };
+        var commaOverBox = new List<object?> { commaOverList };
+        var commaOverRes = Qs.Decode(
+            "a=S&a[]=x&b=B",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                    ? v switch { "S" => commaOverList, "B" => commaOverBox, _ => v }
+                    : v
+            }
+        );
+        CompatJson.ToJson(commaOverRes)
+            .Should()
+            .Be("{\"a\":{\"0\":\"p\",\"1\":\"q\",\"2\":\"x\"},\"b\":[[\"p\",\"q\"]]}");
     }
 
     [Fact]

@@ -33,7 +33,6 @@ internal sealed class InputCopier(
     private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<object> _created = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<object> _owned = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<object, int> _initialListCounts = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
     private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
 
@@ -41,12 +40,6 @@ internal sealed class InputCopier(
     ///     Reports whether <paramref name="value" /> is a container created or adopted by this copier.
     /// </summary>
     public bool IsOwned(object? value) => value is not null && _owned.Contains(value);
-
-    /// <summary>
-    ///     Returns the initial element count of a list created by this copier before any later in-place growth.
-    /// </summary>
-    public int GetInitialCount(List<object?> list) =>
-        _initialListCounts.TryGetValue(list, out var count) ? count : list.Count;
 
     /// <summary>
     ///     Marks a freshly created decode container as already copied so later passes keep its identity intact.
@@ -145,7 +138,6 @@ internal sealed class InputCopier(
                 case List<object?> targetList when source is IEnumerable items:
                     foreach (var item in items)
                         targetList.Add(CopyShallow(item));
-                    _initialListCounts[targetList] = targetList.Count;
                     break;
             }
         }
