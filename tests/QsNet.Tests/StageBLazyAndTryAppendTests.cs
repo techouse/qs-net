@@ -1119,6 +1119,269 @@ public class StageBLazyAndTryAppendTests
             .Be("{\"a\":[\"only\",\"x\",\"y\"],\"b\":[\"only\",\"x\",\"y\"]}");
     }
 
+    [Fact]
+    public void StandardBclListsAndArrayWrappersPreserveLiveEditsAndStrictValidationInCommaMode()
+    {
+        // Exact ArrayList and ArrayList.ReadOnly/FixedSize/Synchronized/Adapter preserve edits at limit 20
+        // and reject a grown second occurrence at strict limit 1, without retroactively rejecting the first.
+        Func<ArrayList, IList>[] arrayListForms =
+        [
+            data => data,
+            ArrayList.ReadOnly,
+            ArrayList.FixedSize,
+            ArrayList.Synchronized,
+            data => ArrayList.Adapter(data)
+        ];
+
+        foreach (var wrap in arrayListForms)
+        {
+            foreach (var comma in new[] { false, true })
+            {
+                var data20 = new ArrayList { "only" };
+                var view20 = wrap(data20);
+                var res20 = Qs.Decode(
+                    "a=S&b=t&c=S",
+                    new DecodeOptions
+                    {
+                        Comma = comma,
+                        DecoderWithKind = (v, _, k) =>
+                        {
+                            if (k != DecodeKind.Value) return v;
+                            if (v == "S") return view20;
+                            if (v == "t")
+                            {
+                                data20[0] = "changed";
+                                data20.Add("later");
+                            }
+                            return v;
+                        }
+                    }
+                );
+                ReferenceEquals(res20["a"], res20["c"]).Should().BeTrue();
+                CompatJson.ToJson(res20)
+                    .Should()
+                    .Be("{\"a\":[\"changed\",\"later\"],\"b\":\"t\",\"c\":[\"changed\",\"later\"]}");
+
+                // First token alone (a=S&b=t) is accepted at strict limit 1 even when t later grows data.
+                var dataFirst = new ArrayList { "only" };
+                var viewFirst = wrap(dataFirst);
+                var resFirst = Qs.Decode(
+                    "a=S&b=t",
+                    new DecodeOptions
+                    {
+                        Comma = comma,
+                        ListLimit = 1,
+                        ThrowOnLimitExceeded = true,
+                        DecoderWithKind = (v, _, k) =>
+                        {
+                            if (k != DecodeKind.Value) return v;
+                            if (v == "S") return viewFirst;
+                            if (v == "t")
+                            {
+                                dataFirst[0] = "changed";
+                                dataFirst.Add("later");
+                            }
+                            return v;
+                        }
+                    }
+                );
+                CompatJson.ToJson(resFirst).Should().Be("{\"a\":[\"changed\",\"later\"],\"b\":\"t\"}");
+            }
+
+            // Comma = true, strict limit 1 rejects the grown second occurrence `c=S`.
+            var dataStrict = new ArrayList { "only" };
+            var viewStrict = wrap(dataStrict);
+            var strictAct = () => Qs.Decode(
+                "a=S&b=t&c=S",
+                new DecodeOptions
+                {
+                    Comma = true,
+                    ListLimit = 1,
+                    ThrowOnLimitExceeded = true,
+                    DecoderWithKind = (v, _, k) =>
+                    {
+                        if (k != DecodeKind.Value) return v;
+                        if (v == "S") return viewStrict;
+                        if (v == "t")
+                        {
+                            dataStrict[0] = "changed";
+                            dataStrict.Add("later");
+                        }
+                        return v;
+                    }
+                }
+            );
+            strictAct.Should().Throw<InvalidOperationException>()
+                .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+
+            // Comma = false, strict limit 1 has no comma token check and preserves edits.
+            var dataNoComma = new ArrayList { "only" };
+            var viewNoComma = wrap(dataNoComma);
+            var noCommaRes = Qs.Decode(
+                "a=S&b=t&c=S",
+                new DecodeOptions
+                {
+                    Comma = false,
+                    ListLimit = 1,
+                    ThrowOnLimitExceeded = true,
+                    DecoderWithKind = (v, _, k) =>
+                    {
+                        if (k != DecodeKind.Value) return v;
+                        if (v == "S") return viewNoComma;
+                        if (v == "t")
+                        {
+                            dataNoComma[0] = "changed";
+                            dataNoComma.Add("later");
+                        }
+                        return v;
+                    }
+                }
+            );
+            ReferenceEquals(noCommaRes["a"], noCommaRes["c"]).Should().BeTrue();
+            CompatJson.ToJson(noCommaRes)
+                .Should()
+                .Be("{\"a\":[\"changed\",\"later\"],\"b\":\"t\",\"c\":[\"changed\",\"later\"]}");
+        }
+
+        // Standard ArrayList wrapper over an untrusted single-pass backing still reads only once.
+        var wrappedSingle = new CustomCountBacking(declaredCount: 1, throwOnSecondEnumeration: true, "only");
+        var wrappedAlRes = Qs.Decode(
+            "a=S&a[]=x",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? ArrayList.ReadOnly(wrappedSingle) : v
+            }
+        );
+        wrappedSingle.Enumerations.Should().Be(1);
+        CompatJson.ToJson(wrappedAlRes).Should().Be("{\"a\":[\"only\",\"x\"]}");
+
+        // Wrapped byte[] views (Array.AsReadOnly, Collection<byte>, nested, pass-through subclass) stay live,
+        // while direct byte[] remains an opaque scalar value.
+        Func<byte[], IList>[] byteWrappers =
+        [
+            Array.AsReadOnly,
+            d => new Collection<byte>(d),
+            d => new ReadOnlyCollection<byte>(Array.AsReadOnly(d)),
+            d => new PassThroughReadOnlyBytes(d)
+        ];
+        foreach (var wrapBytes in byteWrappers)
+        {
+            byte[] bytes = [1];
+            var byteView = wrapBytes(bytes);
+            var byteRes = Qs.Decode(
+                "a=S&b=t&c=S",
+                new DecodeOptions
+                {
+                    Comma = true,
+                    DecoderWithKind = (v, _, k) =>
+                    {
+                        if (k != DecodeKind.Value) return v;
+                        if (v == "S") return byteView;
+                        if (v == "t") bytes[0] = 2;
+                        return v;
+                    }
+                }
+            );
+            ReferenceEquals(byteRes["a"], byteRes["c"]).Should().BeTrue();
+            CompatJson.ToJson(byteRes).Should().Be("{\"a\":[2],\"b\":\"t\",\"c\":[2]}");
+        }
+
+        // Direct byte[] remains an opaque scalar (never triggers comma ListLimit=1 and is not spread on duplicate).
+        byte[] rawBytes = [1, 2];
+        var rawRes = Qs.Decode(
+            "a=B&b=B",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "B" ? rawBytes : v
+            }
+        );
+        CompatJson.ToJson(rawRes).Should().Be("{\"a\":[1,2],\"b\":[1,2]}");
+
+        var rawDupRes = Qs.Decode(
+            "a=B&a=x",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 2,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "B" ? rawBytes : v
+            }
+        );
+        CompatJson.ToJson(rawDupRes).Should().Be("{\"a\":[[1,2],\"x\"]}");
+
+        // ReadOnlyCollection<T> over ArraySegment<T> preserves live backing-array edits in comma mode.
+        int[] intBuf = [1];
+        var intSegView = new ReadOnlyCollection<int>(new ArraySegment<int>(intBuf));
+        var intSegRes = Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return intSegView;
+                    if (v == "t") intBuf[0] = 2;
+                    return v;
+                }
+            }
+        );
+        ReferenceEquals(intSegRes["a"], intSegRes["c"]).Should().BeTrue();
+        CompatJson.ToJson(intSegRes).Should().Be("{\"a\":[2],\"b\":\"t\",\"c\":[2]}");
+
+        string[] strBuf = ["only"];
+        var strSegView = new ReadOnlyCollection<string>(new ArraySegment<string>(strBuf));
+        var strSegRes = Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return strSegView;
+                    if (v == "t") strBuf[0] = "changed";
+                    return v;
+                }
+            }
+        );
+        ReferenceEquals(strSegRes["a"], strSegRes["c"]).Should().BeTrue();
+        CompatJson.ToJson(strSegRes).Should().Be("{\"a\":[\"changed\"],\"b\":\"t\",\"c\":[\"changed\"]}");
+
+        // ObservableCollection<T> & ReadOnlyObservableCollection<T> also preserve edits & strict limits.
+        var obs = new ObservableCollection<object?> { "only" };
+        var roObs = new ReadOnlyObservableCollection<object?>(obs);
+        var obsRes = Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return roObs;
+                    if (v == "t")
+                    {
+                        obs[0] = "changed";
+                        obs.Add("later");
+                    }
+                    return v;
+                }
+            }
+        );
+        ReferenceEquals(obsRes["a"], obsRes["c"]).Should().BeTrue();
+        CompatJson.ToJson(obsRes)
+            .Should()
+            .Be("{\"a\":[\"changed\",\"later\"],\"b\":\"t\",\"c\":[\"changed\",\"later\"]}");
+    }
+
+    private sealed class PassThroughReadOnlyBytes(IList<byte> list) : ReadOnlyCollection<byte>(list);
+
     private sealed class PassThroughReadOnlyList(IList<object?> list) : ReadOnlyCollection<object?>(list);
 
     private sealed class LyingReadOnlyList(IList<object?> list) : ReadOnlyCollection<object?>(list), ICollection

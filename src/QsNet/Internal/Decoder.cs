@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
@@ -414,12 +415,32 @@ internal static class Decoder
     private static bool IsLazyEnumerable(object? value) =>
         value is IEnumerable<object?> and not (ICollection or ICollection<object?> or IReadOnlyCollection<object?>);
 
-    private readonly record struct TrustedListInfo(bool InheritsBclContract, PropertyInfo? ItemsProperty);
+    private readonly record struct TrustedListInfo(
+        bool InheritsBclContract,
+        PropertyInfo? ItemsProperty,
+        FieldInfo? InnerListField
+    );
 
     private static readonly ConcurrentDictionary<Type, TrustedListInfo> TrustedListTypeCache = new();
 
     private static TrustedListInfo InspectListType(Type type)
     {
+        if (type == typeof(ArrayList) || type == typeof(StringCollection))
+            return new TrustedListInfo(true, null, null);
+
+        // Standard BCL ArrayList wrappers (ReadOnly, FixedSize, Synchronized, Adapter, Range) live as
+        // nested types of ArrayList and store their backing IList in `_list` or `_baseList`.
+        if (type.DeclaringType == typeof(ArrayList))
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var field = type.GetField("_list", flags) ?? type.GetField("_baseList", flags);
+            if (field is not null)
+                return new TrustedListInfo(true, null, field);
+        }
+
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ArraySegment<>))
+            return new TrustedListInfo(true, null, null);
+
         for (var cur = type; cur is not null && cur != typeof(object); cur = cur.BaseType)
         {
             if (!cur.IsGenericType)
@@ -437,7 +458,7 @@ internal static class Decoder
             var itemsProp = isWrapper
                 ? cur.GetProperty("Items", BindingFlags.Instance | BindingFlags.NonPublic)
                 : null;
-            return new TrustedListInfo(true, itemsProp);
+            return new TrustedListInfo(true, itemsProp, null);
         }
 
         return default;
@@ -473,10 +494,11 @@ internal static class Decoder
     private static bool IsTrustedCountCollection(object value)
     {
         var current = value;
+        var isWrapped = false;
         while (true)
         {
-            if (current is Array and not byte[])
-                return true;
+            if (current is Array)
+                return isWrapped || current is not byte[];
 
             var type = current.GetType();
             if (type == typeof(List<object?>))
@@ -486,13 +508,19 @@ internal static class Decoder
             if (!info.InheritsBclContract)
                 return false;
 
-            if (info.ItemsProperty is null)
+            object? inner;
+            if (info.ItemsProperty is not null)
+                inner = info.ItemsProperty.GetValue(current);
+            else if (info.InnerListField is not null)
+                inner = info.InnerListField.GetValue(current);
+            else
                 return true;
 
-            if (info.ItemsProperty.GetValue(current) is not { } inner)
+            if (inner is null)
                 return false;
 
             current = inner;
+            isWrapped = true;
         }
     }
 
