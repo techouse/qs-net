@@ -1,0 +1,569 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using FluentAssertions;
+using QsNet.Enums;
+using QsNet.Models;
+using Xunit;
+
+namespace QsNet.Tests;
+
+/// <summary>
+///     Stage B2 regression tests for Grd7- (decode-wide shared lazy-enumerable identity under DEC-12 Option A),
+///     Grd8A (mutable generic-only ICollection&lt;object?&gt; liveness), and 9433 (TryAppend custom-collection count trust).
+/// </summary>
+public class StageBLazyAndTryAppendTests
+{
+    private sealed class OneShotSequence(params object?[] items) : IEnumerable<object?>
+    {
+        public int Enumerations { get; private set; }
+
+        public IEnumerator<object?> GetEnumerator()
+        {
+            Enumerations++;
+            if (Enumerations > 1)
+                throw new InvalidOperationException("OneShotSequence re-enumerated");
+            foreach (var item in items)
+                yield return item;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>
+    ///     Mutable generic-only ICollection&lt;object?&gt; that implements neither non-generic ICollection
+    ///     nor IReadOnlyCollection&lt;object?&gt; (Grd8A differentiator).
+    /// </summary>
+    private sealed class GenericOnlyCollection(params object?[] initial) : ICollection<object?>
+    {
+        private readonly List<object?> _inner = [.. initial];
+
+        public int Count => _inner.Count;
+        public bool IsReadOnly => false;
+        public void Add(object? item) => _inner.Add(item);
+        public void Clear() => _inner.Clear();
+        public bool Contains(object? item) => _inner.Contains(item);
+        public void CopyTo(object?[] array, int arrayIndex) => _inner.CopyTo(array, arrayIndex);
+        public bool Remove(object? item) => _inner.Remove(item);
+        public IEnumerator<object?> GetEnumerator() => _inner.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>
+    ///     Custom collection whose declared Count (1) disagrees with its actual enumeration (2 items),
+    ///     implementing ICollection, IReadOnlyCollection&lt;object?&gt;, and IEnumerable&lt;object?&gt; (9433).
+    /// </summary>
+    private sealed class InconsistentCountCollection(params object?[] items)
+        : ICollection, IReadOnlyCollection<object?>
+    {
+        public int Enumerations { get; private set; }
+        public int Count => 1;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        public void CopyTo(Array array, int index) => throw new NotSupportedException();
+
+        public IEnumerator<object?> GetEnumerator()
+        {
+            Enumerations++;
+            foreach (var item in items)
+                yield return item;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>
+    ///     Custom generic ICollection&lt;object?&gt; whose Count (1) and CopyTo disagree with GetEnumerator (2 items).
+    /// </summary>
+    private sealed class InconsistentGenericCollection(params object?[] items) : ICollection<object?>
+    {
+        public int Enumerations { get; private set; }
+        public int Count => 1;
+        public bool IsReadOnly => true;
+        public void Add(object? item) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object? item) => items.Contains(item);
+
+        public void CopyTo(object?[] array, int arrayIndex) =>
+            throw new InvalidOperationException("CopyTo must not be trusted over GetEnumerator");
+
+        public bool Remove(object? item) => throw new NotSupportedException();
+
+        public IEnumerator<object?> GetEnumerator()
+        {
+            Enumerations++;
+            foreach (var item in items)
+                yield return item;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    /// <summary>
+    ///     Custom non-generic IList whose Count (1) underreports its actual 2 yielded elements.
+    /// </summary>
+    private sealed class InconsistentTypedList(params object?[] items) : IList
+    {
+        public int Enumerations { get; private set; }
+        public int Count => 1;
+        public bool IsFixedSize => true;
+        public bool IsReadOnly => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+
+        public object? this[int index]
+        {
+            get => items[index];
+            set => throw new NotSupportedException();
+        }
+
+        public int Add(object? value) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object? value) => items.Contains(value);
+        public int IndexOf(object? value) => Array.IndexOf(items, value);
+        public void Insert(int index, object? value) => throw new NotSupportedException();
+        public void Remove(object? value) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
+        public void CopyTo(Array array, int index) => throw new NotSupportedException();
+
+        public IEnumerator GetEnumerator()
+        {
+            Enumerations++;
+            foreach (var item in items)
+                yield return item;
+        }
+    }
+
+    [Fact]
+    public void SharedOneShotSequenceAcrossFoldedAndPlainKeysPreservesAliasGrowth()
+    {
+        // DEC-12 Option A: a=S&a[]=x&b=S keeps shared identity & growth visibility (matching main f71f1af).
+        var seq1 = new OneShotSequence("only");
+        var opts1 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq1 : v
+        };
+        var res1 = Qs.Decode("a=S&a[]=x&b=S", opts1);
+        seq1.Enumerations.Should().Be(1);
+        ReferenceEquals(res1["a"], res1["b"]).Should().BeTrue();
+        CompatJson.ToJson(res1).Should().Be("{\"a\":[\"only\",\"x\"],\"b\":[\"only\",\"x\"]}");
+
+        // Alias appearing BEFORE the folded group: b=S&a=S&a[]=x.
+        var seq2 = new OneShotSequence("only");
+        var opts2 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq2 : v
+        };
+        var res2 = Qs.Decode("b=S&a=S&a[]=x", opts2);
+        seq2.Enumerations.Should().Be(1);
+        ReferenceEquals(res2["a"], res2["b"]).Should().BeTrue();
+        CompatJson.ToJson(res2).Should().Be("{\"b\":[\"only\",\"x\"],\"a\":[\"only\",\"x\"]}");
+
+        // Nested alias: b=B where B=[S] observes the folded growth without mutating caller B.
+        var seq3 = new OneShotSequence("only");
+        var callerBox = new List<object?> { seq3 };
+        var opts3 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                ? v switch { "S" => seq3, "B" => callerBox, _ => v }
+                : v
+        };
+        var res3 = Qs.Decode("a=S&a[]=x&b=B", opts3);
+        seq3.Enumerations.Should().Be(1);
+        CompatJson.ToJson(res3).Should().Be("{\"a\":[\"only\",\"x\"],\"b\":[[\"only\",\"x\"]]}");
+        var copiedBox = res3["b"].Should().BeOfType<List<object?>>().Subject;
+        ReferenceEquals(copiedBox, callerBox).Should().BeFalse();
+        ReferenceEquals(copiedBox[0], res3["a"]).Should().BeTrue();
+        ReferenceEquals(callerBox[0], seq3).Should().BeTrue();
+
+        // Two folded groups sharing S observe combined shared growth (matching main).
+        var seq4 = new OneShotSequence("only");
+        var opts4 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq4 : v
+        };
+        var res4 = Qs.Decode("a=S&a[]=x&c=S&c[]=y", opts4);
+        seq4.Enumerations.Should().Be(1);
+        ReferenceEquals(res4["a"], res4["c"]).Should().BeTrue();
+        CompatJson.ToJson(res4).Should().Be("{\"a\":[\"only\",\"x\",\"y\"],\"c\":[\"only\",\"x\",\"y\"]}");
+
+        // Same one-shot S appearing twice inside one folded group plus external alias b=S.
+        var seq5 = new OneShotSequence("only");
+        var opts5 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq5 : v
+        };
+        var res5 = Qs.Decode("a=S&a[]=b&a=S&b=S", opts5);
+        seq5.Enumerations.Should().Be(1);
+        ReferenceEquals(res5["a"], res5["b"]).Should().BeTrue();
+        CompatJson.ToJson(res5).Should().Be("{\"a\":[\"only\",\"b\",\"only\"],\"b\":[\"only\",\"b\",\"only\"]}");
+
+        // Bracket-first folding a[]=S&a=x&b=S shares the inner copy without mutating it.
+        var seq6 = new OneShotSequence("only");
+        var opts6 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq6 : v
+        };
+        var res6 = Qs.Decode("a[]=S&a=x&b=S", opts6);
+        seq6.Enumerations.Should().Be(1);
+        CompatJson.ToJson(res6).Should().Be("{\"a\":[[\"only\"],\"x\"],\"b\":[\"only\"]}");
+        var aList6 = res6["a"].Should().BeOfType<List<object?>>().Subject;
+        ReferenceEquals(aList6[0], res6["b"]).Should().BeTrue();
+
+        // Nested one-shot sequence S yielding one-shot S2 shared with c=S2: both enumerated once.
+        var nestedInner = new OneShotSequence("deep");
+        var nestedOuter = new OneShotSequence(nestedInner);
+        var res7 = Qs.Decode(
+            "a=S&a[]=x&c=S2",
+            new DecodeOptions
+            {
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                    ? v switch { "S" => nestedOuter, "S2" => nestedInner, _ => v }
+                    : v
+            }
+        );
+        nestedOuter.Enumerations.Should().Be(1);
+        nestedInner.Enumerations.Should().Be(1);
+        CompatJson.ToJson(res7).Should().Be("{\"a\":[[\"deep\"],\"x\"],\"c\":[\"deep\"]}");
+        ReferenceEquals(res7["a"].Should().BeOfType<List<object?>>().Subject[0], res7["c"]).Should().BeTrue();
+
+        // Soft & strict ListLimit = 1 overflow on folded alias: a overflows without mutating b's copy.
+        var seqOverflowSoft = new OneShotSequence("only");
+        var resOverflowSoft = Qs.Decode(
+            "a=S&a[]=x&b=S",
+            new DecodeOptions
+            {
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqOverflowSoft : v
+            }
+        );
+        seqOverflowSoft.Enumerations.Should().Be(1);
+        CompatJson.ToJson(resOverflowSoft).Should().Be("{\"a\":{\"0\":\"only\",\"1\":\"x\"},\"b\":[\"only\"]}");
+
+        var seqOverflowStrict = new OneShotSequence("only");
+        var overflowStrictAct = () => Qs.Decode(
+            "a=S&a[]=x&b=S",
+            new DecodeOptions
+            {
+                ListLimit = 1,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seqOverflowStrict : v
+            }
+        );
+        overflowStrictAct.Should().Throw<InvalidOperationException>()
+            .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+        seqOverflowStrict.Enumerations.Should().Be(1);
+    }
+
+    [Fact]
+    public void SharedOneShotSequenceAcrossPlainDuplicatesAndNestedBoxesEnumeratesOnce()
+    {
+        // Plain duplicate a=S&a=x&b=S (no brackets): enumerates once, matches List<object?> semantics.
+        var seq1 = new OneShotSequence("only");
+        var opts1 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq1 : v
+        };
+        var res1 = Qs.Decode("a=S&a=x&b=S", opts1);
+        seq1.Enumerations.Should().Be(1);
+        CompatJson.ToJson(res1).Should().Be("{\"a\":[\"only\",\"x\"],\"b\":[\"only\"]}");
+
+        // Reverse order: b=S&a=S&a=x.
+        var seq2 = new OneShotSequence("only");
+        var opts2 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq2 : v
+        };
+        var res2 = Qs.Decode("b=S&a=S&a=x", opts2);
+        seq2.Enumerations.Should().Be(1);
+        CompatJson.ToJson(res2).Should().Be("{\"b\":[\"only\"],\"a\":[\"only\",\"x\"]}");
+
+        // Nested box on plain duplicate: a=S&a=x&b=B where B=[S], and nested container M inside S.
+        var inner = new List<object?> { "m" };
+        var seq3 = new OneShotSequence(inner);
+        var box3 = new List<object?> { seq3 };
+        var opts3 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                ? v switch { "S" => seq3, "B" => box3, "M" => inner, _ => v }
+                : v
+        };
+        var res3 = Qs.Decode("a=S&a=x&b=B&c=M", opts3);
+        seq3.Enumerations.Should().Be(1);
+        CompatJson.ToJson(res3).Should().Be("{\"a\":[[\"m\"],\"x\"],\"b\":[[[\"m\"]]],\"c\":[\"m\"]}");
+        var aList3 = res3["a"].Should().BeOfType<List<object?>>().Subject;
+        var bOuter = res3["b"].Should().BeOfType<List<object?>>().Subject;
+        var bInner = bOuter[0].Should().BeOfType<List<object?>>().Subject;
+        ReferenceEquals(aList3[0], res3["c"]).Should().BeTrue();
+        ReferenceEquals(bInner[0], res3["c"]).Should().BeTrue();
+        ReferenceEquals(res3["c"], inner).Should().BeFalse();
+
+        // Plain duplicate followed by bracket fold: a=S&a=x&a[]=y&b=S preserves DEC-12 shared growth.
+        var seq4 = new OneShotSequence("only");
+        var opts4 = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq4 : v
+        };
+        var res4 = Qs.Decode("a=S&a=x&a[]=y&b=S", opts4);
+        seq4.Enumerations.Should().Be(1);
+        ReferenceEquals(res4["a"], res4["b"]).Should().BeTrue();
+        CompatJson.ToJson(res4).Should().Be("{\"a\":[\"only\",\"x\",\"y\"],\"b\":[\"only\",\"x\",\"y\"]}");
+    }
+
+    [Fact]
+    public void CyclicContainerAndUntouchedSequencesPreserveIsolationAndLaziness()
+    {
+        // Self-cyclic list shared across folded group and alias preserves cycle and isolates caller.
+        var cycle = new List<object?>();
+        cycle.Add(cycle);
+        var cycleOpts = new DecodeOptions
+        {
+            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "C" ? cycle : v
+        };
+        var cycleRes = Qs.Decode("a=C&a[]=x&b=C", cycleOpts);
+        cycle.Count.Should().Be(1);
+        var copyA = cycleRes["a"].Should().BeOfType<List<object?>>().Subject;
+        ReferenceEquals(copyA, cycle).Should().BeFalse();
+        ReferenceEquals(copyA, cycleRes["b"]).Should().BeTrue();
+        copyA.Count.Should().Be(2);
+        ReferenceEquals(copyA[0], copyA).Should().BeTrue();
+        copyA[1].Should().Be("x");
+
+        // Untouched sequences are never enumerated (Duplicates.First, Duplicates.Last, ParameterLimit).
+        var untouched1 = new OneShotSequence("never");
+        Qs.Decode(
+            "a=first&a=U",
+            new DecodeOptions
+            {
+                Duplicates = Duplicates.First,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "U" ? untouched1 : v
+            }
+        )["a"].Should().Be("first");
+        untouched1.Enumerations.Should().Be(0);
+
+        var untouched2 = new OneShotSequence("never");
+        Qs.Decode(
+            "a=U&a=last",
+            new DecodeOptions
+            {
+                Duplicates = Duplicates.Last,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "U" ? untouched2 : v
+            }
+        )["a"].Should().Be("last");
+        untouched2.Enumerations.Should().Be(0);
+
+        var untouched3 = new OneShotSequence("never");
+        Qs.Decode(
+            "a=1&b=U",
+            new DecodeOptions
+            {
+                ParameterLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "U" ? untouched3 : v
+            }
+        ).Should().NotContainKey("b");
+        untouched3.Enumerations.Should().Be(0);
+    }
+
+    [Fact]
+    public void MutableGenericOnlyCollectionMatchesListLivenessOnFoldedReplay()
+    {
+        // Grd8A: a=G&a=u&a[]=v&b=t where decoding `t` appends "later" to G.
+        var list = new List<object?> { "init" };
+        var listRes = Qs.Decode(
+            "a=G&a=u&a[]=v&b=t",
+            new DecodeOptions
+            {
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "G") return list;
+                    if (v == "t") list.Add("later");
+                    return v;
+                }
+            }
+        );
+
+        var genCol = new GenericOnlyCollection("init");
+        var genRes = Qs.Decode(
+            "a=G&a=u&a[]=v&b=t",
+            new DecodeOptions
+            {
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "G") return genCol;
+                    if (v == "t") genCol.Add("later");
+                    return v;
+                }
+            }
+        );
+
+        CompatJson.ToJson(listRes).Should().Be("{\"a\":[\"init\",\"later\",\"u\",\"v\"],\"b\":\"t\"}");
+        CompatJson.ToJson(genRes).Should().Be(CompatJson.ToJson(listRes));
+
+        // Without bracket folding, plain duplicate combines eagerly before `t` mutates G (both match).
+        var genCol2 = new GenericOnlyCollection("init");
+        var plainRes = Qs.Decode(
+            "a=G&a=u&b=t",
+            new DecodeOptions
+            {
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "G") return genCol2;
+                    if (v == "t") genCol2.Add("later");
+                    return v;
+                }
+            }
+        );
+        CompatJson.ToJson(plainRes).Should().Be("{\"a\":[\"init\",\"u\"],\"b\":\"t\"}");
+    }
+
+    [Fact]
+    public void CustomCollectionsWithInconsistentCountEnforceSoftAndStrictLimitsWithSingleEnumeration()
+    {
+        // 9433 Dual (ICollection + IReadOnlyCollection<object?>): soft ListLimit = 3 -> overflow map, 1 enumeration.
+        var dualSoft = new InconsistentCountCollection("one", "two");
+        var softRes = Qs.Decode(
+            "a=x&a=y&a=D",
+            new DecodeOptions
+            {
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? dualSoft : v
+            }
+        );
+        dualSoft.Enumerations.Should().Be(1);
+        CompatJson.ToJson(softRes).Should().Be("{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"one\",\"3\":\"two\"}}");
+
+        // 9433 Dual: strict ListLimit = 3 -> throws List limit exceeded (3), 1 enumeration.
+        var dualStrict = new InconsistentCountCollection("one", "two");
+        var strictAct = () => Qs.Decode(
+            "a=x&a=y&a=D",
+            new DecodeOptions
+            {
+                ListLimit = 3,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? dualStrict : v
+            }
+        );
+        strictAct.Should().Throw<InvalidOperationException>()
+            .WithMessage("List limit exceeded. Only 3 elements allowed in a list.");
+        dualStrict.Enumerations.Should().Be(1);
+
+        // Within limit (ListLimit = 4): appends cleanly in 1 enumeration.
+        var dualFit = new InconsistentCountCollection("one", "two");
+        var fitRes = Qs.Decode(
+            "a=x&a=y&a=D",
+            new DecodeOptions
+            {
+                ListLimit = 4,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? dualFit : v
+            }
+        );
+        dualFit.Enumerations.Should().Be(1);
+        CompatJson.ToJson(fitRes).Should().Be("{\"a\":[\"x\",\"y\",\"one\",\"two\"]}");
+
+        // Custom generic ICollection<object?> with lying Count / CopyTo: single-enumerated, never calls CopyTo.
+        var genDual = new InconsistentGenericCollection("one", "two");
+        var genSoft = Qs.Decode(
+            "a=x&a=y&a=D",
+            new DecodeOptions
+            {
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? genDual : v
+            }
+        );
+        genDual.Enumerations.Should().Be(1);
+        CompatJson.ToJson(genSoft).Should().Be("{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"one\",\"3\":\"two\"}}");
+
+        // Custom non-generic IList with lying Count: soft & strict ListLimit = 3 + comma mode.
+        var listDualSoft = new InconsistentTypedList("one", "two");
+        var listSoftRes = Qs.Decode(
+            "a=x&a=y&a=D",
+            new DecodeOptions
+            {
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? listDualSoft : v
+            }
+        );
+        listDualSoft.Enumerations.Should().Be(1);
+        CompatJson.ToJson(listSoftRes).Should().Be("{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"one\",\"3\":\"two\"}}");
+
+        var listDualStrict = new InconsistentTypedList("one", "two");
+        var listStrictAct = () => Qs.Decode(
+            "a=x&a=y&a=D",
+            new DecodeOptions
+            {
+                ListLimit = 3,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? listDualStrict : v
+            }
+        );
+        listStrictAct.Should().Throw<InvalidOperationException>()
+            .WithMessage("List limit exceeded. Only 3 elements allowed in a list.");
+        listDualStrict.Enumerations.Should().Be(1);
+
+        var commaDual = new InconsistentTypedList("one", "two");
+        var commaRes = Qs.Decode(
+            "a=D",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? commaDual : v
+            }
+        );
+        commaDual.Enumerations.Should().Be(1);
+        CompatJson.ToJson(commaRes).Should().Be("{\"a\":{\"0\":\"one\",\"1\":\"two\"}}");
+
+        // Left-operand Dual (a=D&a=x&a=y) enforces ListLimit = 3 with single enumeration too.
+        var leftDual = new InconsistentCountCollection("one", "two");
+        var leftDualRes = Qs.Decode(
+            "a=D&a=x&a=y",
+            new DecodeOptions
+            {
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "D" ? leftDual : v
+            }
+        );
+        leftDual.Enumerations.Should().Be(1);
+        CompatJson.ToJson(leftDualRes).Should().Be("{\"a\":{\"0\":\"one\",\"1\":\"two\",\"2\":\"x\",\"3\":\"y\"}}");
+    }
+
+    [Fact]
+    public void OrdinaryBclCollectionsPreserveExistingBehavior()
+    {
+        var bclList = new List<object?> { "p", "q" };
+        var objArray = new object?[] { "r", "s" };
+        var intArray = new[] { 1, 2 };
+        var intList = new List<int> { 3, 4 };
+        var primSet = new HashSet<int> { 7 };
+
+        var res = Qs.Decode(
+            "a=x&a=L&b=y&b=OA&c=z&c=IA&d=w&d=IL&e=PS",
+            new DecodeOptions
+            {
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                    ? v switch
+                    {
+                        "L" => bclList,
+                        "OA" => objArray,
+                        "IA" => intArray,
+                        "IL" => intList,
+                        "PS" => primSet,
+                        _ => v
+                    }
+                    : v
+            }
+        );
+
+        CompatJson.ToJson(res["a"]).Should().Be("[\"x\",\"p\",\"q\"]");
+        CompatJson.ToJson(res["b"]).Should().Be("[\"y\",\"r\",\"s\"]");
+        CompatJson.ToJson(res["c"]).Should().Be("[\"z\",1,2]");
+        CompatJson.ToJson(res["d"]).Should().Be("[\"w\",3,4]");
+        ReferenceEquals(res["e"], primSet).Should().BeTrue();
+        bclList.Should().Equal("p", "q");
+    }
+}

@@ -25,12 +25,30 @@ namespace QsNet.Internal;
 ///         <c>HashSet&lt;int&gt;</c>, is kept as it is: it cannot hold containers and merging never updates it.
 ///     </para>
 /// </remarks>
-internal sealed class InputCopier(bool decoderResults = false)
+internal sealed class InputCopier(
+    bool decoderResults = false,
+    Dictionary<object, List<object?>>? lazySnapshots = null
+)
 {
     private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<object> _created = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<object> _owned = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
     private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
+
+    /// <summary>
+    ///     Reports whether <paramref name="value" /> is a container created or adopted by this copier.
+    /// </summary>
+    public bool IsOwned(object? value) => value is not null && _owned.Contains(value);
+
+    /// <summary>
+    ///     Marks a freshly created decode container as already copied so later passes keep its identity intact.
+    /// </summary>
+    public void TrackOwned(object? value)
+    {
+        if (value is not null)
+            _owned.Add(value);
+    }
 
     /// <summary>
     ///     Returns a copy of <paramref name="value" /> when it is a container, or the value itself otherwise.
@@ -59,6 +77,9 @@ internal sealed class InputCopier(bool decoderResults = false)
         if (value is string or byte[] or not IEnumerable)
             return value;
 
+        if (_owned.Contains(value))
+            return value;
+
         if (_copies.TryGetValue(value, out var existing))
             return existing;
 
@@ -69,16 +90,28 @@ internal sealed class InputCopier(bool decoderResults = false)
         if (decoderResults && IsTrustedPrimitiveSequence(value))
             return value;
 
+        if (lazySnapshots is not null && lazySnapshots.TryGetValue(value, out var snapshot))
+        {
+            var snapCopy = new List<object?>(snapshot.Count);
+            Utils.CopyMetadata(value, snapCopy);
+            _copies[value] = snapCopy;
+            _created.Add(snapCopy);
+            _owned.Add(snapCopy);
+            _pending.Enqueue((snapshot, snapCopy));
+            return snapCopy;
+        }
+
         object copy = value switch
         {
             IDictionary map => new Dictionary<object, object?>(map.Count),
             HashSet<object?> set when decoderResults => new HashSet<object?>(set.Comparer),
             ISet<object?> when decoderResults => new HashSet<object?>(),
-            _ => new List<object?>(value is ICollection collection ? collection.Count : 0)
+            _ => new List<object?>(value is ICollection { Count: > 0 } collection ? collection.Count : 0)
         };
         Utils.CopyMetadata(value, copy);
         _copies[value] = copy;
         _created.Add(copy);
+        _owned.Add(copy);
         _pending.Enqueue((value, copy));
         return copy;
     }

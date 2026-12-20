@@ -1287,9 +1287,27 @@ public class Qs6172CompatibilityTests
         CompatJson.ToJson(Qs.Decode("a=t&a[]=b&a=S", countedOpts)).Should().Be("{\"a\":[\"t\",\"b\",\"x\"]}");
         counted.Enumerations.Should().Be(1);
 
+        // The exact same lazy enumerable instance repeated across tokens in one decode is snapshotted once (Grd7-).
         counted.Enumerations = 0;
         CompatJson.ToJson(Qs.Decode("a=S&a[]=b&a=S", countedOpts)).Should().Be("{\"a\":[\"x\",\"b\",\"x\"]}");
-        counted.Enumerations.Should().Be(2);
+        counted.Enumerations.Should().Be(1);
+
+        // Two distinct lazy enumerable instances on the same folded group are each enumerated once.
+        var countedA = new CountingEnumerable("x");
+        var countedB = new CountingEnumerable("y");
+        CompatJson.ToJson(
+            Qs.Decode(
+                "a=S1&a[]=b&a=S2",
+                new DecodeOptions
+                {
+                    DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                        ? v switch { "S1" => countedA, "S2" => countedB, _ => v }
+                        : v
+                }
+            )
+        ).Should().Be("{\"a\":[\"x\",\"b\",\"y\"]}");
+        countedA.Enumerations.Should().Be(1);
+        countedB.Enumerations.Should().Be(1);
 
         counted.Enumerations = 0;
         var uncombined = Qs.Decode("b=S&a=1&a[]=2&a=3", countedOpts);
