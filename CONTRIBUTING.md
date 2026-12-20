@@ -229,8 +229,8 @@ Before submitting your PR, please verify:
 1. Update version in `Directory.Build.props` (`<QsNetPackageVersion>` property).
 2. Update `CHANGELOG.md` with release notes.
 3. Ensure `dotnet test` and `dotnet build --configuration Release` pass.
-4. Create a git tag: `git tag v1.x.y`
-5. Push tag: `git push origin v1.x.y`
+4. Create a git tag matching that version: `git tag v2.x.y` (for example `v2.0.0`)
+5. Push tag: `git push origin v2.x.y`
 6. The `publish.yml` workflow packs and publishes all NuGet packages using NuGet trusted publishing. The repository or environment variable `NUGET_USER` must match the nuget.org profile name for the trusted publishing policy owner.
 7. Create GitHub release with release notes:
    - Added/Changed/Fixed

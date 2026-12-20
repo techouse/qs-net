@@ -364,6 +364,140 @@ public class Qs6171DecoderResultTests
         decoded["a"].Should().BeAssignableTo<ISet<object?>>().Which.Should().BeEquivalentTo(["x"]);
     }
 
+    [Theory]
+    [InlineData("a=1")]
+    [InlineData("a[b]=1")]
+    [InlineData("a=1&b[c]=1")]
+    [InlineData("a=1&a[extra]=2")]
+    public void ShouldNotMutateADualDictionaryImplementingPrimitiveEnumerableReturnedByDecoder(string query)
+    {
+        var child = new System.Collections.Hashtable { ["x"] = "keep" };
+        var dual = new DualDictionary { ["inner"] = child };
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value && value == "1" ? dual : Utils.Decode(value, charset)
+        };
+
+        var decoded = Qs.Decode(query, options);
+
+        ReferenceEquals(dual["inner"], child).Should().BeTrue();
+        dual.Should().ContainKey("inner").And.NotContainKey("extra");
+        child["x"].Should().Be("keep");
+
+        if (query == "a=1&b[c]=1")
+        {
+            var aMap = decoded["a"].Should().BeOfType<Dictionary<string, object?>>().Subject;
+            var bMap = decoded["b"].Should().BeOfType<Dictionary<string, object?>>().Subject;
+            var bcMap = bMap["c"].Should().BeOfType<Dictionary<string, object?>>().Subject;
+            bcMap.Should().BeSameAs(aMap);
+            aMap["inner"].Should().BeOfType<Dictionary<string, object?>>().Which["x"].Should().Be("keep");
+        }
+        else if (query == "a=1&a[extra]=2")
+        {
+            var aMap = decoded["a"].Should().BeOfType<Dictionary<string, object?>>().Subject;
+            aMap["extra"].Should().Be("2");
+            aMap["inner"].Should().BeOfType<Dictionary<string, object?>>().Which["x"].Should().Be("keep");
+        }
+    }
+
+    [Fact]
+    public void ShouldNotMutateADualSetOrAmbiguousPrimitiveEnumerableReturnedByDecoder()
+    {
+        var child = new System.Collections.Hashtable { ["x"] = "keep" };
+        var dualSet = new DualObjectSet { child };
+        var decodedSet = Qs.Decode("a=1&b=1", new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value && value == "1" ? dualSet : Utils.Decode(value, charset)
+        });
+
+        ReferenceEquals(((IEnumerable<object?>)dualSet).Single(), child).Should().BeTrue();
+        var setA = decodedSet["a"].Should().BeOfType<HashSet<object?>>().Subject;
+        ReferenceEquals(setA, dualSet).Should().BeFalse();
+        decodedSet["b"].Should().BeSameAs(setA);
+        setA.Single().Should().BeOfType<Dictionary<string, object?>>().Which["x"].Should().Be("keep");
+
+        var hiddenMap = new Dictionary<string, object?> { ["k"] = "orig" };
+        var ambiguous = new AmbiguousPrimitiveSequence(hiddenMap);
+        var decodedSeq = Qs.Decode("a=1&a[0][added]=2", new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value && value == "1" ? ambiguous : Utils.Decode(value, charset)
+        });
+
+        hiddenMap.Should().Equal(new Dictionary<string, object?> { ["k"] = "orig" });
+        CompatJson.ToJson(decodedSeq).Should().Be("{\"a\":[{\"k\":\"orig\",\"added\":\"2\"}]}");
+    }
+
+    [Fact]
+    public void ShouldKeepNonPlainHolderUntouchedAndNotMutateReadOnlyDecoderContainers()
+    {
+        var sparseList = new List<object?> { "x", Undefined.Instance, "y" };
+        var holder = new Holder(sparseList);
+
+        var fromObj = Qs.Decode(new Dictionary<string, object?> { ["a"] = holder });
+        fromObj["a"].Should().BeSameAs(holder);
+        holder.List.Should().BeSameAs(sparseList);
+        sparseList.Should().HaveCount(3);
+        sparseList[1].Should().BeSameAs(Undefined.Instance);
+
+        var fromDecoder = Qs.Decode("a=1", new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind == DecodeKind.Value ? holder : Utils.Decode(value, charset)
+        });
+        fromDecoder["a"].Should().BeSameAs(holder);
+        sparseList.Should().HaveCount(3);
+
+        var readOnlyList = new System.Collections.ObjectModel.ReadOnlyCollection<object?>(
+            new object?[] { Undefined.Instance, "z" }
+        );
+        var fixedArray = new object?[] { Undefined.Instance, "r" };
+        var readOnlyDict = new System.Collections.ObjectModel.ReadOnlyDictionary<string, object?>(
+            new Dictionary<string, object?> { ["drop"] = Undefined.Instance, ["list"] = readOnlyList }
+        );
+        var decoded = Qs.Decode("a=1&b=2", new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+                kind != DecodeKind.Value ? Utils.Decode(value, charset) : value == "1" ? fixedArray : readOnlyDict
+        });
+
+        CompatJson.ToJson(decoded).Should().Be("{\"a\":[\"r\"],\"b\":{\"list\":[\"z\"]}}");
+        fixedArray[0].Should().BeSameAs(Undefined.Instance);
+        readOnlyList.Should().HaveCount(2);
+    }
+
+    private sealed class Holder(List<object?> list)
+    {
+        public List<object?> List { get; } = list;
+    }
+
+    private sealed class DualDictionary : Dictionary<string, object?>, IEnumerable<int>
+    {
+        IEnumerator<int> IEnumerable<int>.GetEnumerator() =>
+            Keys.Select(k => k.Length).GetEnumerator();
+    }
+
+    private sealed class DualObjectSet : HashSet<object?>, IEnumerable<int>
+    {
+        IEnumerator<int> IEnumerable<int>.GetEnumerator() =>
+            Enumerable.Range(0, Count).GetEnumerator();
+    }
+
+    private sealed class AmbiguousPrimitiveSequence(Dictionary<string, object?> hidden) : IEnumerable<int>
+    {
+        public IEnumerator<int> GetEnumerator()
+        {
+            yield return 1;
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+        {
+            yield return hidden;
+        }
+    }
+
     private sealed class CountingSequence(int count) : IEnumerable<object?>
     {
         public int Enumerations { get; private set; }

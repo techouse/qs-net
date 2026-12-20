@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     uses: ./.github/workflows/test.yml
@@ -22,26 +26,74 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Get package version
+      - name: Validate release tag, version, and CHANGELOG.md
         id: get_version
         run: |
-          set -e
-          VERSION=$(awk -F'[<>]' '/^[[:space:]]*<QsNetPackageVersion>/ {print $3}' Directory.Build.props)
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          set -euo pipefail
+          VERSION=$(awk -F'[<>]' '/^[[:space:]]*<QsNetPackageVersion>/ { v=$3; gsub(/\r/, "", v); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v; exit }' Directory.Build.props)
+          TAG="${GITHUB_REF_NAME:-${GITHUB_REF#refs/tags/}}"
+
+          if [[ -z "$VERSION" ]]; then
+            echo "Failed to read QsNetPackageVersion from Directory.Build.props" >&2
+            exit 1
+          fi
+          if [[ "$TAG" != "v${VERSION}" ]]; then
+            echo "Release tag ($TAG) does not match Directory.Build.props version (v${VERSION})" >&2
+            exit 1
+          fi
+
+          CHANGELOG_BODY=$(awk -v ver="$VERSION" '
+            /^##[[:space:]]+/ {
+              line = $0
+              sub(/\r$/, "", line)
+              sub(/^##[[:space:]]+/, "", line)
+              sub(/[[:space:]]+$/, "", line)
+              if (insec) exit
+              if (line == ver || index(line, ver " ") == 1 || index(line, ver "\t") == 1) {
+                insec = 1
+                found = 1
+                next
+              }
+            }
+            insec { print }
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md) || {
+            echo "CHANGELOG.md does not contain an exact section heading for ${VERSION}" >&2
+            exit 1
+          }
+
+          if [[ -z "$(printf '%s' "$CHANGELOG_BODY" | tr -d '[:space:]')" ]]; then
+            echo "CHANGELOG.md section for ${VERSION} is empty" >&2
+            exit 1
+          fi
+
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
           # C# 15 needs the .NET 11 SDK (global.json); the packages target net10.0 and netstandard2.0.
           dotnet-version: '11.0.x'
       - name: Restore
-        run: dotnet restore
+        run: |
+          set -euo pipefail
+          cd "$(pwd -P)"
+          dotnet restore
       - name: Build & Pack
         run: |
+          set -euo pipefail
+          cd "$(pwd -P)"
+          mkdir -p ./artifacts
           dotnet pack src/QsNet/QsNet.csproj -c Release -o ./artifacts
           dotnet pack src/QsNet.AspNetCore/QsNet.AspNetCore.csproj -c Release -o ./artifacts
           dotnet pack src/QsNet.Flurl/QsNet.Flurl.csproj -c Release -o ./artifacts
           dotnet pack src/QsNet.Refit/QsNet.Refit.csproj -c Release -o ./artifacts
           dotnet pack src/QsNet.RestSharp/QsNet.RestSharp.csproj -c Release -o ./artifacts
+      - name: Validate packed NuGet dependencies
+        run: |
+          set -euo pipefail
+          cd "$(pwd -P)"
+          python3 .github/scripts/verify_nupkgs.py ./artifacts "$VERSION"
       - name: NuGet login
         uses: NuGet/login@v1
         id: nuget-login
@@ -82,12 +134,24 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - name: Get package version
+      - name: Get and validate package version
         id: get_version
         run: |
-          set -e
-          VERSION=$(awk -F'[<>]' '/^[[:space:]]*<QsNetPackageVersion>/ {print $3}' Directory.Build.props)
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          set -euo pipefail
+          VERSION=$(awk -F'[<>]' '/^[[:space:]]*<QsNetPackageVersion>/ { v=$3; gsub(/\r/, "", v); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v; exit }' Directory.Build.props)
+          TAG="${GITHUB_REF_NAME:-${GITHUB_REF#refs/tags/}}"
+
+          if [[ -z "$VERSION" ]]; then
+            echo "Failed to read QsNetPackageVersion from Directory.Build.props" >&2
+            exit 1
+          fi
+          if [[ "$TAG" != "v${VERSION}" ]]; then
+            echo "Release tag ($TAG) does not match Directory.Build.props version (v${VERSION})" >&2
+            exit 1
+          fi
+
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - name: Download package artifact
         uses: actions/download-artifact@v8
         with:
@@ -96,22 +160,43 @@ jobs:
       - name: Create tag-specific CHANGELOG
         id: create_changelog
         run: |
-          set -e
-          CHANGELOG_PATH=$RUNNER_TEMP/CHANGELOG.md
-          awk '/^##[[:space:]].*/ { if (count == 1) exit; count++; print } count == 1 && !/^##[[:space:]].*/ { print }' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > $CHANGELOG_PATH
-          echo -en "\n[https://www.nuget.org/packages/QsNet](https://www.nuget.org/packages/QsNet)" >> $CHANGELOG_PATH
-          echo -en "\n[https://www.nuget.org/packages/QsNet.AspNetCore](https://www.nuget.org/packages/QsNet.AspNetCore)" >> $CHANGELOG_PATH
-          echo -en "\n[https://www.nuget.org/packages/QsNet.Flurl](https://www.nuget.org/packages/QsNet.Flurl)" >> $CHANGELOG_PATH
-          echo -en "\n[https://www.nuget.org/packages/QsNet.Refit](https://www.nuget.org/packages/QsNet.Refit)" >> $CHANGELOG_PATH
-          echo -en "\n[https://www.nuget.org/packages/QsNet.RestSharp](https://www.nuget.org/packages/QsNet.RestSharp)" >> $CHANGELOG_PATH
-          echo "CHANGELOG_PATH=$CHANGELOG_PATH" >> $GITHUB_ENV
+          set -euo pipefail
+          CHANGELOG_PATH="$RUNNER_TEMP/CHANGELOG.md"
+          awk -v ver="$VERSION" '
+            /^##[[:space:]]+/ {
+              line = $0
+              sub(/\r$/, "", line)
+              sub(/^##[[:space:]]+/, "", line)
+              sub(/[[:space:]]+$/, "", line)
+              if (insec) exit
+              if (line == ver || index(line, ver " ") == 1 || index(line, ver "\t") == 1) {
+                print
+                insec = 1
+                found = 1
+                next
+              }
+            }
+            insec { print }
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$CHANGELOG_PATH"
+          if [[ -z "$(tail -n +2 "$CHANGELOG_PATH" | tr -d '[:space:]')" ]]; then
+            echo "Extracted CHANGELOG.md section for ${VERSION} is empty" >&2
+            exit 1
+          fi
+          printf '\n[https://www.nuget.org/packages/QsNet](https://www.nuget.org/packages/QsNet)\n' >> "$CHANGELOG_PATH"
+          printf '[https://www.nuget.org/packages/QsNet.AspNetCore](https://www.nuget.org/packages/QsNet.AspNetCore)\n' >> "$CHANGELOG_PATH"
+          printf '[https://www.nuget.org/packages/QsNet.Flurl](https://www.nuget.org/packages/QsNet.Flurl)\n' >> "$CHANGELOG_PATH"
+          printf '[https://www.nuget.org/packages/QsNet.Refit](https://www.nuget.org/packages/QsNet.Refit)\n' >> "$CHANGELOG_PATH"
+          printf '[https://www.nuget.org/packages/QsNet.RestSharp](https://www.nuget.org/packages/QsNet.RestSharp)\n' >> "$CHANGELOG_PATH"
+          echo "CHANGELOG_PATH=$CHANGELOG_PATH" >> "$GITHUB_ENV"
       - name: Create release
         id: create_release
         uses: softprops/action-gh-release@v3
         with:
           name: ${{ env.VERSION }}
-          tag_name: v${{ env.VERSION }}
+          tag_name: ${{ env.TAG }}
           body_path: ${{ env.CHANGELOG_PATH }}
+          prerelease: ${{ contains(env.VERSION, '-') }}
           files: |
             ./artifacts/QsNet.${{ env.VERSION }}.nupkg
             ./artifacts/QsNet.${{ env.VERSION }}.snupkg

@@ -71,7 +71,7 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
 - Comma-list limit behavior is deterministic:
   - `ThrowOnLimitExceeded = true` throws on overflow.
   - `ThrowOnLimitExceeded = false` preserves every value in a numeric-keyed overflow dictionary.
-- Behavior matches Node `qs` v6.17.1. Canonical list indices stop at `2^53 - 1`; larger numeric keys stay ordinary
+- Behavior matches Node `qs` v6.17.2. Canonical list indices stop at `2^53 - 1`; larger numeric keys stay ordinary
   string keys (Decision D9).
 - Structured input (`IDictionary` or key/value pairs) is copied before merging, so the caller's dictionaries and lists
   are never modified, and merging cyclic values terminates (Decision D6).
@@ -182,8 +182,10 @@ Qs.Decode(
 // => { "a": "☺" }
 ```
 
-Only decimal references are interpreted (`&#x41;` stays literal), code points above `U+FFFF` become surrogate pairs,
-each value of a comma-split list is interpreted on its own, and a reference above `U+10FFFF` stays literal.
+References are only interpreted when the effective charset is ISO-8859-1 (set directly or detected by `CharsetSentinel`);
+with UTF-8 they stay literal. Only decimal references are interpreted (`&#x41;` stays literal), code points above
+`U+FFFF` become surrogate pairs, each value of a comma-split list is interpreted on its own, and a reference above
+`U+10FFFF` or a lone surrogate half becomes `U+FFFD` (Decision A).
 
 ### Lists
 
