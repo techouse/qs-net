@@ -174,7 +174,12 @@ internal static class Decoder
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
         var decodedContainer = false;
-        Dictionary<string, List<object?>>? ownedLists = null;
+        Dictionary<string, object>? ownedContainers = null;
+        var trackLog = options.Duplicates == Duplicates.Combine && options.ParseLists;
+        List<string>? logKeys = trackLog ? [] : null;
+        List<object?>? logValues = trackLog ? [] : null;
+        var hasBracketKey = false;
+        var hasPair = false;
 
         for (var i = 0; i < parts.Count; i++)
         {
@@ -273,10 +278,28 @@ internal static class Decoder
             if (isBracketArrayKey && Utils.IsListLike(value))
                 value = new List<object?> { value };
 
+            // Logged before soft comma-overflow promotion below, since later duplicates grow an overflow map in place.
+            if (logKeys is not null && logValues is not null)
+            {
+                logKeys.Add(key);
+                logValues.Add(value);
+            }
+
             // A comma list longer than the limit, or any list a custom decoder returned in comma mode, becomes an
             // overflow map (or throws), like qs `combine([], val)`, which copies the elements.
             if (options.Comma && value is IList { Count: var count } longList and not byte[] && count > options.ListLimit)
                 value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
+
+            if (logKeys is not null && !hadExisting && !hasPair)
+            {
+                if (key.EndsWith("[]", StringComparison.Ordinal))
+                {
+                    hasBracketKey = true;
+                    hasPair = obj.ContainsKey(key.Substring(0, key.Length - 2));
+                }
+                else if (hasBracketKey)
+                    hasPair = obj.ContainsKey(key + "[]");
+            }
 
             if (hadExisting)
                 switch (options.Duplicates)
@@ -284,10 +307,11 @@ internal static class Decoder
                     case Duplicates.Combine:
                     case Duplicates.First when isBracketArrayKey:
                     case Duplicates.Last when isBracketArrayKey:
-                        obj[key] = CombineDuplicate(key, existingVal, value, options, ref ownedLists);
+                        obj[key] = CombineDuplicate(key, existingVal, value, options, ref ownedContainers);
                         break;
                     case Duplicates.Last:
                         obj[key] = value;
+                        ownedContainers?.Remove(key);
                         break;
                     case Duplicates.First:
                     default:
@@ -298,6 +322,9 @@ internal static class Decoder
                 obj[key] = value;
         }
 
+        if (hasPair && logKeys is not null && logValues is not null)
+            FoldBracketSpellings(obj, logKeys, logValues, options);
+
         // Parsing reads decoder results through live references, as qs does; merging is what updates
         // containers, so copy them once, before merging, with what the decoder left in them.
         if (decodedContainer)
@@ -305,34 +332,200 @@ internal static class Decoder
         return obj;
     }
 
+    private sealed class KeyTreeNode
+    {
+        public int Ends;
+        public int Passes;
+        public readonly Dictionary<string, KeyTreeNode> Next = new(StringComparer.Ordinal);
+    }
+
+    private static bool IsBracketedAsciiDigits(string segment)
+    {
+        if (segment.Length < 3 || segment[0] != '[' || segment[segment.Length - 1] != ']')
+            return false;
+
+        for (var i = 1; i < segment.Length - 1; i++)
+        {
+            var ch = segment[i];
+            if (ch < '0' || ch > '9')
+                return false;
+        }
+
+        return true;
+    }
+
+    private static object? CopyUnownedOverflow(object? value)
+    {
+        if (!Utils.IsOverflow(value) || value is not IDictionary overflow)
+            return value;
+
+        var copy = new Dictionary<object, object?>(overflow.Count);
+        foreach (DictionaryEntry entry in overflow)
+            copy[entry.Key] = entry.Value;
+        Utils.CopyMetadata(overflow, copy);
+        return copy;
+    }
+
+    private static object CombineDuplicateValue(object? existing, object? value, bool own, DecodeOptions options)
+    {
+        if (own && existing is List<object?> list && TryAppend(list, value, options.ListLimit))
+            return list;
+
+        // `CombineWithLimit` mutates a mutable overflow target in place, so copy one that was not created here.
+        var target = own ? existing : CopyUnownedOverflow(existing);
+        return Utils.CombineWithLimit(target, value, options);
+    }
+
     /// <summary>
-    ///     Combines a repeated key's value into the existing one. A list this parse created for the key by an
-    ///     earlier combine is appended to in place while it stays within <see cref="DecodeOptions.ListLimit" />
-    ///     (copying it for every repeat would make a key repeated <c>n</c> times cost <c>O(n²)</c>); everything
-    ///     else, including the step past the limit, takes <see cref="Utils.CombineWithLimit" />.
+    ///     Rebuilds paired plain and <c>[]</c> spellings in arrival order under whichever spelling appeared first
+    ///     (upstream Node <c>qs</c> commit <c>0ca5fa89</c>, without JS-only <c>__proto__</c> substring exclusion
+    ///     because QsNet treats all string keys uniformly as data).
+    /// </summary>
+    private static void FoldBracketSpellings(
+        Dictionary<string, object?> obj,
+        List<string> logKeys,
+        List<object?> logValues,
+        DecodeOptions options
+    )
+    {
+        var keys = new List<string>(obj.Keys);
+        var bases = new List<string>();
+        foreach (var key in keys)
+        {
+            if (key.Length <= 2 || !key.EndsWith("[]", StringComparison.Ordinal))
+                continue;
+
+            var baseKey = key.Substring(0, key.Length - 2);
+            if (!baseKey.EndsWith("[]", StringComparison.Ordinal) && obj.ContainsKey(baseKey))
+                bases.Add(baseKey);
+        }
+
+        if (bases.Count == 0)
+            return;
+
+        var segmentsOf = new Dictionary<string, List<string>>(keys.Count, StringComparer.Ordinal);
+        var root = new KeyTreeNode();
+        try
+        {
+            foreach (var key in keys)
+            {
+                var segments = SplitKeyIntoSegments(key, options.AllowDots, options.Depth, options.StrictDepth);
+                segmentsOf[key] = segments;
+                var node = root;
+                foreach (var seg in segments)
+                {
+                    if (!node.Next.TryGetValue(seg, out var child))
+                    {
+                        child = new KeyTreeNode();
+                        node.Next[seg] = child;
+                    }
+
+                    node = child;
+                    node.Passes++;
+                }
+
+                node.Ends++;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // `StrictDepth` throws here; leave keys intact so `ParseKeys` throws in original order.
+            return;
+        }
+
+        var valsByGroup = new Dictionary<string, List<object?>>(StringComparer.Ordinal);
+        foreach (var baseKey in bases)
+        {
+            var baseSegments = segmentsOf[baseKey];
+            var bracketKey = baseKey + "[]";
+            var bracketSegments = segmentsOf[bracketKey];
+            var foldable = bracketSegments.Count == baseSegments.Count + 1
+                           && bracketSegments[baseSegments.Count] == "[]"
+                           && !IsBracketedAsciiDigits(baseSegments[baseSegments.Count - 1]);
+            var node = root;
+            if (foldable)
+            {
+                for (var s = 0; s < baseSegments.Count; s++)
+                {
+                    var seg = baseSegments[s];
+                    if (seg == "[]" || (s > 0 && node.Ends != 0))
+                    {
+                        foldable = false;
+                        break;
+                    }
+
+                    node = node.Next[seg];
+                }
+            }
+
+            var bracketVal = obj[bracketKey];
+            if (foldable && node.Passes == 2 && !ShouldCreateEmptyList(options, bracketVal))
+                valsByGroup[baseKey] = [];
+        }
+
+        if (valsByGroup.Count == 0)
+            return;
+
+        var firstByGroup = new Dictionary<string, string>(valsByGroup.Count, StringComparer.Ordinal);
+        var groupOrder = new List<string>(valsByGroup.Count);
+        for (var idx = 0; idx < logKeys.Count; idx++)
+        {
+            var entryKey = logKeys[idx];
+            var group = entryKey.EndsWith("[]", StringComparison.Ordinal)
+                ? entryKey.Substring(0, entryKey.Length - 2)
+                : entryKey;
+            if (!valsByGroup.TryGetValue(group, out var groupVals))
+                continue;
+
+            if (!firstByGroup.ContainsKey(group))
+            {
+                firstByGroup[group] = entryKey;
+                groupOrder.Add(group);
+            }
+
+            groupVals.Add(logValues[idx]);
+        }
+
+        foreach (var group in groupOrder)
+        {
+            var survivor = firstByGroup[group];
+            var vals = valsByGroup[group];
+            var folded = vals[0];
+            for (var v = 1; v < vals.Count; v++)
+                // `vals[0]` can belong to a custom decoder, so only append/mutate in place after `v == 1`.
+                folded = CombineDuplicateValue(folded, vals[v], own: v > 1, options);
+
+            var otherKey = survivor == group ? group + "[]" : group;
+            obj.Remove(otherKey);
+            obj[survivor] = folded;
+        }
+    }
+
+    /// <summary>
+    ///     Combines a repeated key's value into the existing one. A list or overflow map this parse created for
+    ///     the key by an earlier combine is grown in place while it stays within
+    ///     <see cref="DecodeOptions.ListLimit" /> (copying a list for every repeat would make a key repeated
+    ///     <c>n</c> times cost <c>O(n²)</c>); everything else, including the step past the limit and any borrowed
+    ///     overflow map, takes <see cref="Utils.CombineWithLimit" /> on an owned target.
     /// </summary>
     internal static object? CombineDuplicate(
         string key,
         object? existing,
         object? value,
         DecodeOptions options,
-        ref Dictionary<string, List<object?>>? ownedLists
+        ref Dictionary<string, object>? ownedContainers
     )
     {
-        if (existing is List<object?> list
-            && ownedLists is not null
-            && ownedLists.TryGetValue(key, out var owned)
-            && ReferenceEquals(owned, list))
-        {
-            if (TryAppend(list, value, options.ListLimit))
-                return list;
-        }
+        var own = existing is not null
+                  && ownedContainers is not null
+                  && ownedContainers.TryGetValue(key, out var owned)
+                  && ReferenceEquals(owned, existing);
 
-        var combined = Utils.CombineWithLimit(existing, value, options);
-        if (combined is List<object?> fresh)
-            (ownedLists ??= new Dictionary<string, List<object?>>(StringComparer.Ordinal))[key] = fresh;
+        var combined = CombineDuplicateValue(existing, value, own, options);
+        if (combined is List<object?> || Utils.IsOverflow(combined))
+            (ownedContainers ??= new Dictionary<string, object>(StringComparer.Ordinal))[key] = combined;
         else
-            ownedLists?.Remove(key);
+            ownedContainers?.Remove(key);
         return combined;
     }
 

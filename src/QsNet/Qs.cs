@@ -268,8 +268,8 @@ public static class Qs
         var decodedKeyBuckets = new Dictionary<string, string>();
         // One copier for every pair, so values shared between pairs stay shared in the copy.
         var copier = new InputCopier();
-        // Lists a repeated key's combine created, so the next repeat appends instead of copying.
-        Dictionary<string, List<object?>>? ownedLists = null;
+        // Containers a repeated key's combine created, so the next repeat appends instead of copying.
+        Dictionary<string, object>? ownedContainers = null;
 
         foreach (var (rawKey, decodedKey, rawValue) in pairs)
         {
@@ -289,10 +289,11 @@ public static class Qs
                 case Duplicates.Combine:
                 case Duplicates.First when isBracketArrayKey:
                 case Duplicates.Last when isBracketArrayKey:
-                    result[bucketKey] = Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedLists);
+                    result[bucketKey] = Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedContainers);
                     break;
                 case Duplicates.Last:
                     result[bucketKey] = value;
+                    ownedContainers?.Remove(bucketKey);
                     break;
                 case Duplicates.First:
                 default:

@@ -23,11 +23,27 @@ public class DecodeScalingTests
 
     public static TheoryData<string> Workloads =>
     [
-        "duplicates", "push", "indexed", "reversed", "sparse", "nested", "mixed", "overflow"
+        "duplicates", "push", "indexed", "reversed", "sparse", "nested", "mixed", "overflow",
+        "folded-many-pairs", "folded-hot-pair"
     ];
 
     private static string Query(string workload, int n)
     {
+        if (workload == "folded-many-pairs")
+        {
+            var folded = new StringBuilder(n * 24);
+            for (var i = 0; i < n; i++)
+            {
+                if (i > 0) folded.Append('&');
+                folded.Append("k").Append(i).Append("=0");
+            }
+            for (var i = 0; i < n; i++)
+                folded.Append("&k").Append(i).Append("[]=1");
+            for (var i = 0; i < n; i++)
+                folded.Append("&k").Append(i).Append("=2");
+            return folded.ToString();
+        }
+
         var sb = new StringBuilder(n * 12);
         for (var i = 0; i < n; i++)
         {
@@ -53,6 +69,10 @@ public class DecodeScalingTests
                 case "nested":
                     sb.Append("a[").Append(i / 4).Append("][").Append(i % 4).Append("]=x");
                     break;
+                case "folded-hot-pair":
+                    if (i % 2 == 0) sb.Append("a=").Append(i);
+                    else sb.Append("a[]=").Append(i);
+                    break;
                 default: // mixed scalars and containers under one key
                     if (i % 2 == 0) sb.Append("a=").Append(i);
                     else sb.Append("a[k").Append(i).Append("]=y");
@@ -66,7 +86,7 @@ public class DecodeScalingTests
     private static DecodeOptions Options(string workload, int n) =>
         workload == "overflow"
             ? new DecodeOptions { ParameterLimit = n + 10 } // the default list limit: soft overflow
-            : new DecodeOptions { ParameterLimit = n + 10, ListLimit = n * 8 + 10 };
+            : new DecodeOptions { ParameterLimit = n * 4 + 10, ListLimit = n * 8 + 10 };
 
     private static long Allocated(string workload, int n)
     {

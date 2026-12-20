@@ -969,8 +969,227 @@ public class Qs6172CompatibilityTests
             DecoderWithKind = (value, _, kind) => kind == DecodeKind.Value && value == "S" ? shared : value
         };
 
-        CompatJson.ToJson(Qs.Decode("a=S&a[]=x&a=S", options)).Should().Be("{\"a\":[\"s\",\"s\",\"x\"]}");
+        // Updated from Node qs 6.17.2 (["s","s","x"]) to upstream 0ca5fa89 (["s","x","s"]).
+        CompatJson.ToJson(Qs.Decode("a=S&a[]=x&a=S", options)).Should().Be("{\"a\":[\"s\",\"x\",\"s\"]}");
         shared.Should().Equal("s");
+    }
+
+    #endregion
+
+    #region decode: plain and [] values keep input order (upstream 0ca5fa89)
+
+    // Upstream 0ca5fa89 (post-6.17.2): expected values are verified against Node qs at 0ca5fa89.
+    // Cases requiring unreleased post-6.17.2 options (strictEmptyHandling/emptyValue) or non-string
+    // key decoder return values (DecodeKey explicitly rejects non-strings) are excluded.
+
+    public static TheoryData<string, DecodeOptions, string> PlainAndBracketInputOrderCases =>
+        new()
+        {
+            { "a[]=x&a=y&a[]=z", new DecodeOptions(), "{\"a\":[\"x\",\"y\",\"z\"]}" },
+            { "a=x&a[]=y&a=z", new DecodeOptions(), "{\"a\":[\"x\",\"y\",\"z\"]}" },
+            { "a[]=x&a=y&a[]=z&a[]=w", new DecodeOptions(), "{\"a\":[\"x\",\"y\",\"z\",\"w\"]}" },
+            {
+                "a[]=x&a=y&a[]=z",
+                new DecodeOptions { ListLimit = 1 },
+                "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\"}}"
+            },
+            {
+                "a=x&a[]=y&a=z&a=w",
+                new DecodeOptions { ListLimit = 1 },
+                "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\",\"3\":\"w\"}}"
+            },
+            { "a[b]=x&a[b][]=y&a[b]=z", new DecodeOptions(), "{\"a\":{\"b\":[\"x\",\"y\",\"z\"]}}" },
+            {
+                "a[x]&a[x][]&a[x]=",
+                new DecodeOptions { StrictNullHandling = true },
+                "{\"a\":{\"x\":[null,null,\"\"]}}"
+            },
+            {
+                "a=v0&a[]=v1,v2&a=v3",
+                new DecodeOptions { Comma = true },
+                "{\"a\":[\"v0\",[\"v1\",\"v2\"],\"v3\"]}"
+            },
+            {
+                "a=1,2&a[]=x&a=3",
+                new DecodeOptions { Comma = true },
+                "{\"a\":[\"1\",\"2\",\"x\",\"3\"]}"
+            },
+            {
+                "a[]=1,2&a=x&a[]=3,4",
+                new DecodeOptions { Comma = true },
+                "{\"a\":[[\"1\",\"2\"],\"x\",[\"3\",\"4\"]]}"
+            },
+            {
+                "a=1,2,3&a[]=x&a=y",
+                new DecodeOptions { Comma = true, ListLimit = 2 },
+                "{\"a\":{\"0\":\"1\",\"1\":\"2\",\"2\":\"3\",\"3\":\"x\",\"4\":\"y\"}}"
+            },
+            { "b=x&b[]=y&b=z&=w", new DecodeOptions(), "{\"b\":[\"x\",\"y\",\"z\"]}" },
+            {
+                "a.b=x&a.b[]=y&a.b=z",
+                new DecodeOptions { AllowDots = true },
+                "{\"a\":{\"b\":[\"x\",\"y\",\"z\"]}}"
+            },
+            {
+                "a[b%252ec]=x&a[b%252Ec][]=y&a[b%252ec]=z",
+                new DecodeOptions { AllowDots = true, DecodeDotInKeys = true },
+                "{\"a\":{\"b.c\":[\"x\",\"y\",\"z\"]}}"
+            },
+            {
+                "a[]&a=x&a[]=y",
+                new DecodeOptions { AllowEmptyLists = true },
+                "{\"a\":[\"\",\"x\",\"y\"]}"
+            },
+            {
+                "a[]&a=x&a[]",
+                new DecodeOptions { AllowEmptyLists = true, StrictNullHandling = true },
+                "{\"a\":[null,\"x\",null]}"
+            },
+            {
+                "a=x&a[]=y&a=z",
+                new DecodeOptions { ListLimit = 0 },
+                "{\"a\":{\"0\":\"x\",\"1\":\"y\",\"2\":\"z\"}}"
+            },
+            { "5[]=x&b=1&5=y", new DecodeOptions(), "{\"5\":[\"x\",\"y\"],\"b\":\"1\"}" },
+            {
+                "a[\u0661]=x&a[\u0661][]=y&a[\u0661]=z",
+                new DecodeOptions(),
+                "{\"a\":{\"\u0661\":[\"x\",\"y\",\"z\"]}}"
+            },
+            // QsNet treats prototype-named keys and substrings uniformly as ordinary string keys.
+            {
+                "__proto__[]=x&__proto__=y&__proto__[]=z",
+                new DecodeOptions(),
+                "{\"__proto__\":[\"x\",\"y\",\"z\"]}"
+            },
+            {
+                "x__proto__y=1&x__proto__y[]=2&x__proto__y=3",
+                new DecodeOptions(),
+                "{\"x__proto__y\":[\"1\",\"2\",\"3\"]}"
+            },
+            // Non-folding controls (identical in 6.17.2 and 0ca5fa89).
+            {
+                "a[]=x&a=y&a[]=z",
+                new DecodeOptions { Duplicates = Duplicates.First },
+                "{\"a\":[\"x\",\"z\",\"y\"]}"
+            },
+            {
+                "a=x&a[]=y&a=z",
+                new DecodeOptions { Duplicates = Duplicates.Last },
+                "{\"a\":[\"z\",\"y\"]}"
+            },
+            {
+                "a=x&a[]=y&a=z",
+                new DecodeOptions { ParseLists = false },
+                "{\"a\":{\"0\":[\"x\",\"y\"],\"1\":\"z\"}}"
+            },
+            {
+                "a[]&a=x",
+                new DecodeOptions { AllowEmptyLists = true, StrictNullHandling = true },
+                "{\"a\":[\"x\"]}"
+            },
+            { "a[0]=x&a[0][]=y&a[0]=z", new DecodeOptions(), "{\"a\":[[\"x\",\"z\",\"y\"]]}" },
+            { "a[01]=x&a[01][]=y&a[01]=z", new DecodeOptions(), "{\"a\":{\"01\":[\"x\",\"z\",\"y\"]}}" },
+            {
+                "a=w&a[b]=x&a[b][]=y&a[b]=z",
+                new DecodeOptions(),
+                "{\"a\":{\"0\":\"w\",\"1\":{\"b\":[\"x\",\"z\"]},\"b\":[\"y\"]}}"
+            },
+            {
+                "a[b]=x&a[b][]=y&a[b]=z",
+                new DecodeOptions { Depth = 1 },
+                "{\"a\":{\"b\":{\"0\":\"x\",\"1\":\"z\",\"[]\":\"y\"}}}"
+            },
+            {
+                "a[]=x&a=y&a[]=z&a[b]=w",
+                new DecodeOptions(),
+                "{\"a\":{\"0\":\"x\",\"1\":\"z\",\"2\":\"y\",\"b\":\"w\"}}"
+            },
+            {
+                "a[][b]=x&a[][b][]=y&a[][b]=z",
+                new DecodeOptions(),
+                "{\"a\":[{\"b\":[\"x\",\"z\",\"y\"]}]}"
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(PlainAndBracketInputOrderCases))]
+    public void PlainAndBracketValuesKeepInputOrder(
+        string query,
+        DecodeOptions options,
+        string expectedJson
+    )
+    {
+        CompatJson.ToJson(Qs.Decode(query, options)).Should().Be(expectedJson);
+    }
+
+    [Fact]
+    public void FoldedBracketSpellingsPreserveSurvivorKeyInsertionOrder()
+    {
+        var r1 = Qs.Decode("a[]=x&b=1&a=y&a[]=z&c=2");
+        r1.Keys.Should().Equal("a", "b", "c");
+        CompatJson.ToJson(r1).Should().Be("{\"a\":[\"x\",\"y\",\"z\"],\"b\":\"1\",\"c\":\"2\"}");
+
+        var r2 = Qs.Decode("b=1&a=x&c=2&a[]=y&a=z");
+        r2.Keys.Should().Equal("b", "a", "c");
+        CompatJson.ToJson(r2).Should().Be("{\"b\":\"1\",\"a\":[\"x\",\"y\",\"z\"],\"c\":\"2\"}");
+
+        var multi = Qs.Decode("p[]=1&q=a&p=2&r=ok&q[]=b&p[]=3&q=c");
+        multi.Keys.Should().Equal("p", "q", "r");
+        CompatJson.ToJson(multi).Should()
+            .Be("{\"p\":[\"1\",\"2\",\"3\"],\"q\":[\"a\",\"b\",\"c\"],\"r\":\"ok\"}");
+    }
+
+    [Fact]
+    public void FoldedBracketSpellingsSupportRenamingDecoderStrictErrorsAndBorrowedContainers()
+    {
+        var renaming = new DecodeOptions
+        {
+            DecoderWithKind = (value, charset, kind) =>
+            {
+                var decoded = Utils.Decode(value, charset);
+                return kind == DecodeKind.Key && decoded == "x" ? "a[]" : decoded;
+            }
+        };
+        CompatJson.ToJson(Qs.Decode("a[]=1&a=2&x=3", renaming)).Should().Be("{\"a\":[\"1\",\"2\",\"3\"]}");
+
+        Action limitExceeded = () =>
+            Qs.Decode("a=x&a[]=y&a=z", new DecodeOptions { ListLimit = 2, ThrowOnLimitExceeded = true });
+        limitExceeded.Should().Throw<InvalidOperationException>().WithMessage("*List limit exceeded*");
+
+        Action limitBeforeDepth = () => Qs.Decode(
+            "a[]=x&a=y&b[c][d]=1",
+            new DecodeOptions { Depth = 1, StrictDepth = true, ListLimit = 1, ThrowOnLimitExceeded = true }
+        );
+        limitBeforeDepth.Should().Throw<InvalidOperationException>().WithMessage("*List limit exceeded*");
+
+        Action depthBeforeLimit = () => Qs.Decode(
+            "b[c][d]=1&a[]=x&a=y",
+            new DecodeOptions { Depth = 1, StrictDepth = true, ListLimit = 1, ThrowOnLimitExceeded = true }
+        );
+        depthBeforeLimit.Should().Throw<InvalidOperationException>().WithMessage("*depth*");
+
+        var readOnly = new List<object?> { "E" }.AsReadOnly();
+        var readOnlyOpts = new DecodeOptions
+        {
+            DecoderWithKind = (value, _, kind) => kind == DecodeKind.Value && value == "S" ? readOnly : value
+        };
+        CompatJson.ToJson(Qs.Decode("a=S&a[]=x&a=S", readOnlyOpts)).Should().Be("{\"a\":[\"E\",\"x\",\"E\"]}");
+
+        // Borrowed overflow map returned by custom decoder must never be mutated on first duplicate or replay.
+        var borrowedOverflow = new Dictionary<object, object?> { ["0"] = "1", ["1"] = "2" };
+        Utils.MarkOverflow(borrowedOverflow, 1);
+        var overflowOpts = new DecodeOptions
+        {
+            ListLimit = 1,
+            DecoderWithKind = (value, _, kind) =>
+                kind == DecodeKind.Value && value == "B" ? borrowedOverflow : value
+        };
+        CompatJson.ToJson(Qs.Decode("a=B&a[]=x&a=y", overflowOpts)).Should()
+            .Be("{\"a\":{\"0\":\"1\",\"1\":\"2\",\"2\":\"x\",\"3\":\"y\"}}");
+        borrowedOverflow.Count.Should().Be(2);
+        borrowedOverflow["0"].Should().Be("1");
+        borrowedOverflow["1"].Should().Be("2");
     }
 
     #endregion
