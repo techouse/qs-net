@@ -414,7 +414,61 @@ internal static class Decoder
     private static bool IsLazyEnumerable(object? value) =>
         value is IEnumerable<object?> and not (ICollection or ICollection<object?> or IReadOnlyCollection<object?>);
 
-    private static readonly ConcurrentDictionary<Type, PropertyInfo?> WrapperItemsProperties = new();
+    private readonly record struct TrustedListInfo(bool InheritsBclContract, PropertyInfo? ItemsProperty);
+
+    private static readonly ConcurrentDictionary<Type, TrustedListInfo> TrustedListTypeCache = new();
+
+    private static TrustedListInfo InspectListType(Type type)
+    {
+        for (var cur = type; cur is not null && cur != typeof(object); cur = cur.BaseType)
+        {
+            if (!cur.IsGenericType)
+                continue;
+
+            var def = cur.GetGenericTypeDefinition();
+            var isList = def == typeof(List<>);
+            var isWrapper = def == typeof(ReadOnlyCollection<>) || def == typeof(Collection<>);
+            if (!isList && !isWrapper)
+                continue;
+
+            if (cur != type && !InheritsCountAndEnumerationFrom(type, cur))
+                return default;
+
+            var itemsProp = isWrapper
+                ? cur.GetProperty("Items", BindingFlags.Instance | BindingFlags.NonPublic)
+                : null;
+            return new TrustedListInfo(true, itemsProp);
+        }
+
+        return default;
+    }
+
+    private static bool InheritsCountAndEnumerationFrom(Type derivedType, Type bclBaseType)
+    {
+        foreach (var iface in derivedType.GetInterfaces())
+        {
+            var isRelevant =
+                iface == typeof(ICollection)
+                || iface == typeof(IEnumerable)
+                || (iface.IsGenericType
+                    && (iface.GetGenericTypeDefinition() == typeof(ICollection<>)
+                        || iface.GetGenericTypeDefinition() == typeof(IEnumerable<>)
+                        || iface.GetGenericTypeDefinition() == typeof(IReadOnlyCollection<>)));
+            if (!isRelevant)
+                continue;
+
+            var map = derivedType.GetInterfaceMap(iface);
+            for (var i = 0; i < map.InterfaceMethods.Length; i++)
+            {
+                var name = map.InterfaceMethods[i].Name;
+                if ((name == "get_Count" || name == "GetEnumerator")
+                    && map.TargetMethods[i].DeclaringType != bclBaseType)
+                    return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool IsTrustedCountCollection(object value)
     {
@@ -428,21 +482,14 @@ internal static class Decoder
             if (type == typeof(List<object?>))
                 return true;
 
-            if (!type.IsGenericType)
+            var info = TrustedListTypeCache.GetOrAdd(type, InspectListType);
+            if (!info.InheritsBclContract)
                 return false;
 
-            var def = type.GetGenericTypeDefinition();
-            if (def == typeof(List<>))
+            if (info.ItemsProperty is null)
                 return true;
 
-            if (def != typeof(ReadOnlyCollection<>) && def != typeof(Collection<>))
-                return false;
-
-            var itemsProp = WrapperItemsProperties.GetOrAdd(
-                type,
-                static t => t.GetProperty("Items", BindingFlags.Instance | BindingFlags.NonPublic)
-            );
-            if (itemsProp?.GetValue(current) is not { } inner)
+            if (info.ItemsProperty.GetValue(current) is not { } inner)
                 return false;
 
             current = inner;
@@ -623,20 +670,51 @@ internal static class Decoder
             groupVals.Add(logValues[idx]);
         }
 
-        foreach (var group in groupOrder)
+        // Pass 1: copy all group values through the shared InputCopier before any group grows a shared
+        // container in place, and shallow-detach top-level list/overflow operands of isolated groups so an
+        // earlier group's shared growth never leaks into a plain-combined group (DEC-12 Option A).
+        var plainOriginalByGroup = new bool[groupOrder.Count];
+        var allowListGrowthByGroup = new bool[groupOrder.Count];
+        for (var g = 0; g < groupOrder.Count; g++)
         {
+            var group = groupOrder[g];
             var survivor = firstByGroup[group];
-            var otherKey = survivor == group ? group + "[]" : group;
             var vals = valsByGroup[group];
             // Only grow a copier-owned shared container in place when `obj[group]` still holds the exact
             // original first token (neither combined with an earlier plain duplicate nor comma-promoted).
             var plainStillOriginal = survivor == group && ReferenceEquals(obj[group], vals[0]);
-            var allowListSharedGrowth = plainStillOriginal
+            plainOriginalByGroup[g] = plainStillOriginal;
+            allowListGrowthByGroup[g] = plainStillOriginal
                                         && options.ListLimit >= 1
                                         && !Utils.IsOverflow(obj[group + "[]"]);
             if (copier is not null)
                 for (var v = 0; v < vals.Count; v++)
                     vals[v] = copier.Copy(vals[v]);
+        }
+
+        if (copier is not null)
+            for (var g = 0; g < groupOrder.Count; g++)
+            {
+                if (plainOriginalByGroup[g])
+                    continue;
+
+                var vals = valsByGroup[groupOrder[g]];
+                for (var v = 0; v < vals.Count; v++)
+                    if (vals[v] is List<object?> sharedList && copier.IsOwned(sharedList))
+                        vals[v] = new List<object?>(sharedList);
+                    else if (Utils.IsOverflow(vals[v]) && copier.IsOwned(vals[v]))
+                        vals[v] = CopyUnownedOverflow(vals[v]);
+            }
+
+        // Pass 2: fold each group in arrival order.
+        for (var g = 0; g < groupOrder.Count; g++)
+        {
+            var group = groupOrder[g];
+            var survivor = firstByGroup[group];
+            var otherKey = survivor == group ? group + "[]" : group;
+            var plainStillOriginal = plainOriginalByGroup[g];
+            var allowListSharedGrowth = allowListGrowthByGroup[g];
+            var vals = valsByGroup[group];
 
             var folded = vals[0];
             var firstOwned = copier is not null

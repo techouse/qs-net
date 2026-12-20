@@ -944,6 +944,186 @@ public class StageBLazyAndTryAppendTests
             }
         );
         CompatJson.ToJson(elemMutRes).Should().Be("{\"a\":[\"changed\"],\"b\":\"t\"}");
+
+        // Pass-through ReadOnlyCollection<T> subclass over a trusted List<T> stays live in comma mode,
+        // preserving edits, alias identity, and token-time strict checks on later occurrences.
+        var subData = new List<object?> { "only" };
+        var subView = new PassThroughReadOnlyList(subData);
+        var subRes20 = Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return subView;
+                    if (v == "t")
+                    {
+                        subData[0] = "changed";
+                        subData.Add("later");
+                    }
+                    return v;
+                }
+            }
+        );
+        ReferenceEquals(subRes20["a"], subRes20["c"]).Should().BeTrue();
+        CompatJson.ToJson(subRes20)
+            .Should()
+            .Be("{\"a\":[\"changed\",\"later\"],\"b\":\"t\",\"c\":[\"changed\",\"later\"]}");
+
+        var subStrictData = new List<object?> { "only" };
+        var subStrictView = new PassThroughReadOnlyList(subStrictData);
+        var subStrictAct = () => Qs.Decode(
+            "a=S&b=t&c=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                ThrowOnLimitExceeded = true,
+                DecoderWithKind = (v, _, k) =>
+                {
+                    if (k != DecodeKind.Value) return v;
+                    if (v == "S") return subStrictView;
+                    if (v == "t")
+                    {
+                        subStrictData[0] = "changed";
+                        subStrictData.Add("later");
+                    }
+                    return v;
+                }
+            }
+        );
+        subStrictAct.Should().Throw<InvalidOperationException>()
+            .WithMessage("List limit exceeded. Only 1 element allowed in a list.");
+
+        // Pass-through subclass over an untrusted single-pass backing still snapshots once, and a
+        // ReadOnlyCollection subclass overriding Count still uses real enumeration.
+        var subSingleBacking = new CustomCountBacking(declaredCount: 1, throwOnSecondEnumeration: true, "only");
+        var subSingleView = new PassThroughReadOnlyList(subSingleBacking);
+        var subSingleRes = Qs.Decode(
+            "a=S&a[]=x",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 3,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? subSingleView : v
+            }
+        );
+        subSingleBacking.Enumerations.Should().Be(1);
+        CompatJson.ToJson(subSingleRes).Should().Be("{\"a\":[\"only\",\"x\"]}");
+
+        var lyingRoSub = new LyingReadOnlyList(new List<object?> { "m", "n" });
+        var lyingRoRes = Qs.Decode(
+            "a=S",
+            new DecodeOptions
+            {
+                Comma = true,
+                ListLimit = 1,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? lyingRoSub : v
+            }
+        );
+        CompatJson.ToJson(lyingRoRes).Should().Be("{\"a\":{\"0\":\"m\",\"1\":\"n\"}}");
+    }
+
+    [Fact]
+    public void PlainCombinedGroupDoesNotInheritAdditionsFromEarlierSharedGrowthGroup()
+    {
+        foreach (var comma in new[] { false, true })
+            foreach (var query in new[] { "a=S&a[]=x&b=S&b=z&b[]=y", "b=S&b=z&b[]=y&a=S&a[]=x" })
+            {
+                // Default ListLimit = 20: direct List<object?> stays isolated between `a` and plain-combined `b`.
+                var list20 = new List<object?> { "only" };
+                var res20 = Qs.Decode(
+                    query,
+                    new DecodeOptions
+                    {
+                        Comma = comma,
+                        DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? list20 : v
+                    }
+                );
+                ReferenceEquals(res20["a"], res20["b"]).Should().BeFalse();
+                CompatJson.ToJson(res20["a"]).Should().Be("[\"only\",\"x\"]");
+                CompatJson.ToJson(res20["b"]).Should().Be("[\"only\",\"z\",\"y\"]");
+
+                // Soft & strict ListLimit = 3: `b` has 3 elements (not 4), so neither overflows nor throws.
+                foreach (var strict in new[] { false, true })
+                {
+                    var list3 = new List<object?> { "only" };
+                    var res3 = Qs.Decode(
+                        query,
+                        new DecodeOptions
+                        {
+                            Comma = comma,
+                            ListLimit = 3,
+                            ThrowOnLimitExceeded = strict,
+                            DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? list3 : v
+                        }
+                    );
+                    ReferenceEquals(res3["a"], res3["b"]).Should().BeFalse();
+                    CompatJson.ToJson(res3["a"]).Should().Be("[\"only\",\"x\"]");
+                    CompatJson.ToJson(res3["b"]).Should().Be("[\"only\",\"z\",\"y\"]");
+                }
+
+                // OneShotSequence also keeps `b` uncontaminated in a single enumeration.
+                var seq = new OneShotSequence("only");
+                var seqRes = Qs.Decode(
+                    query,
+                    new DecodeOptions
+                    {
+                        Comma = comma,
+                        ListLimit = 3,
+                        ThrowOnLimitExceeded = true,
+                        DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? seq : v
+                    }
+                );
+                seq.Enumerations.Should().Be(1);
+                ReferenceEquals(seqRes["a"], seqRes["b"]).Should().BeFalse();
+                CompatJson.ToJson(seqRes["a"]).Should().Be("[\"only\",\"x\"]");
+                CompatJson.ToJson(seqRes["b"]).Should().Be("[\"only\",\"z\",\"y\"]");
+            }
+
+        // Shared child identity inside an isolated group is preserved while outer additions do not leak.
+        var child = new List<object?> { "m" };
+        var outer = new List<object?> { child };
+        var childRes = Qs.Decode(
+            "a=S&a[]=x&b=S&b=z&b[]=y&c=M",
+            new DecodeOptions
+            {
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value
+                    ? v switch { "S" => outer, "M" => child, _ => v }
+                    : v
+            }
+        );
+        var aList = childRes["a"].Should().BeOfType<List<object?>>().Subject;
+        var bList = childRes["b"].Should().BeOfType<List<object?>>().Subject;
+        ReferenceEquals(aList, bList).Should().BeFalse();
+        ReferenceEquals(aList[0], childRes["c"]).Should().BeTrue();
+        ReferenceEquals(bList[0], childRes["c"]).Should().BeTrue();
+        CompatJson.ToJson(childRes)
+            .Should()
+            .Be("{\"a\":[[\"m\"],\"x\"],\"b\":[[\"m\"],\"z\",\"y\"],\"c\":[\"m\"]}");
+
+        // Positive control: two uncombined folded groups sharing S still see the same grown list.
+        var shared = new List<object?> { "only" };
+        var positiveRes = Qs.Decode(
+            "a=S&a[]=x&b=S&b[]=y",
+            new DecodeOptions
+            {
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "S" ? shared : v
+            }
+        );
+        ReferenceEquals(positiveRes["a"], positiveRes["b"]).Should().BeTrue();
+        CompatJson.ToJson(positiveRes)
+            .Should()
+            .Be("{\"a\":[\"only\",\"x\",\"y\"],\"b\":[\"only\",\"x\",\"y\"]}");
+    }
+
+    private sealed class PassThroughReadOnlyList(IList<object?> list) : ReadOnlyCollection<object?>(list);
+
+    private sealed class LyingReadOnlyList(IList<object?> list) : ReadOnlyCollection<object?>(list), ICollection
+    {
+        int ICollection.Count => 1;
     }
 
     private sealed class CustomCountBacking(int declaredCount, bool throwOnSecondEnumeration, params object?[] items)
