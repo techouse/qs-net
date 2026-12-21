@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Runtime.InteropServices;
 using FluentAssertions;
 using QsNet.Enums;
 using QsNet.Models;
@@ -660,5 +661,272 @@ public class StageECommaDagTests
             new Dictionary<string, object?> { ["a"] = new List<object?> { deep } },
             new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
         ).Should().Be("a=z");
+    }
+
+    private sealed class DynamicCastHook(Action onEnumerableCheck) : IDynamicInterfaceCastable
+    {
+        public bool IsInterfaceImplemented(RuntimeTypeHandle interfaceType, bool throwIfNotImplemented)
+        {
+            if (interfaceType.Equals(typeof(IEnumerable).TypeHandle))
+                onEnumerableCheck();
+            return false;
+        }
+
+        public RuntimeTypeHandle GetInterfaceImplementation(RuntimeTypeHandle interfaceType) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class CountingArrayList : ArrayList
+    {
+        public int CountReads { get; private set; }
+
+        public override int Count
+        {
+            get
+            {
+                CountReads++;
+                return base.Count;
+            }
+        }
+    }
+
+    private sealed class ThrowingCountCollection(object?[] items) : ICollection
+    {
+        public int Count => throw new InvalidOperationException("Count should not be called");
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        public void CopyTo(Array array, int index) => items.CopyTo(array, index);
+        public IEnumerator GetEnumerator() => items.GetEnumerator();
+    }
+
+    [Fact]
+    public void DynamicInterfaceCastable_ProtectsPrefixesAndInvalidatesCacheBeforeChecks()
+    {
+        var d2 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // Direct outer-level hook mutating a previously cached 20-element sibling
+        var directSibling = Enumerable.Repeat<object?>("x", 20).ToList();
+        var directHook = new DynamicCastHook(() =>
+        {
+            if (directSibling.Count == 20)
+                directSibling.Add(d2);
+        });
+        var seenDirect = new List<object?>();
+        var directCalls = 0;
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new object?[] { directSibling, directHook, directSibling } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt =>
+                {
+                    directCalls++;
+                    return $"year{dt.Year}";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    seenDirect.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.,.");
+        directCalls.Should().Be(1);
+        seenDirect[0].Should().BeSameAs(directSibling);
+        seenDirect[2].Should().NotBeSameAs(directSibling);
+        ((IList)seenDirect[2]!)[20].Should().Be("year2027");
+
+        // Nested hook inside ["prefix", hook] mutating previously cached sibling
+        var nestedSibling = Enumerable.Repeat<object?>("x", 20).ToList();
+        var nestedHook = new DynamicCastHook(() =>
+        {
+            if (nestedSibling.Count == 20)
+                nestedSibling.Add(d2);
+        });
+        var seenNested = new List<object?>();
+        var nestedCalls = 0;
+        Qs.Encode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = new object?[] { nestedSibling, new object?[] { "prefix", nestedHook }, nestedSibling }
+            },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt =>
+                {
+                    nestedCalls++;
+                    return $"year{dt.Year}";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    seenNested.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.,.");
+        nestedCalls.Should().Be(1);
+        seenNested[0].Should().BeSameAs(nestedSibling);
+        seenNested[2].Should().NotBeSameAs(nestedSibling);
+        ((IList)seenNested[2]!)[20].Should().Be("year2027");
+
+        // Inner array ["original", hook, date] where hook overwrites slot 0 before a later date forces a copy
+        var innerArray = new object?[3];
+        innerArray[0] = "original";
+        innerArray[1] = new DynamicCastHook(() => innerArray[0] = "changed");
+        innerArray[2] = d2;
+        var seenPrefix = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new object?[] { innerArray } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt => $"year{dt.Year}",
+                Encoder = (v, _, _) =>
+                {
+                    seenPrefix.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.");
+        var copiedInner = (IList)seenPrefix[0]!;
+        copiedInner[0].Should().Be("original");
+        copiedInner[2].Should().Be("year2027");
+    }
+
+    [Fact]
+    public void UntrustedOuterCollection_DoesNotReadExtraCountOrChangeExceptionOrder()
+    {
+        var d1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var xs = new CountingArrayList { d1 };
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = xs },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ => $"reads{xs.CountReads}"
+            }
+        ).Should().Be("a=reads1");
+
+        // Nested date inside untrusted CountingArrayList also reads Count only once before DateSerializer
+        var xsNested = new CountingArrayList { new object?[] { d1 } };
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = xsNested },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ => $"reads{xsNested.CountReads}"
+            }
+        ).Should().Be("a=reads1");
+
+        // Clean untrusted CountingArrayList does not read Count before GetEnumerator during COMMA preparation
+        var xsClean = new CountingArrayList { "x" };
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = xsClean },
+            new EncodeOptions { ListFormat = ListFormat.Comma }
+        ).Should().Be("a=x");
+
+        // Custom ICollection with throwing Count still serializes the date without touching Count first
+        var throwingCount = new ThrowingCountCollection([d1]);
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = throwingCount },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = dt => $"year{dt.Year}"
+            }
+        ).Should().Be("a=year2026");
+    }
+
+    [Fact]
+    public void CustomPrimitiveIterators_SkipEnumerationAndTaintAncestors()
+    {
+        var stringEnumRuns = 0;
+        IEnumerable<string> LazyStrings()
+        {
+            stringEnumRuns++;
+            yield return "alpha";
+        }
+
+        var intEnumRuns = 0;
+        IEnumerable<int> LazyInts()
+        {
+            intEnumRuns++;
+            yield return 42;
+        }
+
+        // Above-threshold parent holding a custom IEnumerable<string> / IEnumerable<int>
+        var parentStr = Enumerable.Repeat<object?>("x", 20).Append(LazyStrings()).ToList();
+        var grandStr = new List<object?> { parentStr };
+        var d2 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // Verify skipped during COMMA preparation (0 runs when custom encoder skips rendering),
+        // and runs twice during normal rendering of [parentStr, parentStr].
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { grandStr, grandStr } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (_, _, _) => "."
+            }
+        ).Should().Be("a=.,.");
+        stringEnumRuns.Should().Be(0);
+
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { parentStr, parentStr } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
+        ).Should().Contain("alpha");
+        stringEnumRuns.Should().Be(2);
+
+        // Verify ancestor taint: a sibling cached before encountering a custom IEnumerable<int>
+        // is invalidated by the untrusted iterator even though MayHoldDates skips enumerating it.
+        var sib = Enumerable.Repeat<object?>("k", 20).ToList();
+        var parentInt = Enumerable.Repeat<object?>("x", 20).Append(LazyInts()).ToList();
+        var seen = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sib, parentInt, sib } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    seen.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.,.");
+        intEnumRuns.Should().Be(0);
+        seen[0].Should().BeSameAs(sib);
+        seen[2].Should().BeSameAs(sib);
+
+        // Verify direct reflection-free taint: after parentInt invalidates cache, mutating sib before a
+        // subsequent date-bearing visit is impossible without callback, so verify via custom DateSerializer
+        // on a sibling mutated by a subsequent hook after parentInt.
+        var sib2 = Enumerable.Repeat<object?>("k", 20).ToList();
+        var hookAfter = new DynamicCastHook(() =>
+        {
+            if (sib2.Count == 20)
+                sib2.Add(d2);
+        });
+        var seen2 = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sib2, parentInt, hookAfter, sib2 } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt => $"Y{dt.Year}",
+                Encoder = (v, _, _) =>
+                {
+                    seen2.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.,.,.");
+        ((IList)seen2[3]!)[20].Should().Be("Y2027");
     }
 }

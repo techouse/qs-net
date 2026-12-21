@@ -183,18 +183,26 @@ internal static class Encoder
                             // The comma format joins a nested list into the same value, so the dates in it are
                             // serialized too. The list being walked is not an ancestor of its own elements yet.
                             // The list is only replaced when an element changed, or when it can be read only once.
-                            // Share a single per-pass clean-subgraph cache only when the outer sequence itself is a
-                            // trusted concrete BCL list/array whose iteration cannot mutate previously visited items.
-                            var normalized = seq is ICollection col
-                                ? new List<object?>(col.Count)
+                            // Check trust before touching Count so untrusted ICollection implementations do not
+                            // observe an extra Count call or altered exception order.
+                            var outerTrusted = IsTrustedCleanSequence(seq);
+                            var normalized = outerTrusted
+                                ? new List<object?>(((ICollection)seq).Count)
                                 : new List<object?>();
-                            var changed = !CanEnumerateAgain(seq);
-                            var sharedPrep = IsTrustedCleanSequence(seq) ? new CommaDatePrepState() : null;
-                            foreach (var raw in seq)
+                            var changed = !outerTrusted && !CanEnumerateAgain(seq);
+                            var sharedPrep = outerTrusted ? new CommaDatePrepState() : null;
+                            try
                             {
-                                var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep);
-                                changed |= !ReferenceEquals(serialized, raw);
-                                normalized.Add(serialized);
+                                foreach (var raw in seq)
+                                {
+                                    var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep);
+                                    changed |= !ReferenceEquals(serialized, raw);
+                                    normalized.Add(serialized);
+                                }
+                            }
+                            finally
+                            {
+                                sharedPrep?.Invalidate();
                             }
 
                             if (changed)
@@ -717,24 +725,38 @@ internal static class Encoder
         CommaDatePrepState? prepState = null
     )
     {
-        if (!MayHoldDates(value))
+        if (value is null || IsInertCommaScalar(value))
+            return value;
+
+        if (value is DateTime or DateTimeOffset)
         {
             if (value is DateTime && serializeDate is not null)
                 prepState?.Invalidate();
             return SerializeDateValue(value, serializeDate);
         }
 
-        var state = prepState ?? new CommaDatePrepState();
-        if (state.IsClean(value!))
+        // Classify exact trusted concrete BCL sequences via GetType() BEFORE any interface check
+        // (`is IEnumerable`), so IDynamicInterfaceCastable implementations cannot execute caller code
+        // while cached entries remain live.
+        var rootTrusted = IsTrustedCleanSequence(value);
+        if (rootTrusted && IsPrimitiveTrustedSequence(value))
             return value;
 
-        var rootTrusted = !state.CacheDisabled && IsTrustedCleanSequence(value!);
-        if (!state.CacheDisabled && !rootTrusted)
-            state.Invalidate();
+        if (!rootTrusted)
+        {
+            prepState?.Invalidate();
+            if (!MayHoldDates(value))
+                return SerializeDateValue(value, serializeDate);
+        }
 
-        var ancestors = new HashSet<object>(ReferenceEqualityComparer.Instance) { value! };
+        var ownsState = prepState is null;
+        var state = prepState ?? new CommaDatePrepState();
+        if (rootTrusted && state.IsClean(value))
+            return value;
+
+        var ancestors = new HashSet<object>(ReferenceEqualityComparer.Instance) { value };
         var stack = new Stack<DateWalk>();
-        stack.Push(new DateWalk((IEnumerable)value!, rootTrusted, rootTrusted));
+        stack.Push(new DateWalk((IEnumerable)value, rootTrusted, rootTrusted && !state.CacheDisabled));
         try
         {
             while (true)
@@ -743,7 +765,14 @@ internal static class Encoder
                 if (walk.Items.MoveNext())
                 {
                     var item = walk.Items.Current;
-                    if (!MayHoldDates(item))
+                    if (item is null || IsInertCommaScalar(item))
+                    {
+                        walk.Work++;
+                        walk.AddUnchanged(item);
+                        continue;
+                    }
+
+                    if (item is DateTime or DateTimeOffset)
                     {
                         walk.Work++;
                         if (item is DateTime && serializeDate is not null && !state.CacheDisabled)
@@ -752,38 +781,67 @@ internal static class Encoder
                             state.Invalidate();
                         }
 
+                        walk.AddChanged(SerializeDateValue(item, serializeDate));
+                        continue;
+                    }
+
+                    var itemTrusted = IsTrustedCleanSequence(item);
+                    if (itemTrusted)
+                    {
+                        if (IsPrimitiveTrustedSequence(item))
+                        {
+                            walk.Work++;
+                            walk.AddUnchanged(item);
+                            continue;
+                        }
+
+                        if (!ancestors.Add(item))
+                        {
+                            walk.Work++;
+                            walk.AddChanged(string.Empty);
+                            continue;
+                        }
+
+                        if (state.IsClean(item))
+                        {
+                            ancestors.Remove(item);
+                            walk.Work += MinCacheSubtreeWork;
+                            walk.AddUnchanged(item);
+                            continue;
+                        }
+
+                        stack.Push(new DateWalk((IEnumerable)item, trusted: true, cacheable: !state.CacheDisabled));
+                        continue;
+                    }
+
+                    // Any unknown/untrusted value (including IDynamicInterfaceCastable, custom IEnumerable<T>,
+                    // custom List subclasses, dictionaries, or user objects) must protect open prefixes,
+                    // invalidate cached siblings, and taint open ancestors BEFORE any interface check runs.
+                    if (!state.CacheDisabled)
+                    {
+                        MaterializeOpenWalks(stack);
+                        state.Invalidate();
+                    }
+
+                    walk.Cacheable = false;
+
+                    if (!MayHoldDates(item))
+                    {
+                        walk.Work++;
                         var serialized = SerializeDateValue(item, serializeDate);
-                        if (item is DateTime or DateTimeOffset || !ReferenceEquals(item, serialized))
+                        if (!ReferenceEquals(item, serialized))
                             walk.AddChanged(serialized);
                         else
                             walk.AddUnchanged(item);
                     }
-                    else if (!ancestors.Add(item!))
+                    else if (!ancestors.Add(item))
                     {
                         walk.Work++;
                         walk.AddChanged(string.Empty);
                     }
-                    else if (state.IsClean(item!))
-                    {
-                        ancestors.Remove(item!);
-                        walk.Work += MinCacheSubtreeWork;
-                        walk.AddUnchanged(item);
-                    }
                     else
                     {
-                        var childTrusted = !state.CacheDisabled && IsTrustedCleanSequence(item!);
-                        if (!childTrusted)
-                        {
-                            if (!state.CacheDisabled)
-                            {
-                                MaterializeOpenWalks(stack);
-                                state.Invalidate();
-                            }
-
-                            walk.Cacheable = false;
-                        }
-
-                        stack.Push(new DateWalk((IEnumerable)item!, childTrusted, childTrusted));
+                        stack.Push(new DateWalk((IEnumerable)item, trusted: false, cacheable: false));
                     }
 
                     continue;
@@ -816,8 +874,22 @@ internal static class Encoder
             // An exception leaves walks on the stack; their enumerators may own resources.
             while (stack.Count > 0)
                 (stack.Pop().Items as IDisposable)?.Dispose();
+            if (ownsState)
+                state.Invalidate();
         }
     }
+
+    // Sealed primitive/BCL scalar types that cannot implement IEnumerable, IDynamicInterfaceCastable,
+    // or DateTime/DateTimeOffset. Checked without interface casts.
+    private static bool IsInertCommaScalar(object value) =>
+        value is string or int or long or double or decimal or bool or char
+            or byte or sbyte or short or ushort or uint or ulong or float or byte[] or Guid;
+
+    // Trusted concrete sequences whose exact element type is already excluded by MayHoldDates.
+    private static bool IsPrimitiveTrustedSequence(object value) =>
+        value is string[] or int[] or long[] or double[] or decimal[] or bool[] or char[]
+            or List<string> or List<int> or List<long> or List<double> or List<decimal> or List<bool>
+            or List<char>;
 
     private static void MaterializeOpenWalks(Stack<DateWalk> stack)
     {
