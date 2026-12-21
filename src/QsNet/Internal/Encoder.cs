@@ -189,7 +189,7 @@ internal static class Encoder
                             // The list is only replaced when an element changed, or when it can be read only once.
                             // Check trust before touching Count so untrusted ICollection implementations do not
                             // observe an extra Count call or altered exception order.
-                            var outerTrusted = IsTrustedCleanSequence(seq);
+                            var outerTrusted = IsTrustedCleanSequence(seq, seq.GetType());
                             var normalized = outerTrusted
                                 ? new List<object?>(((ICollection)seq).Count)
                                 : new List<object?>();
@@ -729,7 +729,7 @@ internal static class Encoder
         CommaDatePrepState? prepState = null
     )
     {
-        if (value is null || IsFastInertCommaScalar(value))
+        if (value is null || IsKnownInertCommaScalar(value, prepState?.LastInertScalarType))
             return value;
 
         if (value is DateTime or DateTimeOffset)
@@ -742,14 +742,19 @@ internal static class Encoder
         // Classify exact trusted concrete BCL sequences via GetType() BEFORE any interface check
         // (`is IEnumerable`), so IDynamicInterfaceCastable implementations cannot execute caller code
         // while cached entries remain live.
-        var rootTrusted = IsTrustedCleanSequence(value);
+        var rootType = value.GetType();
+        var rootTrusted = IsTrustedCleanSequence(value, rootType);
         if (rootTrusted && IsPrimitiveTrustedSequence(value))
             return value;
 
         if (!rootTrusted)
         {
-            if (IsOtherNonExecutableScalar(value))
+            if (IsOtherNonExecutableScalar(rootType))
+            {
+                if (prepState is not null)
+                    prepState.LastInertScalarType = rootType;
                 return value;
+            }
 
             prepState?.Invalidate();
             if (!MayHoldDates(value))
@@ -775,7 +780,7 @@ internal static class Encoder
                 if (walk.Items.MoveNext())
                 {
                     var item = walk.Items.Current;
-                    if (item is null || IsFastInertCommaScalar(item))
+                    if (item is null || IsKnownInertCommaScalar(item, state.LastInertScalarType))
                     {
                         walk.Work++;
                         walk.AddUnchanged(item);
@@ -795,7 +800,8 @@ internal static class Encoder
                         continue;
                     }
 
-                    var itemTrusted = IsTrustedCleanSequence(item);
+                    var itemType = item.GetType();
+                    var itemTrusted = IsTrustedCleanSequence(item, itemType);
                     if (itemTrusted)
                     {
                         if (IsPrimitiveTrustedSequence(item))
@@ -824,8 +830,9 @@ internal static class Encoder
                         continue;
                     }
 
-                    if (IsOtherNonExecutableScalar(item))
+                    if (IsOtherNonExecutableScalar(itemType))
                     {
+                        state.LastInertScalarType = itemType;
                         walk.Work++;
                         walk.AddUnchanged(item);
                         continue;
@@ -923,9 +930,9 @@ internal static class Encoder
         Type.GetType("System.Runtime.InteropServices.IDynamicInterfaceCastable");
 #endif
 
-    // Fast-path sealed/primitive BCL scalar types that cannot implement IEnumerable,
-    // IDynamicInterfaceCastable, or DateTime/DateTimeOffset. Checked without interface casts.
-    private static bool IsFastInertCommaScalar(object value) =>
+    // Reuse the last proven inert runtime type, or identify common scalars without an interface cast.
+    private static bool IsKnownInertCommaScalar(object value, Type? lastInertScalarType) =>
+        (lastInertScalarType is not null && ReferenceEquals(value.GetType(), lastInertScalarType)) ||
         value is string or int or long or double or decimal or bool or char
             or byte or sbyte or short or ushort or uint or ulong or float or byte[] or Guid
             or TimeSpan or IntPtr or UIntPtr or Enum;
@@ -933,9 +940,8 @@ internal static class Encoder
     // Metadata-only check for remaining non-DateTime/DateTimeOffset values (e.g. exact object, Uri,
     // custom structs/classes, or plain IDictionary instances) that cannot invoke dynamic interface
     // dispatch or iterate as a COMMA sequence.
-    private static bool IsOtherNonExecutableScalar(object value)
+    private static bool IsOtherNonExecutableScalar(Type type)
     {
-        var type = value.GetType();
         if (type == typeof(object))
             return true;
 
@@ -979,9 +985,8 @@ internal static class Encoder
         value is ICollection or ICollection<object?> or IReadOnlyCollection<object?>;
 
     // Exact concrete BCL sequence types whose enumeration cannot execute user code or mutate state.
-    private static bool IsTrustedCleanSequence(object value)
+    private static bool IsTrustedCleanSequence(object value, Type type)
     {
-        var type = value.GetType();
         if (type == typeof(List<object?>) || type == typeof(object?[]) || type == typeof(ArrayList))
             return true;
 
@@ -994,6 +999,9 @@ internal static class Encoder
     internal sealed class CommaDatePrepState
     {
         private HashSet<object>? _clean;
+
+        // Exact runtime type metadata stays valid when callbacks invalidate collection contents.
+        public Type? LastInertScalarType { get; set; }
 
         public bool CacheDisabled { get; private set; }
 

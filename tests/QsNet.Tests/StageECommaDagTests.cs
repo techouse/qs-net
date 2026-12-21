@@ -1103,6 +1103,38 @@ public class StageECommaDagTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldClassifyAnEnumerableUriSubclassSeparatelyFromUri(bool nested)
+    {
+        var date = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        object?[] values = [new Uri("https://example.com/a"), new Uri("https://example.com/b"), new EnumerableUri(date)];
+        var dates = new List<DateTime>();
+
+        var result = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = nested ? new object?[] { values } : values },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = value =>
+                {
+                    dates.Add(value);
+                    return "Y2027";
+                }
+            }
+        );
+
+        var separator = nested ? "%2C" : ",";
+        result.Should().Be($"a=https%3A%2F%2Fexample.com%2Fa{separator}https%3A%2F%2Fexample.com%2Fb{separator}Y2027");
+        dates.Should().Equal(date);
+    }
+
+    private sealed class EnumerableUri(DateTime date) : Uri("https://example.com/sequence"), IEnumerable
+    {
+        public IEnumerator GetEnumerator() => new object?[] { date }.GetEnumerator();
+    }
+
     [Fact]
     public void EnumeratorDisposal_DisposesAcquiredIteratorsOnConstructorAndDoubleFaultExceptions()
     {
