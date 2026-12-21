@@ -1,0 +1,664 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using FluentAssertions;
+using QsNet.Enums;
+using QsNet.Models;
+using Xunit;
+
+namespace QsNet.Tests;
+
+/// <summary>
+///     Regression and invariant tests for Stage E NET-M13 (COMMA shared-sublist preprocessing).
+/// </summary>
+public class StageECommaDagTests
+{
+    private static List<object?> MakeDag(int depth, object? leaf = null)
+    {
+        List<object?> node = [leaf ?? "x"];
+        for (var i = 0; i < depth; i++)
+            node = [node, node];
+        return node;
+    }
+
+    private sealed class CountingListSubclass(IEnumerable<object?> items) : List<object?>(items), IEnumerable
+    {
+        public int EnumCalls { get; private set; }
+
+        IEnumerator IEnumerable.GetEnumerator()
+        {
+            EnumCalls++;
+            return base.GetEnumerator();
+        }
+    }
+
+    private sealed class MutatingEnumerable(object?[] items, Action onEnumerate) : IEnumerable
+    {
+        public int DisposedCount { get; private set; }
+
+        public IEnumerator GetEnumerator()
+        {
+            onEnumerate();
+            return new TrackingEnumerator(items, () => DisposedCount++);
+        }
+    }
+
+    private sealed class OneShotEnumerable(object?[] items, bool throwOnSecond = true) : IEnumerable
+    {
+        public int Enumerations { get; private set; }
+        public int Disposed { get; private set; }
+
+        public IEnumerator GetEnumerator()
+        {
+            Enumerations++;
+            if (throwOnSecond && Enumerations > 1)
+                throw new InvalidOperationException("One-shot sequence enumerated twice!");
+            return new TrackingEnumerator(items, () => Disposed++);
+        }
+    }
+
+    private sealed class ThrowingEnumerable(Action onDispose) : IEnumerable
+    {
+        public IEnumerator GetEnumerator() => new ThrowingEnumerator(onDispose);
+
+        private sealed class ThrowingEnumerator(Action onDispose) : IEnumerator, IDisposable
+        {
+            public object? Current => null;
+            public bool MoveNext() => throw new InvalidOperationException("enumerator boom");
+            public void Reset() => throw new NotSupportedException();
+            public void Dispose() => onDispose();
+        }
+    }
+
+    private sealed class TrackingEnumerator(object?[] items, Action onDispose) : IEnumerator, IDisposable
+    {
+        private int _index = -1;
+        public object? Current => items[_index];
+        public bool MoveNext() => ++_index < items.Length;
+        public void Reset() => throw new NotSupportedException();
+        public void Dispose() => onDispose();
+    }
+
+    [Fact]
+    public void CleanSharedDag_LinearPreprocessing_AndPreservesOriginalIdentity()
+    {
+        // Depth 40 would take 2^41 - 1 (~2.2 trillion) visits without memoisation.
+        var dag = MakeDag(40);
+        object? received = null;
+
+        var output = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { dag } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    received = v;
+                    return ".";
+                }
+            }
+        );
+
+        output.Should().Be("a=.");
+        ReferenceEquals(received, dag).Should().BeTrue();
+
+        // Trusted object?[] and ArrayList DAGs also stay linear and preserve identity.
+        object?[] arrDag = ["x"];
+        for (var i = 0; i < 40; i++)
+            arrDag = [arrDag, arrDag];
+        received = null;
+
+        var arrOut = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new object?[] { arrDag } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    received = v;
+                    return ".";
+                }
+            }
+        );
+        arrOut.Should().Be("a=.");
+        ReferenceEquals(received, arrDag).Should().BeTrue();
+
+        var alDag = new ArrayList { "x" };
+        for (var i = 0; i < 40; i++)
+            alDag = new ArrayList { alDag, alDag };
+        received = null;
+
+        var alOut = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new ArrayList { alDag } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    received = v;
+                    return ".";
+                }
+            }
+        );
+        alOut.Should().Be("a=.");
+        ReferenceEquals(received, alDag).Should().BeTrue();
+    }
+
+    [Fact]
+    public void WideSharedChild_AndEqualNonIdenticalLists_PreserveIdentity()
+    {
+        var child = Enumerable.Repeat<object?>("x", 200).ToList();
+        var wide = Enumerable.Repeat<object?>(child, 200).ToList();
+        var seen = new List<object?>();
+
+        var output = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = wide },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    seen.Add(v);
+                    return ".";
+                }
+            }
+        );
+
+        seen.Count.Should().Be(200);
+        seen.Should().AllSatisfy(x => ReferenceEquals(x, child).Should().BeTrue());
+        output.Should().Be("a=" + string.Join(",", Enumerable.Repeat(".", 200)));
+
+        var e1 = new List<object?> { "x", "y" };
+        var e2 = new List<object?> { "x", "y" };
+        seen.Clear();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { e1, e2 } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    seen.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.");
+
+        ReferenceEquals(seen[0], e1).Should().BeTrue();
+        ReferenceEquals(seen[1], e2).Should().BeTrue();
+        ReferenceEquals(seen[0], seen[1]).Should().BeFalse();
+    }
+
+    [Fact]
+    public void SharedSubgraphWithDates_AndDateTimeOffset_InvokesEveryLogicalOccurrence()
+    {
+        var dt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var dag = MakeDag(6, dt); // 2^6 = 64 logical occurrences
+        var count = 0;
+
+        var output = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { dag } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = _ => $"D{++count}",
+                Encoder = (_, _, _) => "."
+            }
+        );
+        output.Should().Be("a=.");
+        count.Should().Be(64);
+
+        var dto = new DateTimeOffset(2026, 2, 3, 4, 5, 6, TimeSpan.Zero);
+        var dtoList = new List<object?> { dto };
+        var dtoOut = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { dtoList, dtoList } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
+        );
+        dtoOut.Should().Contain("2026-02-03T04%3A05%3A06.0000000%2B00%3A00");
+    }
+
+    [Fact]
+    public void AstraCounterexample_MutatingSibling_TopAndNestedTrigger()
+    {
+        var d1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var d2 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // Top-level trigger: [s, date, s]
+        var sTop = new List<object?>();
+        var yearsTop = new List<int>();
+        var receivedTop = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sTop, d1, sTop } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt =>
+                {
+                    yearsTop.Add(dt.Year);
+                    if (yearsTop.Count == 1)
+                        sTop.Add(d2);
+                    return $"T{yearsTop.Count}";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    receivedTop.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.,.");
+
+        yearsTop.Should().Equal(2026, 2027);
+        ReferenceEquals(receivedTop[0], sTop).Should().BeTrue();
+        receivedTop[1].Should().Be("T1");
+        receivedTop[2].Should().BeOfType<List<object?>>().Which.Should().Equal("T2");
+
+        // Nested trigger: [s, [date], s]
+        var sNested = new List<object?>();
+        var yearsNested = new List<int>();
+        var receivedNested = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sNested, new List<object?> { d1 }, sNested } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt =>
+                {
+                    yearsNested.Add(dt.Year);
+                    if (yearsNested.Count == 1)
+                        sNested.Add(d2);
+                    return $"T{yearsNested.Count}";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    receivedNested.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.,.");
+
+        yearsNested.Should().Equal(2026, 2027);
+        receivedNested[2].Should().BeOfType<List<object?>>().Which.Should().Equal("T2");
+
+        // Above cache work threshold (>= 16 elements): s definitely enters cache on visit #1,
+        // then callback appends a date and visit #2 MUST observe the mutation.
+        var sCached = Enumerable.Repeat<object?>("k", 20).ToList();
+        var yearsCached = new List<int>();
+        var receivedCached = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = new List<object?> { sCached, new List<object?> { d1 }, sCached }
+            },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt =>
+                {
+                    yearsCached.Add(dt.Year);
+                    if (yearsCached.Count == 1)
+                        sCached.Add(d2);
+                    return $"C{yearsCached.Count}";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    receivedCached.Add(v);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.,.");
+
+        yearsCached.Should().Equal(2026, 2027);
+        ReferenceEquals(receivedCached[0], sCached).Should().BeTrue();
+        var updatedCached = receivedCached[2].Should().BeOfType<List<object?>>().Subject;
+        updatedCached.Count.Should().Be(21);
+        updatedCached[20].Should().Be("C2");
+    }
+
+    [Fact]
+    public void CallbackMutations_RemoveReplaceCycleDeepenAncestorThrowReentrant()
+    {
+        var d1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var d2 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // 1. Remove element from visited sibling
+        var sRm = new List<object?> { "keep", "drop" };
+        var seenRm = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sRm, new List<object?> { d1 }, sRm } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = _ =>
+                {
+                    sRm.RemoveAt(1);
+                    return "T";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    seenRm.Add(v is IEnumerable<object?> l ? l.ToList() : v);
+                    return ".";
+                }
+            }
+        );
+        seenRm[2].Should().BeEquivalentTo(new object?[] { "keep" });
+
+        // 2. Replace nested container with date-holding list
+        var sRep = new List<object?> { new List<object?> { "clean" } };
+        var repCalls = 0;
+        var seenRep = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sRep, new List<object?> { d1 }, sRep } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = _ =>
+                {
+                    repCalls++;
+                    if (repCalls == 1)
+                        sRep[0] = new List<object?> { d2 };
+                    return $"R{repCalls}";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    seenRep.Add(v);
+                    return ".";
+                }
+            }
+        );
+        repCalls.Should().Be(2);
+        ((List<object?>)((List<object?>)seenRep[2]!)[0]!).Should().Equal("R2");
+
+        // 3. Introduce a cycle into visited sibling
+        var sCyc = new List<object?> { "x" };
+        var seenCyc = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sCyc, new List<object?> { d1 }, sCyc } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = _ =>
+                {
+                    sCyc.Add(sCyc);
+                    return "C";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    seenCyc.Add(v);
+                    return ".";
+                }
+            }
+        );
+        ((List<object?>)seenCyc[2]!).Should().Equal("x", "");
+
+        // 4. Deepen visited sibling with nested date
+        var sDeep = new List<object?> { "v" };
+        var deepCalls = 0;
+        var seenDeep = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sDeep, new List<object?> { d1 }, sDeep } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = _ =>
+                {
+                    deepCalls++;
+                    if (deepCalls == 1)
+                        sDeep.Add(new List<object?> { new List<object?> { d2 } });
+                    return $"P{deepCalls}";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    seenDeep.Add(v);
+                    return ".";
+                }
+            }
+        );
+        deepCalls.Should().Be(2);
+        var deepNested = (List<object?>)seenDeep[2]!;
+        deepNested[0].Should().Be("v");
+        ((List<object?>)((List<object?>)deepNested[1]!)[0]!).Should().Equal("P2");
+
+        // 5. Mutate already-visited slot of active ancestor array (preserves pre-callback prefix)
+        object?[] ancArr = ["orig", d1, "tail"];
+        object? receivedAnc = null;
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { ancArr } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = _ =>
+                {
+                    ancArr[0] = "MUTATED";
+                    return "A";
+                },
+                Encoder = (v, _, _) =>
+                {
+                    receivedAnc = v;
+                    return ".";
+                }
+            }
+        );
+        ((List<object?>)receivedAnc!).Should().Equal("orig", "A", "tail");
+
+        // 6. Mutating active List<object?> (index set or Add) throws standard fail-fast InvalidOperationException
+        var failFastSet = new List<object?> { "orig", d1, "tail" };
+        Action actFailFastSet = () => Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { failFastSet } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ =>
+                {
+                    failFastSet[0] = "MUTATED";
+                    return "A";
+                }
+            }
+        );
+        actFailFastSet.Should().Throw<InvalidOperationException>();
+
+        var failFast = new List<object?> { "orig", d1, "tail" };
+        Action actFailFast = () => Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { failFast } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ =>
+                {
+                    failFast.Add("extra");
+                    return "A";
+                }
+            }
+        );
+        actFailFast.Should().Throw<InvalidOperationException>();
+
+        // 7. Exception inside callback disposes active enumerators and propagates
+        var disposed = 0;
+        var wrapper = new OneShotEnumerable([new List<object?> { d1 }]);
+        Action actThrow = () => Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { wrapper } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ => throw new ApplicationException("callback boom")
+            }
+        );
+        actThrow.Should().Throw<ApplicationException>().WithMessage("callback boom");
+        wrapper.Disposed.Should().Be(1);
+
+        var throwEnum = new ThrowingEnumerable(() => disposed++);
+        Action actEnumThrow = () => Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { throwEnum } },
+            new EncodeOptions { ListFormat = ListFormat.Comma }
+        );
+        actEnumThrow.Should().Throw<InvalidOperationException>().WithMessage("enumerator boom");
+        disposed.Should().Be(1);
+
+        // 8. Re-entrant Qs.Encode inside callback has isolated cache state
+        var innerDag = MakeDag(25);
+        string? innerOut = null;
+        var outerOut = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { new List<object?> { d1 } } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = _ =>
+                {
+                    innerOut = Qs.Encode(
+                        new Dictionary<string, object?> { ["b"] = new List<object?> { innerDag } },
+                        new EncodeOptions
+                        {
+                            ListFormat = ListFormat.Comma,
+                            EncodeValuesOnly = true,
+                            Encoder = (_, _, _) => "N"
+                        }
+                    );
+                    return "OUTER";
+                }
+            }
+        );
+        outerOut.Should().Be("a=OUTER");
+        innerOut.Should().Be("b=N");
+    }
+
+    [Fact]
+    public void UntrustedCollections_SingleUse_ReadOnlyWrapper_AndMutatingEnumerables_AreNeverCached()
+    {
+        // Custom List<object?> subclass must never be cached and must taint parent.
+        var custom = new CountingListSubclass(["x", "y"]);
+        var parent = new List<object?> { custom };
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { parent, parent } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (_, _, _) => "."
+            }
+        ).Should().Be("a=.,.");
+        custom.EnumCalls.Should().Be(2);
+
+        // ReadOnlyCollection wrapping custom list must not be cached.
+        var customWrapped = new CountingListSubclass(["x"]);
+        var ro = new ReadOnlyCollection<object?>(customWrapped);
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { ro, ro } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (_, _, _) => "."
+            }
+        ).Should().Be("a=.,.");
+        customWrapped.EnumCalls.Should().Be(2);
+
+        // Single-use IEnumerable is materialized once and disposed cleanly.
+        var oneShot = new OneShotEnumerable(["x", "y"]);
+        var outShot = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { oneShot } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
+        );
+        outShot.Should().Be("a=x%2Cy");
+        oneShot.Enumerations.Should().Be(1);
+        oneShot.Disposed.Should().Be(1);
+
+        // Mutating untrusted enumerable invalidates previously cached sibling even without DateSerializer!
+        var d2 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var sib = new List<object?>();
+        var mutEnum = new MutatingEnumerable(["m"], () =>
+        {
+            if (sib.Count == 0)
+                sib.Add(d2);
+        });
+        var seenMut = new List<object?>();
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { sib, mutEnum, sib } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt => $"Y{dt.Year}",
+                Encoder = (v, _, _) =>
+                {
+                    seenMut.Add(v);
+                    return ".";
+                }
+            }
+        );
+        ((List<object?>)seenMut[2]!).Should().Equal("Y2027");
+        mutEnum.DisposedCount.Should().Be(1);
+
+        // Untrusted outer enumerable mutating a repeated child between yields must NOT reuse cache across yields!
+        var outerSib = new List<object?>();
+        var outerYields = 0;
+        var seenOuter = new List<object?>();
+        IEnumerable<object?> MutatingOuter()
+        {
+            yield return outerSib;
+            outerYields++;
+            outerSib.Add(d2);
+            yield return outerSib;
+        }
+
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = MutatingOuter() },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = dt => $"Y{dt.Year}",
+                Encoder = (v, _, _) =>
+                {
+                    seenOuter.Add(v);
+                    return ".";
+                }
+            }
+        );
+        outerYields.Should().Be(1);
+        ((List<object?>)seenOuter[1]!).Should().Equal("Y2027");
+    }
+
+    [Fact]
+    public void Cycles_AndDeepNarrowChains_AreHandledIterativelyWithoutCachingCycles()
+    {
+        var cyc = new List<object?> { "x" };
+        cyc.Add(cyc);
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { cyc, "y" } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
+        ).Should().Be("a=x%2C,y");
+
+        var ca = new List<object?> { "a" };
+        var cb = new List<object?> { "b" };
+        ca.Add(cb);
+        cb.Add(ca);
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { ca, ca } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
+        ).Should().Be("a=a%2Cb%2C,a%2Cb%2C");
+
+        List<object?> deep = ["z"];
+        for (var i = 0; i < 3000; i++)
+            deep = [deep];
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { deep } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
+        ).Should().Be("a=z");
+    }
+}

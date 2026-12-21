@@ -183,11 +183,16 @@ internal static class Encoder
                             // The comma format joins a nested list into the same value, so the dates in it are
                             // serialized too. The list being walked is not an ancestor of its own elements yet.
                             // The list is only replaced when an element changed, or when it can be read only once.
-                            var normalized = new List<object?>();
+                            // Share a single per-pass clean-subgraph cache only when the outer sequence itself is a
+                            // trusted concrete BCL list/array whose iteration cannot mutate previously visited items.
+                            var normalized = seq is ICollection col
+                                ? new List<object?>(col.Count)
+                                : new List<object?>();
                             var changed = !CanEnumerateAgain(seq);
+                            var sharedPrep = IsTrustedCleanSequence(seq) ? new CommaDatePrepState() : null;
                             foreach (var raw in seq)
                             {
-                                var serialized = SerializeJoinedDates(raw, frame.SerializeDate);
+                                var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep);
                                 changed |= !ReferenceEquals(serialized, raw);
                                 normalized.Add(serialized);
                             }
@@ -692,6 +697,8 @@ internal static class Encoder
         }
     }
 
+    private const int MinCacheSubtreeWork = 16;
+
     /// <summary>
     ///     Serializes the dates in a value that a comma list joins, walking nested lists without changing the
     ///     input, like qs <c>serializeJoinedDates</c>. A list that is already being joined renders as empty.
@@ -699,15 +706,35 @@ internal static class Encoder
     /// <remarks>
     ///     A list in which nothing changes is returned as it is, so a custom encoder still sees the caller's
     ///     instance. The walk uses an explicit stack, so deep nesting cannot overflow the call stack.
+    ///     Trusted concrete BCL lists/arrays that complete acyclic, unchanged, and without user-code execution
+    ///     are memoised by reference identity for the lifetime of this preparation pass only (above a small
+    ///     subtree work threshold that amortises hash-set overhead); any user callback or untrusted sequence
+    ///     invalidates the cache immediately.
     /// </remarks>
-    private static object? SerializeJoinedDates(object? value, DateSerializer? serializeDate)
+    private static object? SerializeJoinedDates(
+        object? value,
+        DateSerializer? serializeDate,
+        CommaDatePrepState? prepState = null
+    )
     {
         if (!MayHoldDates(value))
+        {
+            if (value is DateTime && serializeDate is not null)
+                prepState?.Invalidate();
             return SerializeDateValue(value, serializeDate);
+        }
+
+        var state = prepState ?? new CommaDatePrepState();
+        if (state.IsClean(value!))
+            return value;
+
+        var rootTrusted = !state.CacheDisabled && IsTrustedCleanSequence(value!);
+        if (!state.CacheDisabled && !rootTrusted)
+            state.Invalidate();
 
         var ancestors = new HashSet<object>(ReferenceEqualityComparer.Instance) { value! };
         var stack = new Stack<DateWalk>();
-        stack.Push(new DateWalk((IEnumerable)value!));
+        stack.Push(new DateWalk((IEnumerable)value!, rootTrusted, rootTrusted));
         try
         {
             while (true)
@@ -717,21 +744,71 @@ internal static class Encoder
                 {
                     var item = walk.Items.Current;
                     if (!MayHoldDates(item))
-                        walk.Add(item, SerializeDateValue(item, serializeDate));
-                    else if (ancestors.Add(item!))
-                        stack.Push(new DateWalk((IEnumerable)item!));
+                    {
+                        walk.Work++;
+                        if (item is DateTime && serializeDate is not null && !state.CacheDisabled)
+                        {
+                            MaterializeOpenWalks(stack);
+                            state.Invalidate();
+                        }
+
+                        var serialized = SerializeDateValue(item, serializeDate);
+                        if (item is DateTime or DateTimeOffset || !ReferenceEquals(item, serialized))
+                            walk.AddChanged(serialized);
+                        else
+                            walk.AddUnchanged(item);
+                    }
+                    else if (!ancestors.Add(item!))
+                    {
+                        walk.Work++;
+                        walk.AddChanged(string.Empty);
+                    }
+                    else if (state.IsClean(item!))
+                    {
+                        ancestors.Remove(item!);
+                        walk.Work += MinCacheSubtreeWork;
+                        walk.AddUnchanged(item);
+                    }
                     else
-                        walk.Add(item, string.Empty);
+                    {
+                        var childTrusted = !state.CacheDisabled && IsTrustedCleanSequence(item!);
+                        if (!childTrusted)
+                        {
+                            if (!state.CacheDisabled)
+                            {
+                                MaterializeOpenWalks(stack);
+                                state.Invalidate();
+                            }
+
+                            walk.Cacheable = false;
+                        }
+
+                        stack.Push(new DateWalk((IEnumerable)item!, childTrusted, childTrusted));
+                    }
+
                     continue;
                 }
 
                 stack.Pop();
                 (walk.Items as IDisposable)?.Dispose();
                 ancestors.Remove(walk.Source);
-                var result = walk.Changed ? walk.Results : (object)walk.Source;
+                var result = walk.Changed ? walk.Results! : (object)walk.Source;
+                if (!walk.Changed && walk.Cacheable && !state.CacheDisabled && walk.Work >= MinCacheSubtreeWork)
+                    state.MarkClean(walk.Source);
+
                 if (stack.Count == 0)
                     return result;
-                stack.Peek().Add(walk.Source, result);
+
+                var parent = stack.Peek();
+                parent.Work += walk.Work;
+                if (walk.Changed || !ReferenceEquals(walk.Source, result))
+                    parent.AddChanged(result);
+                else
+                {
+                    parent.AddUnchanged(result);
+                    if (!walk.Cacheable)
+                        parent.Cacheable = false;
+                }
             }
         }
         finally
@@ -740,6 +817,12 @@ internal static class Encoder
             while (stack.Count > 0)
                 (stack.Pop().Items as IDisposable)?.Dispose();
         }
+    }
+
+    private static void MaterializeOpenWalks(Stack<DateWalk> stack)
+    {
+        foreach (var open in stack)
+            open.MaterializePrefix();
     }
 
     private static object? SerializeDateValue(object? value, DateSerializer? serializeDate) =>
@@ -760,17 +843,92 @@ internal static class Encoder
     private static bool CanEnumerateAgain(IEnumerable value) =>
         value is ICollection or ICollection<object?> or IReadOnlyCollection<object?>;
 
-    private sealed class DateWalk(IEnumerable source)
+    // Exact concrete BCL sequence types whose enumeration cannot execute user code or mutate state.
+    private static bool IsTrustedCleanSequence(object value)
     {
-        public IEnumerable Source { get; } = source;
-        public IEnumerator Items { get; } = source.GetEnumerator();
-        public List<object?> Results { get; } = [];
-        public bool Changed { get; private set; } = !CanEnumerateAgain(source);
+        var type = value.GetType();
+        if (type == typeof(List<object?>) || type == typeof(object?[]) || type == typeof(ArrayList))
+            return true;
 
-        public void Add(object? original, object? result)
+        if (value is Array array)
+            return array.Rank == 1 && array.GetLowerBound(0) == 0;
+
+        return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
+    }
+
+    private sealed class CommaDatePrepState
+    {
+        private HashSet<object>? _clean;
+
+        public bool CacheDisabled { get; private set; }
+
+        public bool IsClean(object container) =>
+            !CacheDisabled && _clean is not null && _clean.Contains(container);
+
+        public void MarkClean(object container)
         {
-            Changed |= !ReferenceEquals(original, result);
-            Results.Add(result);
+            if (CacheDisabled)
+                return;
+
+            _clean ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+            _clean.Add(container);
+        }
+
+        public void Invalidate()
+        {
+            CacheDisabled = true;
+            _clean?.Clear();
+        }
+    }
+
+    private sealed class DateWalk
+    {
+        private readonly IList? _trustedList;
+        private int _acceptedCount;
+
+        public DateWalk(IEnumerable source, bool trusted, bool cacheable)
+        {
+            Source = source;
+            _trustedList = trusted ? source as IList : null;
+            Items = source.GetEnumerator();
+            Changed = !trusted && !CanEnumerateAgain(source);
+            Cacheable = cacheable && !Changed;
+            Results = _trustedList is not null && Cacheable ? null : [];
+            Work = 1;
+        }
+
+        public IEnumerable Source { get; }
+        public IEnumerator Items { get; }
+        public List<object?>? Results { get; private set; }
+        public bool Changed { get; private set; }
+        public bool Cacheable { get; set; }
+        public int Work { get; set; }
+
+        public void MaterializePrefix()
+        {
+            if (Results is not null)
+                return;
+
+            var list = _trustedList!;
+            var snapshot = new List<object?>(list.Count);
+            for (var i = 0; i < _acceptedCount; i++)
+                snapshot.Add(list[i]);
+            Results = snapshot;
+        }
+
+        public void AddUnchanged(object? item)
+        {
+            Results?.Add(item);
+            _acceptedCount++;
+        }
+
+        public void AddChanged(object? result)
+        {
+            MaterializePrefix();
+            Changed = true;
+            Cacheable = false;
+            Results!.Add(result);
+            _acceptedCount++;
         }
     }
 
