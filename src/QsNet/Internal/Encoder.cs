@@ -758,6 +758,9 @@ internal static class Encoder
 
         var ownsState = prepState is null;
         var state = prepState ?? new CommaDatePrepState();
+        // An untrusted root can mutate its descendants between yields even without a supplied cache.
+        if (!rootTrusted && ownsState)
+            state.Invalidate();
         if (rootTrusted && state.IsClean(value))
             return value;
 

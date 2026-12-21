@@ -636,6 +636,88 @@ public class StageECommaDagTests
         ((List<object?>)seenOuter[1]!).Should().Equal("Y2027");
     }
 
+    [Theory]
+    [InlineData(15, false, false)]
+    [InlineData(20, false, false)]
+    [InlineData(15, true, false)]
+    [InlineData(15, false, true)]
+    [InlineData(15, true, true)]
+    public void ShouldRevisitSiblingMutatedByUntrustedInnerSequence(
+        int initialCount,
+        bool trustedOuter,
+        bool repeatableInner
+    )
+    {
+        var date = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var dates = new List<DateTime>();
+        var captured = new List<object?>();
+        var defaultSibling = Enumerable.Repeat<object?>("x", initialCount).ToList();
+        var encodedSibling = new List<object?>(defaultSibling);
+        var items = string.Join("%2C", defaultSibling);
+
+        var rendered = Qs.Encode(
+            MakeInput(defaultSibling),
+            new EncodeOptions { ListFormat = ListFormat.Comma, DateSerializer = SerializeDate }
+        );
+        dates.Should().Equal(date);
+        rendered.Should().Be($"a={items}%2C01%2F01%2F2027%2000%3A00%3A00%2C{items}%2CY2027");
+        dates.Clear();
+
+        Qs.Encode(
+            MakeInput(encodedSibling),
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                DateSerializer = SerializeDate,
+                Encoder = (value, _, _) =>
+                {
+                    captured.Add(value);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.");
+        dates.Should().Equal(date);
+        var pair = captured.Should().ContainSingle().Which.Should().BeAssignableTo<IList<object?>>().Subject;
+        pair.Should().HaveCount(2);
+        pair[0].Should().BeSameAs(encodedSibling);
+        pair[1].Should().NotBeSameAs(encodedSibling);
+        encodedSibling.Should().Equal(Enumerable.Repeat<object?>("x", initialCount).Append(date));
+        pair[1].Should().BeAssignableTo<IList<object?>>().Subject.Should()
+            .Equal(Enumerable.Repeat<object?>("x", initialCount).Append("Y2027"));
+
+        string SerializeDate(DateTime value)
+        {
+            dates.Add(value);
+            return "Y2027";
+        }
+
+        Dictionary<string, object?> MakeInput(List<object?> sibling)
+        {
+            IEnumerable<object?> Inner()
+            {
+                yield return sibling;
+                sibling.Add(date);
+                yield return sibling;
+            }
+
+            var inner = repeatableInner ? new RepeatablePair(Inner) : Inner();
+            return new Dictionary<string, object?> { ["a"] = trustedOuter ? new object?[] { inner } : Outer() };
+
+            IEnumerable<object?> Outer()
+            {
+                yield return inner;
+            }
+        }
+    }
+
+    private sealed class RepeatablePair(Func<IEnumerable<object?>> enumerate) : IReadOnlyCollection<object?>
+    {
+        public int Count => 2;
+        public IEnumerator<object?> GetEnumerator() => enumerate().GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Fact]
     public void Cycles_AndDeepNarrowChains_AreHandledIterativelyWithoutCachingCycles()
     {
@@ -818,6 +900,7 @@ public class StageECommaDagTests
                 DateSerializer = _ => $"reads{xs.CountReads}"
             }
         ).Should().Be("a=reads1");
+        string.Concat(xs.CallLog).Should().Be("GCCC");
 
         // Nested date inside untrusted CountingArrayList also reads Count only once before DateSerializer
         var xsNested = new CountingArrayList { new object?[] { d1 } };
@@ -829,14 +912,15 @@ public class StageECommaDagTests
                 DateSerializer = _ => $"reads{xsNested.CountReads}"
             }
         ).Should().Be("a=reads1");
+        string.Concat(xsNested.CallLog).Should().Be("GCCC");
 
-        // Clean untrusted CountingArrayList preserves baseline call order (GetEnumerator before Count)
+        // Clean untrusted CountingArrayList preserves the full baseline enumeration and Count trace.
         var xsClean = new CountingArrayList { "x" };
         Qs.Encode(
             new Dictionary<string, object?> { ["a"] = xsClean },
             new EncodeOptions { ListFormat = ListFormat.Comma }
         ).Should().Be("a=x");
-        xsClean.CallLog.First().Should().Be('G');
+        string.Concat(xsClean.CallLog).Should().Be("GCCCCGCCC");
 
         // Custom ICollection with throwing Count still serializes the date without touching Count first
         var throwingCount = new ThrowingCountCollection([d1]);
