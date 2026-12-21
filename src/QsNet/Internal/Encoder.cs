@@ -4,6 +4,10 @@ using System.Collections.Generic;
 #endif
 using System.Collections;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
+#if NET6_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using System.Text;
 using QsNet.Enums;
 using QsNet.Models;
@@ -719,13 +723,13 @@ internal static class Encoder
     ///     subtree work threshold that amortises hash-set overhead); any user callback or untrusted sequence
     ///     invalidates the cache immediately.
     /// </remarks>
-    private static object? SerializeJoinedDates(
+    internal static object? SerializeJoinedDates(
         object? value,
         DateSerializer? serializeDate,
         CommaDatePrepState? prepState = null
     )
     {
-        if (value is null || IsInertCommaScalar(value))
+        if (value is null || IsFastInertCommaScalar(value))
             return value;
 
         if (value is DateTime or DateTimeOffset)
@@ -744,6 +748,9 @@ internal static class Encoder
 
         if (!rootTrusted)
         {
+            if (IsOtherNonExecutableScalar(value))
+                return value;
+
             prepState?.Invalidate();
             if (!MayHoldDates(value))
                 return SerializeDateValue(value, serializeDate);
@@ -756,16 +763,16 @@ internal static class Encoder
 
         var ancestors = new HashSet<object>(ReferenceEqualityComparer.Instance) { value };
         var stack = new Stack<DateWalk>();
-        stack.Push(new DateWalk((IEnumerable)value, rootTrusted, rootTrusted && !state.CacheDisabled));
         try
         {
+            stack.Push(new DateWalk((IEnumerable)value, rootTrusted, rootTrusted && !state.CacheDisabled));
             while (true)
             {
                 var walk = stack.Peek();
                 if (walk.Items.MoveNext())
                 {
                     var item = walk.Items.Current;
-                    if (item is null || IsInertCommaScalar(item))
+                    if (item is null || IsFastInertCommaScalar(item))
                     {
                         walk.Work++;
                         walk.AddUnchanged(item);
@@ -814,9 +821,16 @@ internal static class Encoder
                         continue;
                     }
 
-                    // Any unknown/untrusted value (including IDynamicInterfaceCastable, custom IEnumerable<T>,
-                    // custom List subclasses, dictionaries, or user objects) must protect open prefixes,
-                    // invalidate cached siblings, and taint open ancestors BEFORE any interface check runs.
+                    if (IsOtherNonExecutableScalar(item))
+                    {
+                        walk.Work++;
+                        walk.AddUnchanged(item);
+                        continue;
+                    }
+
+                    // Any remaining unknown/untrusted value (including IDynamicInterfaceCastable, COM/MarshalByRef,
+                    // custom IEnumerable<T>, or custom List subclasses) must protect open prefixes, invalidate
+                    // cached siblings, and taint open ancestors BEFORE any interface check runs.
                     if (!state.CacheDisabled)
                     {
                         MaterializeOpenWalks(stack);
@@ -871,19 +885,65 @@ internal static class Encoder
         }
         finally
         {
-            // An exception leaves walks on the stack; their enumerators may own resources.
-            while (stack.Count > 0)
-                (stack.Pop().Items as IDisposable)?.Dispose();
-            if (ownsState)
-                state.Invalidate();
+            // Dispose every remaining enumerator on exception, even if an earlier Dispose throws,
+            // and always release owned cache state in an outer finally.
+            try
+            {
+                Exception? disposeFailure = null;
+                while (stack.Count > 0)
+                {
+                    try
+                    {
+                        (stack.Pop().Items as IDisposable)?.Dispose();
+                    }
+                    catch (Exception ex)
+                    {
+                        disposeFailure ??= ex;
+                    }
+                }
+
+                if (disposeFailure is not null)
+                    ExceptionDispatchInfo.Capture(disposeFailure).Throw();
+            }
+            finally
+            {
+                if (ownsState)
+                    state.Invalidate();
+            }
         }
     }
 
-    // Sealed primitive/BCL scalar types that cannot implement IEnumerable, IDynamicInterfaceCastable,
-    // or DateTime/DateTimeOffset. Checked without interface casts.
-    private static bool IsInertCommaScalar(object value) =>
+    private static readonly Type? DynamicInterfaceCastableType =
+#if NET6_0_OR_GREATER
+        typeof(IDynamicInterfaceCastable);
+#else
+        Type.GetType("System.Runtime.InteropServices.IDynamicInterfaceCastable");
+#endif
+
+    // Fast-path sealed/primitive BCL scalar types that cannot implement IEnumerable,
+    // IDynamicInterfaceCastable, or DateTime/DateTimeOffset. Checked without interface casts.
+    private static bool IsFastInertCommaScalar(object value) =>
         value is string or int or long or double or decimal or bool or char
-            or byte or sbyte or short or ushort or uint or ulong or float or byte[] or Guid;
+            or byte or sbyte or short or ushort or uint or ulong or float or byte[] or Guid
+            or TimeSpan or IntPtr or UIntPtr or Enum;
+
+    // Metadata-only check for remaining non-DateTime/DateTimeOffset values (e.g. exact object, Uri,
+    // custom structs/classes, or plain IDictionary instances) that cannot invoke dynamic interface
+    // dispatch or iterate as a COMMA sequence.
+    private static bool IsOtherNonExecutableScalar(object value)
+    {
+        var type = value.GetType();
+        if (type == typeof(object))
+            return true;
+
+        if (type.IsCOMObject || typeof(MarshalByRefObject).IsAssignableFrom(type))
+            return false;
+
+        if (DynamicInterfaceCastableType is not null && DynamicInterfaceCastableType.IsAssignableFrom(type))
+            return false;
+
+        return !typeof(IEnumerable).IsAssignableFrom(type) || typeof(IDictionary).IsAssignableFrom(type);
+    }
 
     // Trusted concrete sequences whose exact element type is already excluded by MayHoldDates.
     private static bool IsPrimitiveTrustedSequence(object value) =>
@@ -928,11 +988,13 @@ internal static class Encoder
         return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
     }
 
-    private sealed class CommaDatePrepState
+    internal sealed class CommaDatePrepState
     {
         private HashSet<object>? _clean;
 
         public bool CacheDisabled { get; private set; }
+
+        public int CleanCount => _clean?.Count ?? 0;
 
         public bool IsClean(object container) =>
             !CacheDisabled && _clean is not null && _clean.Contains(container);
@@ -962,8 +1024,18 @@ internal static class Encoder
         {
             Source = source;
             _trustedList = trusted ? source as IList : null;
-            Items = source.GetEnumerator();
-            Changed = !trusted && !CanEnumerateAgain(source);
+            var items = source.GetEnumerator();
+            try
+            {
+                Changed = !trusted && !CanEnumerateAgain(source);
+            }
+            catch
+            {
+                (items as IDisposable)?.Dispose();
+                throw;
+            }
+
+            Items = items;
             Cacheable = cacheable && !Changed;
             Results = _trustedList is not null && Cacheable ? null : [];
             Work = 1;

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using FluentAssertions;
 using QsNet.Enums;
+using QsNet.Internal;
 using QsNet.Models;
 using Xunit;
 
@@ -679,14 +680,22 @@ public class StageECommaDagTests
     private sealed class CountingArrayList : ArrayList
     {
         public int CountReads { get; private set; }
+        public List<char> CallLog { get; } = [];
 
         public override int Count
         {
             get
             {
                 CountReads++;
+                CallLog.Add('C');
                 return base.Count;
             }
+        }
+
+        public override IEnumerator GetEnumerator()
+        {
+            CallLog.Add('G');
+            return base.GetEnumerator();
         }
     }
 
@@ -821,12 +830,13 @@ public class StageECommaDagTests
             }
         ).Should().Be("a=reads1");
 
-        // Clean untrusted CountingArrayList does not read Count before GetEnumerator during COMMA preparation
+        // Clean untrusted CountingArrayList preserves baseline call order (GetEnumerator before Count)
         var xsClean = new CountingArrayList { "x" };
         Qs.Encode(
             new Dictionary<string, object?> { ["a"] = xsClean },
             new EncodeOptions { ListFormat = ListFormat.Comma }
         ).Should().Be("a=x");
+        xsClean.CallLog.First().Should().Be('G');
 
         // Custom ICollection with throwing Count still serializes the date without touching Count first
         var throwingCount = new ThrowingCountCollection([d1]);
@@ -860,73 +870,188 @@ public class StageECommaDagTests
         // Above-threshold parent holding a custom IEnumerable<string> / IEnumerable<int>
         var parentStr = Enumerable.Repeat<object?>("x", 20).Append(LazyStrings()).ToList();
         var grandStr = new List<object?> { parentStr };
-        var d2 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        // Verify skipped during COMMA preparation (0 runs when custom encoder skips rendering),
-        // and runs twice during normal rendering of [parentStr, parentStr].
+        // Direct internal prep-state assertion without any auxiliary hook:
+        // seeding a clean 20-item sibling and then traversing grandStr/grandInt must disable the cache,
+        // evict the seed, keep leaf/parent/grand uncached, and skip enumerating the primitive iterators.
+        var seed = Enumerable.Repeat<object?>("s", 20).ToList();
+        var prepStr = new Encoder.CommaDatePrepState();
+        Encoder.SerializeJoinedDates(seed, null, prepStr).Should().BeSameAs(seed);
+        prepStr.IsClean(seed).Should().BeTrue();
+        Encoder.SerializeJoinedDates(grandStr, null, prepStr).Should().BeSameAs(grandStr);
+        prepStr.CacheDisabled.Should().BeTrue();
+        prepStr.CleanCount.Should().Be(0);
+        prepStr.IsClean(seed).Should().BeFalse();
+        prepStr.IsClean(parentStr).Should().BeFalse();
+        prepStr.IsClean(grandStr).Should().BeFalse();
+        stringEnumRuns.Should().Be(0);
+
+        var parentInt = Enumerable.Repeat<object?>("x", 20).Append(LazyInts()).ToList();
+        var grandInt = new List<object?> { parentInt };
+        var prepInt = new Encoder.CommaDatePrepState();
+        Encoder.SerializeJoinedDates(seed, null, prepInt).Should().BeSameAs(seed);
+        Encoder.SerializeJoinedDates(grandInt, null, prepInt).Should().BeSameAs(grandInt);
+        prepInt.CacheDisabled.Should().BeTrue();
+        prepInt.CleanCount.Should().Be(0);
+        prepInt.IsClean(parentInt).Should().BeFalse();
+        prepInt.IsClean(grandInt).Should().BeFalse();
+        intEnumRuns.Should().Be(0);
+
+        // Normal rendering still runs each generator twice for [parentStr, parentStr].
         Qs.Encode(
-            new Dictionary<string, object?> { ["a"] = new List<object?> { grandStr, grandStr } },
+            new Dictionary<string, object?> { ["a"] = new List<object?> { parentStr, parentStr } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
+        ).Should().Contain("alpha");
+        stringEnumRuns.Should().Be(2);
+    }
+
+    private sealed class InertCustomScalar(string label)
+    {
+        public override string ToString() => label;
+    }
+
+    private class TrackedSequence(object? item, bool throwOnDispose) : IEnumerable
+    {
+        public int Gets { get; private set; }
+        public int Disposed { get; private set; }
+
+        public IEnumerator GetEnumerator()
+        {
+            Gets++;
+            return new TrackedEnumerator(item, () =>
+            {
+                Disposed++;
+                if (throwOnDispose)
+                    throw new InvalidOperationException("dispose");
+            });
+        }
+
+        private sealed class TrackedEnumerator(object? value, Action onDispose) : IEnumerator, IDisposable
+        {
+            private int _pos;
+            public object? Current => value;
+            public bool MoveNext() => _pos++ == 0;
+            public void Reset() => throw new NotSupportedException();
+            public void Dispose() => onDispose();
+        }
+    }
+
+    private sealed class ThrowingClassificationSequence() : TrackedSequence(null, false), IDynamicInterfaceCastable
+    {
+        public bool IsInterfaceImplemented(RuntimeTypeHandle interfaceType, bool throwIfNotImplemented) =>
+            interfaceType.Equals(typeof(ICollection).TypeHandle)
+                ? throw new InvalidOperationException("classification")
+                : false;
+
+        public RuntimeTypeHandle GetInterfaceImplementation(RuntimeTypeHandle interfaceType) =>
+            throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void OrdinaryInertScalars_AsPrefixesOrLeaves_KeepSharedDagPreprocessingLinear()
+    {
+        object[] scalars =
+        [
+            "plain",
+            TimeSpan.Zero,
+            DayOfWeek.Friday,
+            new object(),
+            (nint)1,
+            new Uri("https://example.com"),
+            new InertCustomScalar("poco"),
+            new Dictionary<string, object?> { ["k"] = "v" }
+        ];
+
+        // Warm JIT before checking bounded allocations
+        _ = Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new object?[] { TimeSpan.Zero, MakeDag(10) } },
             new EncodeOptions
             {
                 ListFormat = ListFormat.Comma,
                 EncodeValuesOnly = true,
                 Encoder = (_, _, _) => "."
             }
-        ).Should().Be("a=.,.");
-        stringEnumRuns.Should().Be(0);
+        );
 
-        Qs.Encode(
-            new Dictionary<string, object?> { ["a"] = new List<object?> { parentStr, parentStr } },
-            new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
-        ).Should().Contain("alpha");
-        stringEnumRuns.Should().Be(2);
-
-        // Verify ancestor taint: a sibling cached before encountering a custom IEnumerable<int>
-        // is invalidated by the untrusted iterator even though MayHoldDates skips enumerating it.
-        var sib = Enumerable.Repeat<object?>("k", 20).ToList();
-        var parentInt = Enumerable.Repeat<object?>("x", 20).Append(LazyInts()).ToList();
-        var seen = new List<object?>();
-        Qs.Encode(
-            new Dictionary<string, object?> { ["a"] = new List<object?> { sib, parentInt, sib } },
-            new EncodeOptions
-            {
-                ListFormat = ListFormat.Comma,
-                EncodeValuesOnly = true,
-                Encoder = (v, _, _) =>
-                {
-                    seen.Add(v);
-                    return ".";
-                }
-            }
-        ).Should().Be("a=.,.,.");
-        intEnumRuns.Should().Be(0);
-        seen[0].Should().BeSameAs(sib);
-        seen[2].Should().BeSameAs(sib);
-
-        // Verify direct reflection-free taint: after parentInt invalidates cache, mutating sib before a
-        // subsequent date-bearing visit is impossible without callback, so verify via custom DateSerializer
-        // on a sibling mutated by a subsequent hook after parentInt.
-        var sib2 = Enumerable.Repeat<object?>("k", 20).ToList();
-        var hookAfter = new DynamicCastHook(() =>
+        foreach (var scalar in scalars)
         {
-            if (sib2.Count == 20)
-                sib2.Add(d2);
-        });
-        var seen2 = new List<object?>();
-        Qs.Encode(
-            new Dictionary<string, object?> { ["a"] = new List<object?> { sib2, parentInt, hookAfter, sib2 } },
+            // 1. Unrelated scalar prefix before a shared depth-16 DAG must stay linear (not ~25 MB exponential)
+            var dagPrefix = MakeDag(16);
+            object? receivedPrefix = null;
+            var optsPrefix = new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    receivedPrefix = v;
+                    return ".";
+                }
+            };
+            var prefixInput = new Dictionary<string, object?> { ["a"] = new object?[] { scalar, dagPrefix } };
+            var beforePrefix = GC.GetAllocatedBytesForCurrentThread();
+            var outPrefix = Qs.Encode(prefixInput, optsPrefix);
+            var prefixAlloc = GC.GetAllocatedBytesForCurrentThread() - beforePrefix;
+            outPrefix.Should().Be("a=.,.");
+            receivedPrefix.Should().BeSameAs(dagPrefix);
+            prefixAlloc.Should().BeLessThan(128_000, $"scalar prefix {scalar.GetType().Name} must not disable caching");
+
+            // 2. Scalar inside the leaf of a shared depth-16 DAG must also stay linear
+            var dagLeaf = MakeDag(16, scalar);
+            object? receivedLeaf = null;
+            var optsLeaf = new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (v, _, _) =>
+                {
+                    receivedLeaf = v;
+                    return ".";
+                }
+            };
+            var leafInput = new Dictionary<string, object?> { ["a"] = new object?[] { dagLeaf } };
+            var beforeLeaf = GC.GetAllocatedBytesForCurrentThread();
+            var outLeaf = Qs.Encode(leafInput, optsLeaf);
+            var leafAlloc = GC.GetAllocatedBytesForCurrentThread() - beforeLeaf;
+            outLeaf.Should().Be("a=.");
+            receivedLeaf.Should().BeSameAs(dagLeaf);
+            leafAlloc.Should().BeLessThan(128_000, $"scalar leaf {scalar.GetType().Name} must not disable caching");
+        }
+    }
+
+    [Fact]
+    public void EnumeratorDisposal_DisposesAcquiredIteratorsOnConstructorAndDoubleFaultExceptions()
+    {
+        // 1. Frame constructor failure during CanEnumerateAgain disposes the newly acquired iterator
+        var bad = new ThrowingClassificationSequence();
+        var actCtor = () => Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new object?[] { new object?[] { bad } } },
             new EncodeOptions
             {
                 ListFormat = ListFormat.Comma,
                 EncodeValuesOnly = true,
-                DateSerializer = dt => $"Y{dt.Year}",
-                Encoder = (v, _, _) =>
-                {
-                    seen2.Add(v);
-                    return ".";
-                }
+                Encoder = (_, _, _) => "."
             }
-        ).Should().Be("a=.,.,.,.");
-        ((IList)seen2[3]!)[20].Should().Be("Y2027");
+        );
+        actCtor.Should().Throw<InvalidOperationException>().WithMessage("classification");
+        bad.Gets.Should().Be(1);
+        bad.Disposed.Should().Be(1);
+
+        // 2. Unwind loop disposes parent even when child Dispose throws during date-serializer exception
+        var child = new TrackedSequence(new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc), throwOnDispose: true);
+        var parent = new TrackedSequence(child, throwOnDispose: false);
+        var actDoubleFault = () => Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new object?[] { parent } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ => throw new InvalidOperationException("date")
+            }
+        );
+        actDoubleFault.Should().Throw<InvalidOperationException>().WithMessage("dispose");
+        child.Gets.Should().Be(1);
+        child.Disposed.Should().Be(1);
+        parent.Gets.Should().Be(1);
+        parent.Disposed.Should().Be(1);
     }
 }
