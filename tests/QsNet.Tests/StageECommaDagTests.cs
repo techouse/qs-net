@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using FluentAssertions;
 using QsNet.Enums;
@@ -960,9 +961,10 @@ public class StageECommaDagTests
         // evict the seed, keep leaf/parent/grand uncached, and skip enumerating the primitive iterators.
         var seed = Enumerable.Repeat<object?>("s", 20).ToList();
         var prepStr = new Encoder.CommaDatePrepState();
-        Encoder.SerializeJoinedDates(seed, null, prepStr).Should().BeSameAs(seed);
+        Encoder.InertTypeCache? inertTypes = null;
+        Encoder.SerializeJoinedDates(seed, null, prepStr, ref inertTypes).Should().BeSameAs(seed);
         prepStr.IsClean(seed).Should().BeTrue();
-        Encoder.SerializeJoinedDates(grandStr, null, prepStr).Should().BeSameAs(grandStr);
+        Encoder.SerializeJoinedDates(grandStr, null, prepStr, ref inertTypes).Should().BeSameAs(grandStr);
         prepStr.CacheDisabled.Should().BeTrue();
         prepStr.CleanCount.Should().Be(0);
         prepStr.IsClean(seed).Should().BeFalse();
@@ -973,8 +975,8 @@ public class StageECommaDagTests
         var parentInt = Enumerable.Repeat<object?>("x", 20).Append(LazyInts()).ToList();
         var grandInt = new List<object?> { parentInt };
         var prepInt = new Encoder.CommaDatePrepState();
-        Encoder.SerializeJoinedDates(seed, null, prepInt).Should().BeSameAs(seed);
-        Encoder.SerializeJoinedDates(grandInt, null, prepInt).Should().BeSameAs(grandInt);
+        Encoder.SerializeJoinedDates(seed, null, prepInt, ref inertTypes).Should().BeSameAs(seed);
+        Encoder.SerializeJoinedDates(grandInt, null, prepInt, ref inertTypes).Should().BeSameAs(grandInt);
         prepInt.CacheDisabled.Should().BeTrue();
         prepInt.CleanCount.Should().Be(0);
         prepInt.IsClean(parentInt).Should().BeFalse();
@@ -1190,6 +1192,65 @@ public class StageECommaDagTests
             );
 
             result.Should().Contain("Y2027");
+            dates.Should().Equal(date);
+        }
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(8)]
+    public void ShouldEncodeMoreRotatingInertTypesThanTheFixedSlotsHold(int typeCount)
+    {
+        Func<int, object>[] makers =
+        [
+            i => new Dictionary<string, object?> { ["x"] = i },
+            i => new Uri("https://example.com/" + i),
+            i => new DateOnly(2026, 1, 1 + i % 28),
+            i => new Version(1, i),
+            i => new BigInteger(i),
+            i => new TimeOnly(i % 24, 0),
+            i => new Dictionary<string, string> { ["y"] = "z" },
+            i => (Half)i
+        ];
+        var values = Enumerable.Range(0, 64).Select(i => (object?)makers[i % typeCount](i)).ToArray();
+        var options = new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false };
+        // One value per encode cannot rotate, so it renders each type without reusing the others.
+        var expected = "a=" + string.Join(",", values.Select(v =>
+            Qs.Encode(new Dictionary<string, object?> { ["a"] = new[] { v } }, options)[2..]));
+
+        foreach (var input in new object[] { values, values.Select(v => v), new object?[] { values } })
+            Qs.Encode(new Dictionary<string, object?> { ["a"] = input }, options).Should().Be(expected);
+    }
+
+    [Fact]
+    public void ShouldClassifyASubclassSeparatelyOnceTheFixedSlotsAreFull()
+    {
+        var date = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var dates = new List<DateTime>();
+        object?[] values =
+        [
+            new Dictionary<string, object?>(), new DateOnly(2026, 1, 1), new Version(1, 2), new BigInteger(3),
+            new Uri("https://example.com/a"), new EnumerableUri(date)
+        ];
+
+        foreach (var input in new object[] { values, values.Select(v => v), new object?[] { values } })
+        {
+            dates.Clear();
+            var result = Qs.Encode(
+                new Dictionary<string, object?> { ["a"] = input },
+                new EncodeOptions
+                {
+                    ListFormat = ListFormat.Comma,
+                    Encode = false,
+                    DateSerializer = value =>
+                    {
+                        dates.Add(value);
+                        return "Y2027";
+                    }
+                }
+            );
+
+            result.Should().EndWith(",https://example.com/a,Y2027");
             dates.Should().Equal(date);
         }
     }

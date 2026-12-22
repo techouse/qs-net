@@ -196,12 +196,13 @@ internal static class Encoder
                             var changed = !outerTrusted && !CanEnumerateAgain(seq);
                             var sharedPrep = outerTrusted ? new CommaDatePrepState() : null;
                             // Exact-type metadata is safe to share even when the sequence itself is not trusted.
-                            var inertTypes = sharedPrep?.InertTypes ?? new InertTypeCache();
+                            InertTypeCache? inertTypes = null;
                             try
                             {
                                 foreach (var raw in seq)
                                 {
-                                    var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep, inertTypes);
+                                    var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep,
+                                        ref inertTypes);
                                     changed |= !ReferenceEquals(serialized, raw);
                                     normalized.Add(serialized);
                                 }
@@ -728,11 +729,10 @@ internal static class Encoder
     internal static object? SerializeJoinedDates(
         object? value,
         DateSerializer? serializeDate,
-        CommaDatePrepState? prepState = null,
-        InertTypeCache? inertTypes = null
+        CommaDatePrepState? prepState,
+        ref InertTypeCache? inertTypes
     )
     {
-        inertTypes ??= prepState?.InertTypes;
         if (value is null || IsKnownInertCommaScalar(value, inertTypes))
             return value;
 
@@ -755,7 +755,7 @@ internal static class Encoder
         {
             if (IsOtherNonExecutableScalar(rootType))
             {
-                inertTypes?.Add(rootType);
+                (inertTypes ??= new InertTypeCache()).Add(rootType);
                 return value;
             }
 
@@ -766,7 +766,6 @@ internal static class Encoder
 
         var ownsState = prepState is null;
         var state = prepState ?? new CommaDatePrepState();
-        inertTypes ??= state.InertTypes;
         // An untrusted root can mutate its descendants between yields even without a supplied cache.
         if (!rootTrusted && ownsState)
             state.Invalidate();
@@ -836,7 +835,7 @@ internal static class Encoder
 
                     if (IsOtherNonExecutableScalar(itemType))
                     {
-                        inertTypes.Add(itemType);
+                        (inertTypes ??= new InertTypeCache()).Add(itemType);
                         walk.Work++;
                         walk.AddUnchanged(item);
                         continue;
@@ -1001,42 +1000,42 @@ internal static class Encoder
     }
 
     /// <summary>
-    ///     A tiny bounded set of exact runtime types already proven inert by metadata classification.
+    ///     The exact runtime types already proven inert by metadata classification during one encode.
     ///     It says nothing about collection contents, so it is independent of the clean collection set
     ///     and may outlive invalidation. Types are compared by reference and never matched by subclass.
+    ///     The first four are held in fields; any further ones go into a set, so none is evicted.
     /// </summary>
     internal sealed class InertTypeCache
     {
         private Type? _t0, _t1, _t2, _t3;
-        private int _next;
+        private HashSet<Type>? _overflow;
 
         public bool Contains(Type type) =>
             ReferenceEquals(type, _t0) || ReferenceEquals(type, _t1)
-            || ReferenceEquals(type, _t2) || ReferenceEquals(type, _t3);
+            || ReferenceEquals(type, _t2) || ReferenceEquals(type, _t3)
+            || (_overflow is not null && _overflow.Contains(type));
 
         public void Add(Type type)
         {
             if (Contains(type))
                 return;
 
-            switch (_next)
-            {
-                case 0: _t0 = type; break;
-                case 1: _t1 = type; break;
-                case 2: _t2 = type; break;
-                default: _t3 = type; break;
-            }
-
-            _next = (_next + 1) & 3;
+            if (_t0 is null)
+                _t0 = type;
+            else if (_t1 is null)
+                _t1 = type;
+            else if (_t2 is null)
+                _t2 = type;
+            else if (_t3 is null)
+                _t3 = type;
+            else
+                (_overflow ??= new HashSet<Type>()).Add(type);
         }
     }
 
     internal sealed class CommaDatePrepState
     {
         private HashSet<object>? _clean;
-
-        // Exact runtime type metadata stays valid when callbacks invalidate collection contents.
-        public InertTypeCache InertTypes { get; } = new();
 
         public bool CacheDisabled { get; private set; }
 
