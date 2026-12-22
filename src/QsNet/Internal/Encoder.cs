@@ -195,11 +195,13 @@ internal static class Encoder
                                 : new List<object?>();
                             var changed = !outerTrusted && !CanEnumerateAgain(seq);
                             var sharedPrep = outerTrusted ? new CommaDatePrepState() : null;
+                            // Exact-type metadata is safe to share even when the sequence itself is not trusted.
+                            var inertTypes = sharedPrep?.InertTypes ?? new InertTypeCache();
                             try
                             {
                                 foreach (var raw in seq)
                                 {
-                                    var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep);
+                                    var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep, inertTypes);
                                     changed |= !ReferenceEquals(serialized, raw);
                                     normalized.Add(serialized);
                                 }
@@ -726,10 +728,12 @@ internal static class Encoder
     internal static object? SerializeJoinedDates(
         object? value,
         DateSerializer? serializeDate,
-        CommaDatePrepState? prepState = null
+        CommaDatePrepState? prepState = null,
+        InertTypeCache? inertTypes = null
     )
     {
-        if (value is null || IsKnownInertCommaScalar(value, prepState?.LastInertScalarType))
+        inertTypes ??= prepState?.InertTypes;
+        if (value is null || IsKnownInertCommaScalar(value, inertTypes))
             return value;
 
         if (value is DateTime or DateTimeOffset)
@@ -751,8 +755,7 @@ internal static class Encoder
         {
             if (IsOtherNonExecutableScalar(rootType))
             {
-                if (prepState is not null)
-                    prepState.LastInertScalarType = rootType;
+                inertTypes?.Add(rootType);
                 return value;
             }
 
@@ -763,6 +766,7 @@ internal static class Encoder
 
         var ownsState = prepState is null;
         var state = prepState ?? new CommaDatePrepState();
+        inertTypes ??= state.InertTypes;
         // An untrusted root can mutate its descendants between yields even without a supplied cache.
         if (!rootTrusted && ownsState)
             state.Invalidate();
@@ -780,7 +784,7 @@ internal static class Encoder
                 if (walk.Items.MoveNext())
                 {
                     var item = walk.Items.Current;
-                    if (item is null || IsKnownInertCommaScalar(item, state.LastInertScalarType))
+                    if (item is null || IsKnownInertCommaScalar(item, inertTypes))
                     {
                         walk.Work++;
                         walk.AddUnchanged(item);
@@ -832,7 +836,7 @@ internal static class Encoder
 
                     if (IsOtherNonExecutableScalar(itemType))
                     {
-                        state.LastInertScalarType = itemType;
+                        inertTypes.Add(itemType);
                         walk.Work++;
                         walk.AddUnchanged(item);
                         continue;
@@ -930,9 +934,9 @@ internal static class Encoder
         Type.GetType("System.Runtime.InteropServices.IDynamicInterfaceCastable");
 #endif
 
-    // Reuse the last proven inert runtime type, or identify common scalars without an interface cast.
-    private static bool IsKnownInertCommaScalar(object value, Type? lastInertScalarType) =>
-        (lastInertScalarType is not null && ReferenceEquals(value.GetType(), lastInertScalarType)) ||
+    // Reuse recently proven inert exact runtime types, or identify common scalars without an interface cast.
+    private static bool IsKnownInertCommaScalar(object value, InertTypeCache? inertTypes) =>
+        (inertTypes is not null && inertTypes.Contains(value.GetType())) ||
         value is string or int or long or double or decimal or bool or char
             or byte or sbyte or short or ushort or uint or ulong or float or byte[] or Guid
             or TimeSpan or IntPtr or UIntPtr or Enum;
@@ -996,12 +1000,43 @@ internal static class Encoder
         return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
     }
 
+    /// <summary>
+    ///     A tiny bounded set of exact runtime types already proven inert by metadata classification.
+    ///     It says nothing about collection contents, so it is independent of the clean collection set
+    ///     and may outlive invalidation. Types are compared by reference and never matched by subclass.
+    /// </summary>
+    internal sealed class InertTypeCache
+    {
+        private Type? _t0, _t1, _t2, _t3;
+        private int _next;
+
+        public bool Contains(Type type) =>
+            ReferenceEquals(type, _t0) || ReferenceEquals(type, _t1)
+            || ReferenceEquals(type, _t2) || ReferenceEquals(type, _t3);
+
+        public void Add(Type type)
+        {
+            if (Contains(type))
+                return;
+
+            switch (_next)
+            {
+                case 0: _t0 = type; break;
+                case 1: _t1 = type; break;
+                case 2: _t2 = type; break;
+                default: _t3 = type; break;
+            }
+
+            _next = (_next + 1) & 3;
+        }
+    }
+
     internal sealed class CommaDatePrepState
     {
         private HashSet<object>? _clean;
 
         // Exact runtime type metadata stays valid when callbacks invalidate collection contents.
-        public Type? LastInertScalarType { get; set; }
+        public InertTypeCache InertTypes { get; } = new();
 
         public bool CacheDisabled { get; private set; }
 

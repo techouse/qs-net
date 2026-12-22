@@ -1130,6 +1130,70 @@ public class StageECommaDagTests
         dates.Should().Equal(date);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldEncodeLinqProjectedAndAlternatingInertTypesLikePlainArrays(bool dot)
+    {
+        var rng = new Random(42);
+        var options = dot
+            ? new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true, Encoder = (_, _, _) => "." }
+            : new EncodeOptions { ListFormat = ListFormat.Comma };
+
+        object?[] Build(int count, Func<int, bool> pickDictionary) =>
+            Enumerable.Range(0, count)
+                .Select(i => pickDictionary(i)
+                    ? (object?)new Dictionary<string, object?> { ["x"] = i }
+                    : new Uri("https://example.com/" + i))
+                .ToArray();
+
+        foreach (var values in new[]
+                 {
+                     Build(64, _ => true), Build(64, _ => false), Build(64, i => i % 2 == 0),
+                     Build(64, _ => rng.Next(2) == 0)
+                 })
+        {
+            var expected = Qs.Encode(new Dictionary<string, object?> { ["a"] = values }, options);
+            Qs.Encode(new Dictionary<string, object?> { ["a"] = values.Select(v => v) }, options).Should().Be(expected);
+            Qs.Encode(new Dictionary<string, object?> { ["a"] = new object?[] { values.Select(v => v) } }, options)
+                .Should().Be(Qs.Encode(new Dictionary<string, object?> { ["a"] = new object?[] { values } }, options));
+        }
+    }
+
+    [Fact]
+    public void ShouldClassifyAnEnumerableUriSubclassSeparatelyWhenTypesAlternate()
+    {
+        var date = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var dates = new List<DateTime>();
+        object?[] values =
+        [
+            new Uri("https://example.com/a"), new Dictionary<string, object?> { ["x"] = 1 },
+            new Uri("https://example.com/b"), new Dictionary<string, object?> { ["x"] = 2 },
+            new EnumerableUri(date), new Uri("https://example.com/c")
+        ];
+
+        foreach (var input in new object[] { values, values.Select(v => v) })
+        {
+            dates.Clear();
+            var result = Qs.Encode(
+                new Dictionary<string, object?> { ["a"] = input },
+                new EncodeOptions
+                {
+                    ListFormat = ListFormat.Comma,
+                    EncodeValuesOnly = true,
+                    DateSerializer = value =>
+                    {
+                        dates.Add(value);
+                        return "Y2027";
+                    }
+                }
+            );
+
+            result.Should().Contain("Y2027");
+            dates.Should().Equal(date);
+        }
+    }
+
     private sealed class EnumerableUri(DateTime date) : Uri("https://example.com/sequence"), IEnumerable
     {
         public IEnumerator GetEnumerator() => new object?[] { date }.GetEnumerator();
