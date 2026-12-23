@@ -178,10 +178,10 @@ Qs.Decode("utf8=%26%2310003%3B&a=%F8", new DecodeOptions { Charset = Encoding.UT
 // => { "a": "ø" }
 ```
 
-The sentinel is looked for in the raw query string, before anything is decoded (dictionary input is not searched). The
-first parameter that starts with `utf8=` chooses the charset, unless `ParameterLimit` parameters come before it. That
-count is taken from the raw string too: an empty key does not count, but a parameter that a custom `Decoder` later drops
-still does.
+The sentinel is looked for in the raw query string, before anything is decoded (dictionary input is not searched). Only
+the first parameter that starts with `utf8=` is looked at, and it is left out of the result. It chooses the charset if
+its value is one of the two sentinels, unless `ParameterLimit` parameters come before it. That count is taken from the
+raw string too: an empty key does not count, but a parameter that a custom `Decoder` later drops still does.
 
 ### Interpret numeric entities (`&#1234;`)
 
