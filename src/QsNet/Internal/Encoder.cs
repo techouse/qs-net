@@ -712,7 +712,8 @@ internal static class Encoder
         }
     }
 
-    // Work counts one for each list walked and one for each other item in it; a reused list counts as this much.
+    // Work counts one for each list walked and one for each other item in it, and adds up into the parent. A list
+    // that is being remembered passes on only one, and a reused list counts as this much.
     // A list below the threshold is cheaper to walk again than to hash and remember, and as the threshold is a
     // constant, walking such lists again keeps shared input linear.
     private const int MinCacheSubtreeWork = 16;
@@ -882,7 +883,10 @@ internal static class Encoder
                 ancestors.Remove(walk.Source);
                 var result = walk.Changed ? walk.Results! : (object)walk.Source;
                 if (!walk.Changed && walk.Cacheable && !state.CacheDisabled && walk.Work >= MinCacheSubtreeWork)
+                {
                     state.MarkClean(walk.Source);
+                    walk.Work = 1;
+                }
 
                 if (stack.Count == 0)
                     return result;

@@ -781,6 +781,21 @@ public class StageECommaDagTests
     }
 
     [Fact]
+    public void DeepChain_RemembersOneListInSeveral()
+    {
+        // Each list holds the next. Work counts from the remembered list below, not from the bottom of the chain.
+        List<object?> chain = ["z"];
+        for (var i = 1; i < 160; i++)
+            chain = [chain];
+
+        var state = new Encoder.CommaDatePrepState();
+        Encoder.InertTypeCache? inertTypes = null;
+        Encoder.SerializeJoinedDates(chain, null, state, ref inertTypes).Should().BeSameAs(chain);
+
+        state.CleanCount.Should().BeInRange(1, 160 / 15);
+    }
+
+    [Fact]
     public void ListThatMetACycle_IsNotRemembered_AboveTheWorkThreshold()
     {
         // 20 items, so the list is long enough to be remembered if the cycle did not rule it out.
