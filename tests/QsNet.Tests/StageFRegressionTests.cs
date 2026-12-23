@@ -250,6 +250,44 @@ public class StageFRegressionTests
         Utils.ResolvePromoted(list[0], promoted).Should().BeSameAs(list);
     }
 
+    // `inner` holds `outer`, so the nested merge promotes `outer` while its own slot 0 is still waiting for the result.
+    [Fact]
+    public void ShouldDeliverANestedResultIntoAListThatWasPromotedMeanwhile()
+    {
+        var inner = new List<object?>();
+        var outer = new List<object?> { inner };
+        inner.AddRange([outer, "1", "2", "3", "4"]);
+
+        var result = Qs.Decode(
+            new Dictionary<string, object?> { ["a"] = outer, ["a[0][0][3]"] = "z" },
+            new DecodeOptions { ListLimit = 4 }
+        );
+
+        var list = result["a"].Should().BeOfType<List<object?>>().Subject;
+        list.Should().HaveCount(2);
+        list[1].Should().Be("z");
+        list[0].Should().BeOfType<Dictionary<string, object?>>().Which["0"].Should().BeSameAs(list);
+    }
+
+    // `source` is also a target further down, where it is promoted and then changed at index 1 before that is read.
+    [Fact]
+    public void ShouldReadASourceThatANestedMergePromoted()
+    {
+        var far = new List<object?> { new List<object?>() };
+        var seven = new List<object?> { "1", "2", "3", "4", "5", "6", "7" };
+        var grow = new List<object?> { new List<object?>(), new List<object?> { "8" } };
+        var source = new List<object?> { new List<object?> { far, grow }, seven };
+        var target = new List<object?> { new List<object?> { source, source } };
+
+        var result = Qs.Decode(
+            new Dictionary<string, object?> { ["n"] = far, ["n[6]"] = "z", ["a"] = target, ["[a]"] = source },
+            new DecodeOptions { ListLimit = 7 }
+        );
+
+        result["a"].Should().BeOfType<List<object?>>().Which[1]
+            .Should().BeOfType<Dictionary<string, object?>>().Which.Should().HaveCount(8);
+    }
+
     [Fact]
     public void ShouldPromoteAListWithoutAnOriginWhenPromotionsAreNotTracked()
     {
