@@ -91,6 +91,7 @@ internal static partial class Utils
             while (_stack.Count > 0)
             {
                 var frame = _stack.Peek();
+                UsePromotedLists(frame);
                 if (frame.TargetList is not null)
                     WalkList(frame);
                 else
@@ -102,6 +103,14 @@ internal static partial class Utils
         }
 
         private object? Resolve(object? value) => ResolvePromoted(value, _promoted);
+
+        // A nested merge can promote a list that an outer frame walks. That frame takes the sparse list when it
+        // is next used, so a promotion does not have to search the whole stack.
+        private void UsePromotedLists(MergeFrame frame)
+        {
+            frame.TargetList = (IList<object?>?)Resolve(frame.TargetList);
+            frame.SourceList = (IList<object?>?)Resolve(frame.SourceList);
+        }
 
         private object Canonical(object value)
         {
@@ -123,17 +132,8 @@ internal static partial class Utils
         {
             var sparse = ToSparseList(dense, keepOrigin ? dense : null);
             if (keepOrigin)
-            {
                 (_promoted ??= new Dictionary<List<object?>, SparseList>(ReferenceEqualityComparer.Instance))[dense] =
                     sparse;
-                foreach (var activeFrame in _stack)
-                {
-                    if (ReferenceEquals(activeFrame.TargetList, dense))
-                        activeFrame.TargetList = sparse;
-                    if (ReferenceEquals(activeFrame.SourceList, dense))
-                        activeFrame.SourceList = sparse;
-                }
-            }
 
             return sparse;
         }
@@ -161,6 +161,8 @@ internal static partial class Utils
                     {
                         targetList = PromoteList(dense, trackPromotions && !frame.ResultIsSet);
                         frame.TargetList = targetList;
+                        // The source can be the same list.
+                        UsePromotedLists(frame);
                         sourceList = frame.SourceList!;
                     }
 
@@ -302,7 +304,7 @@ internal static partial class Utils
 
             if (parent.TargetList is { } list)
             {
-                SetAt(list, (long)slot!, value);
+                SetAt((IList<object?>)Resolve(list)!, (long)slot!, value);
                 return;
             }
 

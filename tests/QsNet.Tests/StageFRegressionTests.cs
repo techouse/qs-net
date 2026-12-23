@@ -1,5 +1,9 @@
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 using FluentAssertions;
+using QsNet.Internal;
 using QsNet.Models;
 using Xunit;
 
@@ -145,6 +149,135 @@ public class StageFRegressionTests
         result["b"].Should().BeOfType<List<object?>>().Which.Should()
             .Equal(allowSparseLists ? ["x", null, null, "y"] : new object?[] { "x", "y" });
         shared.Should().Equal("x");
+    }
+
+    #endregion
+
+    #region promotion inside a deep merge
+
+    // In both merges `count` lists get an index past their end, which promotes them. In the deep one every level
+    // above is still being merged at that moment; a promotion that visits each of them makes it quadratic, over a
+    // hundred times slower than the wide one. No count shows that, so the two are compared with each other;
+    // neither has a time limit of its own.
+    [Fact]
+    public void ShouldPromoteListsInADeepMergeWithoutSearchingEveryLevel()
+    {
+        const int count = 32_000;
+        var wide = TimeSpan.MaxValue;
+        var deep = TimeSpan.MaxValue;
+        for (var run = 0; run < 4; run++)
+        {
+            wide = Shorter(wide, TimeWideMerge(count));
+            deep = Shorter(deep, TimeDeepMerge(count));
+        }
+
+        deep.Should().BeLessThan(TimeSpan.FromTicks(wide.Ticks * 10));
+    }
+
+    private static TimeSpan TimeWideMerge(int count)
+    {
+        var target = new List<object?>(count);
+        var source = new List<object?>(count);
+        for (var i = 0; i < count; i++)
+        {
+            target.Add(new List<object?> { "x" });
+            source.Add(new List<object?> { Undefined.Instance, Undefined.Instance, "z" });
+        }
+
+        return TimeMerge(target, source, count, out _, out _);
+    }
+
+    private static TimeSpan TimeDeepMerge(int depth)
+    {
+        object? target = new List<object?> { "x" };
+        object? source = new List<object?> { "y" };
+        for (var level = 0; level < depth; level++)
+        {
+            target = new List<object?> { target };
+            source = new List<object?> { source, Undefined.Instance, "z" };
+        }
+
+        var elapsed = TimeMerge(target, source, depth, out var merged, out var promoted);
+
+        for (var level = 0; level < depth; level++)
+        {
+            var list = (IList<object?>)Utils.ResolvePromoted(merged, promoted)!;
+            list.Count.Should().Be(3);
+            list[2].Should().Be("z");
+            merged = list[0];
+        }
+
+        return elapsed;
+    }
+
+    private static TimeSpan TimeMerge(
+        object target,
+        object source,
+        int promotions,
+        out object? merged,
+        out Dictionary<List<object?>, SparseList>? promoted
+    )
+    {
+        var options = new DecodeOptions { ListLimit = int.MaxValue };
+        promoted = null;
+        var watch = Stopwatch.StartNew();
+        merged = Utils.Merge(target, source, options, null, ref promoted);
+        watch.Stop();
+
+        promoted!.Count.Should().Be(promotions);
+        return watch.Elapsed;
+    }
+
+    // The nested merge promotes the list the outer one is still walking, here because the list holds itself.
+    [Fact]
+    public void ShouldKeepMergingIntoAListThatANestedMergePromoted()
+    {
+        var target = new List<object?>();
+        target.Add(target);
+        var source = new List<object?>
+        {
+            new List<object?> { "p", Undefined.Instance, Undefined.Instance, "z" },
+            "w"
+        };
+
+        Dictionary<List<object?>, SparseList>? promoted = null;
+        var merged = Utils.Merge(target, source, new DecodeOptions(), new HashSet<ContainerPair>(), ref promoted);
+
+        var list = Utils.ResolvePromoted(merged, promoted).Should().BeOfType<SparseList>().Subject;
+        list.LogicalLength.Should().Be(5);
+        list.ToCompactList().Skip(1).Should().Equal("p", "z", "w");
+        Utils.ResolvePromoted(list[0], promoted).Should().BeSameAs(list);
+    }
+
+    private static TimeSpan Shorter(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private static TimeSpan TimeDeepMerge(int depth, bool holes)
+    {
+        object? target = new List<object?> { "x" };
+        object? source = new List<object?> { "y" };
+        for (var level = 0; level < depth; level++)
+        {
+            target = new List<object?> { target };
+            source = holes
+                ? new List<object?> { source, Undefined.Instance, "z" }
+                : new List<object?> { source, "z" };
+        }
+
+        Dictionary<List<object?>, SparseList>? promoted = null;
+        var watch = Stopwatch.StartNew();
+        var merged = Utils.Merge(target, source, new DecodeOptions(), null, ref promoted);
+        watch.Stop();
+
+        (promoted?.Count ?? 0).Should().Be(holes ? depth : 0);
+        for (var level = 0; level < depth; level++)
+        {
+            var list = (IList<object?>)Utils.ResolvePromoted(merged, promoted)!;
+            list.Count.Should().Be(holes ? 3 : 2);
+            list[list.Count - 1].Should().Be("z");
+            merged = list[0];
+        }
+
+        return watch.Elapsed;
     }
 
     #endregion
