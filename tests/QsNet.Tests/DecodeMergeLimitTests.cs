@@ -43,6 +43,59 @@ public class DecodeMergeLimitTests
     private static string Doubling(int count) =>
         Query(count, _ => "a=S") + "&" + Query(count, _ => "a[]=S") + "&a[x]=1";
 
+    // A list type decode does not know, without the generic interfaces.
+    private sealed class UntypedList(List<object?> items) : System.Collections.IList
+    {
+        public int Count => items.Count;
+        public bool IsFixedSize => true;
+        public bool IsReadOnly => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+
+        public object? this[int index]
+        {
+            get => items[index];
+            set => throw new NotSupportedException();
+        }
+
+        public System.Collections.IEnumerator GetEnumerator() => items.GetEnumerator();
+        public int Add(object? value) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object? value) => items.Contains(value);
+        public int IndexOf(object? value) => items.IndexOf(value);
+        public void Insert(int index, object? value) => throw new NotSupportedException();
+        public void Remove(object? value) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
+        public void CopyTo(Array array, int index) => throw new NotSupportedException();
+    }
+
+    // A list type decode does not know, which it copies to read.
+    private sealed class CustomList(List<object?> items) : IReadOnlyCollection<object?>, System.Collections.IList
+    {
+        public int Count => items.Count;
+        public bool IsFixedSize => true;
+        public bool IsReadOnly => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+
+        public object? this[int index]
+        {
+            get => items[index];
+            set => throw new NotSupportedException();
+        }
+
+        public IEnumerator<object?> GetEnumerator() => items.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        public int Add(object? value) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object? value) => items.Contains(value);
+        public int IndexOf(object? value) => items.IndexOf(value);
+        public void Insert(int index, object? value) => throw new NotSupportedException();
+        public void Remove(object? value) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
+        public void CopyTo(Array array, int index) => throw new NotSupportedException();
+    }
+
     [Fact]
     public void ShouldAllowOneHundredThousandEntriesAndNoMore()
     {
@@ -107,10 +160,11 @@ public class DecodeMergeLimitTests
                     ? s!.StartsWith('K') ? $"a{s.Substring(1)}[]" : s
                     : s == "S" ? items : s
         };
-        var result = Qs.Decode(Query(16, i => $"a{i}=S&K{i}=S"), options);
-        ((List<object?>)result["a15"]!).Should().HaveCount(65_536);
+        var result = Qs.Decode(Query(15, i => $"a{i}=S&K{i}=S"), options);
+        ((List<object?>)result["a14"]!).Should().HaveCount(32_768);
 
-        Action act = () => Qs.Decode(Query(17, i => $"a{i}=S&K{i}=S"), options);
+        // Each key copies the list once to append it to itself, so it spends twice its length.
+        Action act = () => Qs.Decode(Query(16, i => $"a{i}=S&K{i}=S"), options);
 
         act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
         items.Should().ContainSingle();
@@ -297,31 +351,476 @@ public class DecodeMergeLimitTests
         ((Dictionary<string, object?>)leaf!).Should().HaveCount(12_000);
     }
 
-    [Fact]
-    public void ShouldRaiseTheLimitWithTheNumberOfPairs()
+    [Theory]
+    [InlineData("p{0}=S&p{0}=x")] // combining copies the list
+    [InlineData("p{0}=x&p{0}=S")]
+    public void ShouldCountCombiningARepeatedKey(string pairs)
     {
-        // The pairs of one key combine into a list of 110,000 before `[]` copies it.
-        var shared = new List<object?> { "v" };
-        var pairs = Enumerable.Repeat(new KeyValuePair<string?, object?>("a[]", "x"), 110_000)
-            .Append(new KeyValuePair<string?, object?>("b", shared))
-            .Append(new KeyValuePair<string?, object?>("c", shared));
+        var items = Items(1000);
+        Qs.Decode(Query(40, i => string.Format(pairs, i)), Returning(items)).Should().HaveCount(40);
 
-        var result = Qs.Decode(pairs, new DecodeOptions { ListLimit = 200_000 });
+        Action act = () => Qs.Decode(Query(101, i => string.Format(pairs, i)), Returning(items));
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+        items.Should().HaveCount(1000);
+    }
 
-        ((List<object?>)result["a"]!).Should().HaveCount(110_000);
+    [Theory]
+    [InlineData(20)] // the combined list becomes a map and grows in place
+    [InlineData(int.MaxValue)] // the combined list grows in place
+    public void ShouldCountWhatARepeatedKeyAppends(int listLimit)
+    {
+        var options = Returning(Items(1000), listLimit: listLimit);
+        ((System.Collections.ICollection)Qs.Decode(Query(99, _ => "a=S"), options)["a"]!).Count.Should().Be(99_000);
+
+        Action act = () => Qs.Decode(Query(101, _ => "a=S"), options);
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
     }
 
     [Fact]
-    public void ShouldCountAFoldedListAsInput()
+    public void ShouldCountCombiningPairs()
     {
-        // The fold keeps the `[]` spelling, which comes first, so the folded list of 110,001 values is then copied.
-        // One `[]` value only: each of them is wrapped in a list, which would be sized as a container.
-        var options = Returning(new List<object?> { "v" }, listLimit: 200_000, parameterLimit: 200_000);
-        var query = "b=S&c=S&x[y][]=3&" + Query(110_000, _ => "x[y]=2");
+        var items = Items(1000);
 
-        var x = (Dictionary<string, object?>)Qs.Decode(query, options)["x"]!;
+        IEnumerable<KeyValuePair<string?, object?>> Pairs(int keys) =>
+            Enumerable.Range(0, keys).SelectMany(i => new[]
+            {
+                new KeyValuePair<string?, object?>($"p{i}", items),
+                new KeyValuePair<string?, object?>($"p{i}", "x")
+            });
 
-        ((List<object?>)x["y"]!).Should().HaveCount(110_001);
+        Qs.Decode(Pairs(40)).Should().HaveCount(40);
+
+        Action act = () => Qs.Decode(Pairs(101));
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldCountACommaGroupPastTheListLimit()
+    {
+        // Each value is a list past ListLimit, so it becomes a map with a copy of its entries.
+        var options = Returning(Items(1000), comma: true);
+        Qs.Decode(Query(99, i => $"p{i}=S"), options).Should().HaveCount(99);
+
+        // The first value is read before the list is known to occur twice.
+        Action act = () => Qs.Decode(Query(102, i => $"p{i}=S"), options);
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Theory]
+    [InlineData("p{0}=S&p{0}=x")]
+    [InlineData("a=S")]
+    [InlineData("a[]=S")]
+    [InlineData("p{0}[]y=S")]
+    [InlineData("p{0}=S&p{0}[]=1")] // folded per key
+    [InlineData("x{0}[y]=S&x{0}[y][k]=1")]
+    [InlineData("x{0}[y]=1&x{0}[y]z=S")]
+    public void ShouldAllowAListOfOneThousandFiftyTimes(string pairs)
+    {
+        var query = Query(50, i => string.Format(pairs, i));
+        foreach (var comma in new[] { false, true })
+        {
+            foreach (var listLimit in new[] { 20, int.MaxValue })
+            {
+                Action act = () => Qs.Decode(query, Returning(Items(1000), comma, listLimit));
+                act.Should().NotThrow();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("", "a=S", "&a[]=1")] // the fold rebuilds what combining `a` built
+    [InlineData("a[]=1&", "a=S", "")] // and `[]` needs no copy of the list the fold built
+    [InlineData("", "a[]=S", "&a=1")]
+    public void ShouldCountAFoldedKeyOnce(string before, string repeated, string after)
+    {
+        var query = before + Query(50, _ => repeated) + after;
+        foreach (var listLimit in new[] { 20, int.MaxValue })
+        {
+            Action act = () => Qs.Decode(query, Returning(Items(1000), listLimit: listLimit));
+            act.Should().NotThrow();
+        }
+    }
+
+    [Fact]
+    public void ShouldCountTheValuesOfOnePairKeyOnce()
+    {
+        var items = Items(1000);
+        var options = new DecodeOptions { ListLimit = int.MaxValue };
+
+        IEnumerable<KeyValuePair<string?, object?>> Pairs(int count) =>
+            Enumerable.Repeat(new KeyValuePair<string?, object?>("a[]", items), count);
+
+        ((List<object?>)Qs.Decode(Pairs(50), options)["a"]!).Should().HaveCount(50_000);
+
+        Action act = () => Qs.Decode(Pairs(101), options);
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Theory]
+    [InlineData(false)] // `c` stays the split list
+    [InlineData(true)] // interpreting entities replaces it with a copy
+    public void ShouldSizeOnlyTheContainersTheDecoderReturned(bool entities)
+    {
+        // Comma splitting, `[]` wrapping, combining and entity interpretation all build lists of their own.
+        var budget = new MergeBudget();
+        var items = Items(3);
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 2, // the two items of `c` are within it, the three of the others are not
+            Charset = System.Text.Encoding.GetEncoding("iso-8859-1"),
+            InterpretNumericEntities = entities,
+            DecoderWithKind = (s, _, kind) => kind == DecodeKind.Value && s == "S" ? items : s
+        };
+
+        Decoder.ParseQueryStringValues("a=S&a=S&b[]=S&c=x,y&d=x,y&d=x,y&e=S", options, budget);
+
+        budget.Shared.Should().BeTrue();
+        budget.Entries.Should().Be(3);
+    }
+
+    [Fact]
+    public void ShouldSizeAndMeetAListInsideOneTheDecoderReturned()
+    {
+        // Interpreting entities turns the inner list into text, so nothing after the decoder sees it.
+        var budget = new MergeBudget();
+        var items = Items(3);
+        var options = new DecodeOptions
+        {
+            Charset = System.Text.Encoding.GetEncoding("iso-8859-1"),
+            InterpretNumericEntities = true,
+            DecoderWithKind = (s, _, kind) => kind == DecodeKind.Value ? new List<object?> { items } : s
+        };
+
+        Decoder.ParseQueryStringValues("a=1&b=2", options, budget);
+
+        budget.Shared.Should().BeTrue();
+        budget.Entries.Should().Be(5); // the inner list once and each outer list
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // a comma decoder reads a custom list as soon as it gets it
+    public void ShouldSizeALazyOrCustomListTheDecoderReturnedOnce(bool comma)
+    {
+        static IEnumerable<object?> Lazy()
+        {
+            yield return "a";
+            yield return "b";
+        }
+
+        var lazy = Lazy();
+        var custom = new CustomList(["c", "d", "e"]);
+        var untyped = new UntypedList(["f", "g", "h", "i"]);
+        var budget = new MergeBudget();
+        var options = new DecodeOptions
+        {
+            Comma = comma,
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s : s == "L" ? lazy : s == "C" ? custom : s == "U" ? untyped : s
+        };
+
+        // Each is combined, and held on its own too, where decode copies it from what it read.
+        Decoder.ParseQueryStringValues("a=L&a=L&b=L&c=C&c=C&d=C&e=U&e=U", options, budget);
+
+        budget.Entries.Should().Be(2 + 3 + 4);
+    }
+
+    [Fact]
+    public void ShouldNoticeASetOfNumbersInsideCustomLists()
+    {
+        // Decode does not read a custom list until it copies it, so the copy is where the sets are met again.
+        var numbers = new HashSet<int>(Enumerable.Range(0, 60));
+        var queue = new Queue<int>(Enumerable.Range(0, 40));
+        var first = new CustomList([numbers, queue]);
+        var second = new CustomList([numbers, queue]);
+        var budget = new MergeBudget();
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s : s == "F" ? first : s == "G" ? second : s
+        };
+
+        Decoder.ParseQueryStringValues("a=F&b=G", options, budget);
+
+        budget.Shared.Should().BeTrue();
+        budget.Entries.Should().Be(2 + 2 + 60 + 40);
+    }
+
+    [Fact]
+    public void ShouldCountWhatTheFoldBuildsForABracketKey()
+    {
+        // The `[]` values are combined while the query is read and again by the fold, which is what counts.
+        var options = Returning(Items(1000), parameterLimit: 70_000);
+
+        Action act = () => Qs.Decode(Query(60_000, _ => "a[]=S") + "&a=1", options);
+
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldCountACopyTheFoldTakesBeforeAListGrows()
+    {
+        // `b` grows the shared list in place, so the fold of `a` copies it first, each time, and then appends it.
+        var options = Returning(Items(1000));
+
+        Action act = () => Qs.Decode("b=S&b[]=1&a[]=1&" + Query(51, _ => "a=S"), options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldNotCopyForTheFoldWhatNoKeyGrows()
+    {
+        // `b` grows its own list in place and `x` holds a string, so the fold of `a` needs no copies of its list.
+        var items = Items(1000);
+        var other = Items(1);
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s : s == "S" ? items : s == "T" ? other : s
+        };
+
+        Action act = () => Qs.Decode("x=1&x[]=2&b=T&b[]=1&a[]=1&" + Query(90, _ => "a=S"), options);
+
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldRaiseTheLimitWithThePairsAndKeysOfPairInput()
+    {
+        var items = Items(1000);
+        var options = new DecodeOptions { ListLimit = int.MaxValue };
+        var copies = Enumerable.Range(0, 150).Select(i => new KeyValuePair<string?, object?>($"b{i}[]", items));
+        var repeats = Enumerable.Repeat(new KeyValuePair<string?, object?>("a", "x"), 20_000);
+
+        Action many = () => Qs.Decode(repeats.Concat(copies), options);
+        many.Should().NotThrow();
+
+        var name = new string('k', 200);
+        var longKeys = Enumerable.Range(0, 101).SelectMany(i => new[]
+        {
+            new KeyValuePair<string?, object?>($"{name}{i}", items),
+            new KeyValuePair<string?, object?>($"{name}{i}", "x")
+        });
+
+        Action longNames = () => Qs.Decode(longKeys, options);
+        longNames.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldSizeARootThatHoldsItselfOnce()
+    {
+        var input = new Dictionary<string, object?> { ["a"] = "1" };
+        input["self"] = input;
+        var budget = new MergeBudget();
+
+        new InputCopier(budget: budget).CopyRoot(input);
+
+        budget.Entries.Should().Be(2); // the root is one container, however often it is copied
+        budget.Shared.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("L")] // a list
+    [InlineData("C")] // a custom list, measured when it is read
+    public void ShouldRaiseTheLimitWithWhatTheDecoderReturnedWhileItIsRead(string token)
+    {
+        // Combining 4 keys copies 200,000 entries while the query is read: under ten times the list.
+        var items = Items(50_000);
+        var custom = new CustomList(items);
+        var options = new DecodeOptions
+        {
+            ListLimit = 200_000,
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s : s == "L" ? items : s == "C" ? custom : s
+        };
+
+        var result = Qs.Decode(Query(4, i => $"p{i}={token}&p{i}=x"), options);
+
+        ((List<object?>)result["p3"]!).Should().HaveCount(50_001);
+    }
+
+    [Fact]
+    public void ShouldAllowForLongKeysWhileTheQueryIsRead()
+    {
+        // 101 keys of 200 characters make the limit 200,000, known only once they are all read.
+        var name = new string('k', 200);
+        var options = Returning(Items(1000));
+
+        var result = Qs.Decode(Query(101, i => $"{name}{i}=S&{name}{i}=x"), options);
+
+        result.Should().HaveCount(101);
+    }
+
+    [Fact]
+    public void ShouldNotAllowForKeysPastTheParameterLimitWhileTheQueryIsRead()
+    {
+        // The limit stops the reading long before the last pair that is read.
+        var items = Items(1000);
+        var values = 0;
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) =>
+            {
+                if (kind == DecodeKind.Value)
+                    values++;
+                return s == "S" ? items : s;
+            }
+        };
+        var query = Query(500, i => $"p{i}=S&p{i}=x") + "&" + Query(100_000, _ => "ignored");
+
+        Action act = () => Qs.Decode(query, options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+        values.Should().BeLessThan(300);
+    }
+
+    [Fact]
+    public void ShouldCheckTheLimitOnceTheKeysAreKnown()
+    {
+        // Every pair repeats one long key, so the query is long but its keys are not.
+        var name = new string('k', 200);
+
+        Action act = () => Qs.Decode(Query(102, _ => $"{name}=S"), Returning(Items(1000), listLimit: int.MaxValue));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded. Only 100000 entries*");
+    }
+
+    [Fact]
+    public void ShouldNotRaiseTheLimitForTheListsDecodeBuilds()
+    {
+        // `z` combines into a list of 90,000 values, which is not input: the limit stays where it was.
+        var shared = new Dictionary<string, object?> { ["k"] = "v" };
+        var items = Items(1000);
+        var options = new DecodeOptions
+        {
+            ListLimit = 1_000_000,
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s : s == "S" ? shared : s == "L" ? items : s
+        };
+
+        Action act = () => Qs.Decode(Query(90, _ => "z=L") + "&" + Doubling(16), options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded. Only 100000 entries*");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldNotCountWhatInterpretingEntitiesReads(bool nested)
+    {
+        // Each decode returns a new outer list, so only the inner one is shared. Reading it to make the text is
+        // linear, and is not merging.
+        var items = Items(1000);
+        var options = new DecodeOptions
+        {
+            Charset = System.Text.Encoding.GetEncoding("iso-8859-1"),
+            InterpretNumericEntities = true,
+            DecoderWithKind = (s, _, kind) =>
+                kind == DecodeKind.Value && s == "S" ? nested ? new List<object?> { items } : items : s
+        };
+
+        Qs.Decode(Query(200, i => $"p{i}=S"), options).Should().HaveCount(200);
+    }
+
+    [Fact]
+    public void ShouldCountSplitItemsThatABracketKeyCopies()
+    {
+        // 99 keys spend 1,000 each. The split list of `c[]` is copied too, and takes the total to the limit.
+        var items = Items(998);
+        var input = Enumerable.Range(0, 99).ToDictionary(i => $"a{i}[]", _ => (object?)items);
+        var options = new DecodeOptions { Comma = true, ListLimit = 1000 };
+
+        input["c[]"] = string.Join(",", Items(998));
+        Qs.Decode(input, options).Should().HaveCount(100);
+
+        input["c[]"] = string.Join(",", Items(999));
+        Action act = () => Qs.Decode(input, options);
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldSizeCommaSplitItemsOfObjectInput()
+    {
+        var shared = new List<object?> { "v" };
+        var input = new Dictionary<string, object?>
+        {
+            ["a[]"] = string.Join(",", Items(60_000)),
+            ["b[]"] = string.Join(",", Items(60_000)),
+            ["c"] = shared,
+            ["d"] = shared
+        };
+
+        var result = Qs.Decode(input, new DecodeOptions { Comma = true, ListLimit = 200_000 });
+
+        ((List<object?>)result["b"]!).Should().HaveCount(60_000);
+    }
+
+    [Fact]
+    public void ShouldSizeASetOfNumbersTheDecoderReturned()
+    {
+        // Such a set is kept as it is, and each merge of it reads its members.
+        var numbers = new HashSet<int>(Enumerable.Range(0, 60_000));
+        var shared = new List<object?> { "v" };
+        var options = new DecodeOptions
+        {
+            ListLimit = 200_000,
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s : s == "N" ? numbers : s == "S" ? shared : s
+        };
+
+        Action act = () => Qs.Decode("a[x]=1&a=N&b[x]=1&b=N&c=S&d=S", options);
+
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldLimitASetOfNumbersThatOccursTwice()
+    {
+        var numbers = new HashSet<int>(Enumerable.Range(0, 20_000));
+        var options = Returning(numbers, listLimit: 200_000);
+
+        Action act = () => Qs.Decode(Query(11, i => $"a{i}[x]=1&a{i}=S"), options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldCountPromotingAList()
+    {
+        // Merging a sparse list at a far index first copies the dense list into a sparse one.
+        var target = Items(1000);
+        var budget = new MergeBudget { Shared = true };
+        budget.Spend(MergeBudget.MaxMergedEntries - 1002);
+        Dictionary<List<object?>, SparseList>? promoted = null;
+
+        Action act = () => Utils.Merge(
+            target, new SparseList(5000, "x"), new DecodeOptions { ListLimit = 10_000 }, null, ref promoted, budget);
+
+        // One for the merge, one for its entry, and the 1,000 entries copied.
+        act.Should().NotThrow();
+        act = () => budget.Spend(1);
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldCountScanningAMapForItsLargestIndex()
+    {
+        // A map that takes the entries of an overflow map is scanned once for its largest index.
+        var target = Enumerable.Range(0, 1000).ToDictionary(i => (object)$"k{i}", _ => (object?)"v");
+        var source = new Dictionary<object, object?> { ["0"] = "x" };
+        Utils.MarkOverflow(source, 0);
+        var budget = new MergeBudget { Shared = true };
+        budget.Spend(MergeBudget.MaxMergedEntries - 1003);
+        Dictionary<List<object?>, SparseList>? promoted = null;
+
+        Action act = () => Utils.Merge(target, source, new DecodeOptions(), null, ref promoted, budget);
+
+        // One for the merge, one for its entry, and the 1,001 entries scanned.
+        act.Should().NotThrow();
+        act = () => budget.Spend(1);
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
     }
 
     [Fact]

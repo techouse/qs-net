@@ -36,6 +36,7 @@ internal sealed class InputCopier(
     private readonly HashSet<object> _owned = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
     private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
+    private object? _root;
 
     /// <summary>
     ///     Reports whether <paramref name="value" /> is a container created or adopted by this copier.
@@ -67,6 +68,8 @@ internal sealed class InputCopier(
     public Dictionary<string, object?> CopyRoot(IDictionary map)
     {
         var root = new Dictionary<string, object?>(map.Count);
+        Size(map, map.Count);
+        _root = map;
         foreach (DictionaryEntry entry in map)
             root[KeyOf(entry.Key)] = CopyShallow(entry.Value);
         Drain();
@@ -92,7 +95,16 @@ internal sealed class InputCopier(
         // supported object sets, and caller-defined types (which may implement both IDictionary/ISet<object?>
         // and IEnumerable<int>, or expose a different non-generic IEnumerable view) are always copied.
         if (decoderResults && IsTrustedPrimitiveSequence(value))
+        {
+            // Kept or copied, a container that occurs twice starts the merge limit.
+            if (budget is not null)
+            {
+                _copies[value] = value;
+                Size(value, KeptCount(value));
+            }
+
             return value;
+        }
 
         if (lazySnapshots is not null && lazySnapshots.TryGetValue(value, out var snapshot))
         {
@@ -125,6 +137,7 @@ internal sealed class InputCopier(
         while (_pending.Count > 0)
         {
             var (source, target) = _pending.Dequeue();
+            var setMembers = 0;
             switch (target)
             {
                 case Dictionary<object, object?> targetMap when source is IDictionary map:
@@ -138,8 +151,7 @@ internal sealed class InputCopier(
                             members.Add(CopyShallow(item));
                         _setFills.Add((targetSet, members));
                         // The set itself is filled after the walk, so count its members here.
-                        if (budget is not null)
-                            budget.Entries += members.Count;
+                        setMembers = members.Count;
                         break;
                     }
                 case List<object?> targetList when source is IEnumerable items:
@@ -150,12 +162,39 @@ internal sealed class InputCopier(
 
             // Counted from the copy, so a source that does not know its length counts too.
             if (budget is not null)
-                budget.Entries += MergeBudget.SizeOf(target);
+                Size(source, setMembers + MergeBudget.SizeOf(target));
         }
 
         SetFiller.Fill(_setFills, _created.Contains);
         // Copies from this drain are complete and hold no set a later drain fills, so later fills skip them.
         _created.Clear();
+    }
+
+    // Adds a container of the input to the size. A decoder result can be there already: the parser measures what it
+    // returns, and marks what it builds itself.
+    private void Size(object source, long entries)
+    {
+        if (budget is null || ReferenceEquals(source, _root))
+            return;
+
+        if (decoderResults)
+            budget.Size(source, entries);
+        else
+            budget.Entries += entries;
+    }
+
+    // The entries of a sequence that is kept as it is. A standard collection is counted without running caller code;
+    // a lazy sequence could run it, so it is left out of the size.
+    private static long KeptCount(object value)
+    {
+        if (value is ICollection collection)
+            return collection.Count;
+
+        var count = 0L;
+        if (value.GetType() is { IsGenericType: true } type && type.GetGenericTypeDefinition() == typeof(HashSet<>))
+            foreach (var _ in (IEnumerable)value)
+                count++;
+        return count;
     }
 
     private static bool IsTrustedPrimitiveSequence(object value)

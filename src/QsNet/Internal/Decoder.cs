@@ -136,6 +136,14 @@ internal static class Decoder
         var limit = options.ParameterLimit == int.MaxValue ? (int?)null : options.ParameterLimit;
         var parts = CollectNonEmptyParts(cleanStr, options.Delimiter);
 
+        // Until the keys are known, the merge limit allows for the longest those of the parts to be read can be.
+        if (budget is not null)
+            for (var i = 0; i < parts.Count && !(i >= limit); i++)
+            {
+                var keyLength = parts[i].IndexOf('=');
+                budget.KeyLength += keyLength < 0 ? parts[i].Length : keyLength;
+            }
+
         // Only a literal `]=` still ends the key after the first `=`; splitting the raw string is deferred to the
         // rare part that needs it, like qs `hasLiteralBracketEquals`.
         List<string>? rawParts = null;
@@ -202,6 +210,8 @@ internal static class Decoder
         Dictionary<object, List<object?>>? lazySnapshots = null;
         var hasBracketKey = false;
         var hasPair = false;
+        // What combining each key counted against the merge limit, for folding to take back.
+        Dictionary<string, long>? combineCounts = null;
 
         for (var i = 0; i < parts.Count; i++)
         {
@@ -279,24 +289,29 @@ internal static class Decoder
 #endif
                 if (parsedValue is List<object?> parsedList)
                 {
+                    budget?.Made(parsedList);
                     for (var listIndex = 0; listIndex < parsedList.Count; listIndex++)
-                        parsedList[listIndex] = DecodeValue(parsedList[listIndex] as string, charset, options, ref decodedContainer);
+                        parsedList[listIndex] = DecodeValue(
+                            parsedList[listIndex] as string, charset, options, budget, ref decodedContainer);
                     value = parsedList;
                 }
                 else
-                    value = DecodeValue(parsedValue as string, charset, options, ref decodedContainer);
+                    value = DecodeValue(parsedValue as string, charset, options, budget, ref decodedContainer);
             }
 
             // qs `maybeMap` maps over any array, including one of another list type a custom decoder returned.
             // A byte[] is one scalar value, as in Utils.IsListLike.
             if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
-                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values)
+                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values, budget)
                     : InterpretNumericEntitiesIn(value);
 
             // Like qs `isArray(val) ? [val] : val`: a list (including one a custom decoder returned, of any list
             // type, or a set) stays one element of the `[]` list instead of being spread into it.
             if (isBracketArrayKey && Utils.IsListLike(value))
+            {
                 value = new List<object?> { value };
+                budget?.Made(value);
+            }
 
             // Logged before soft comma-overflow promotion below, since later duplicates grow an overflow map in place.
             if (logKeys is not null && logValues is not null)
@@ -311,12 +326,13 @@ internal static class Decoder
             //   `Count` in O(1) at token time without prematurely freezing live references.
             // - Untrusted custom IList types (and wrappers around them) snapshot once into `lazySnapshots` at
             //   token time so they enforce strict/soft limits on real element count and are never double-enumerated.
+            var countedBefore = budget?.Spent ?? 0;
             if (options.Comma && value is IList longList and not byte[])
             {
                 if (IsTrustedCountCollection(longList))
                 {
                     if (longList.Count > options.ListLimit)
-                        value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
+                        value = OverflowCommaList(ToObjectList(longList), options, budget);
                 }
                 else
                 {
@@ -326,10 +342,12 @@ internal static class Decoder
                         foreach (var item in longList)
                             items.Add(item);
                         (lazySnapshots ??= new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance))[longList] = items;
+                        budget?.Size(longList, items.Count);
+                        budget?.Made(items);
                     }
 
                     if (items.Count > options.ListLimit)
-                        value = Utils.CombineWithLimit(new List<object?>(), items, options);
+                        value = OverflowCommaList(items, options, budget);
                 }
             }
 
@@ -350,8 +368,8 @@ internal static class Decoder
                     case Duplicates.Combine:
                     case Duplicates.First when isBracketArrayKey:
                     case Duplicates.Last when isBracketArrayKey:
-                        var current = SnapshotLazyEnumerable(existingVal, ref lazySnapshots);
-                        var incoming = SnapshotLazyEnumerable(value, ref lazySnapshots);
+                        var current = SnapshotLazyEnumerable(existingVal, ref lazySnapshots, budget);
+                        var incoming = SnapshotLazyEnumerable(value, ref lazySnapshots, budget);
 
                         obj[key] = CombineDuplicate(
                             key,
@@ -359,7 +377,8 @@ internal static class Decoder
                             incoming,
                             options,
                             ref ownedContainers,
-                            ref lazySnapshots
+                            ref lazySnapshots,
+                            budget
                         );
                         break;
                     case Duplicates.Last:
@@ -373,12 +392,19 @@ internal static class Decoder
                 }
             else
                 obj[key] = value;
+
+            if (logKeys is not null && budget is not null && budget.Spent != countedBefore)
+            {
+                combineCounts ??= new Dictionary<string, long>(StringComparer.Ordinal);
+                combineCounts.TryGetValue(key, out var counted);
+                combineCounts[key] = counted + budget.Spent - countedBefore;
+            }
         }
 
         var copier = decodedContainer ? new InputCopier(decoderResults: true, lazySnapshots, budget) : null;
 
         if (hasPair && logKeys is not null && logValues is not null)
-            FoldBracketSpellings(obj, logKeys, logValues, options, copier, budget, ref lazySnapshots);
+            FoldBracketSpellings(obj, logKeys, logValues, options, copier, budget, combineCounts, ref lazySnapshots);
 
         // Parsing reads decoder results through live references, as qs does; merging is what updates
         // containers, so copy them once, before merging, with what the decoder left in them.
@@ -583,7 +609,8 @@ internal static class Decoder
 
     private static object? SnapshotLazyEnumerable(
         object? value,
-        ref Dictionary<object, List<object?>>? lazySnapshots
+        ref Dictionary<object, List<object?>>? lazySnapshots,
+        MergeBudget? budget
     )
     {
         if (value is not null && lazySnapshots is not null && lazySnapshots.TryGetValue(value, out var cached))
@@ -596,10 +623,12 @@ internal static class Decoder
         foreach (var item in (IEnumerable<object?>)value!)
             items.Add(item);
         (lazySnapshots ??= new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance))[value!] = items;
+        budget?.Size(value!, items.Count);
+        budget?.Made(items);
         return items;
     }
 
-    private static object? MaterializeUntrustedCollection(object? value)
+    private static object? MaterializeUntrustedCollection(object? value, MergeBudget? budget)
     {
         if (value is null || Utils.IsOverflow(value) || IsTrustedCountCollection(value))
             return value;
@@ -609,6 +638,8 @@ internal static class Decoder
             var materialized = new List<object?>();
             foreach (var item in items)
                 materialized.Add(item);
+            budget?.Size(value, materialized.Count);
+            budget?.Made(materialized);
             return materialized;
         }
 
@@ -617,6 +648,8 @@ internal static class Decoder
             var materialized = new List<object?>();
             foreach (var item in typed)
                 materialized.Add(item);
+            budget?.Size(value, materialized.Count);
+            budget?.Made(materialized);
             return materialized;
         }
 
@@ -628,19 +661,28 @@ internal static class Decoder
         object? value,
         bool own,
         DecodeOptions options,
-        ref Dictionary<object, List<object?>>? lazySnapshots
+        ref Dictionary<object, List<object?>>? lazySnapshots,
+        MergeBudget? budget
     )
     {
         var left = own
             ? existing
-            : MaterializeUntrustedCollection(SnapshotLazyEnumerable(existing, ref lazySnapshots));
-        var right = MaterializeUntrustedCollection(SnapshotLazyEnumerable(value, ref lazySnapshots));
+            : MaterializeUntrustedCollection(SnapshotLazyEnumerable(existing, ref lazySnapshots, budget), budget);
+        var right = MaterializeUntrustedCollection(SnapshotLazyEnumerable(value, ref lazySnapshots, budget), budget);
         if (own && left is List<object?> list && TryAppend(list, right, options.ListLimit))
+        {
+            // Appending in place counts the entries of the value, not those of the list it joins.
+            budget?.Spend(MergeBudget.SizeOf(right));
             return list;
+        }
 
         // `CombineWithLimit` mutates a mutable overflow target in place, so copy one that was not created here.
         var target = own ? left : CopyUnownedOverflow(left);
-        return Utils.CombineWithLimit(target, right, options);
+        var combined = Utils.CombineWithLimit(target, right, options);
+        budget?.Combined(combined);
+        // A map that grows in place reads the value; anything else is built from both.
+        budget?.Spend(MergeBudget.SizeOf(ReferenceEquals(combined, left) ? right : combined));
+        return combined;
     }
 
     /// <summary>
@@ -655,6 +697,7 @@ internal static class Decoder
         DecodeOptions options,
         InputCopier? copier,
         MergeBudget? budget,
+        Dictionary<string, long>? combineCounts,
         ref Dictionary<object, List<object?>>? lazySnapshots
     )
     {
@@ -776,12 +819,26 @@ internal static class Decoder
             if (copier is not null)
                 for (var v = 0; v < vals.Count; v++)
                     vals[v] = copier.Copy(vals[v]);
-            // Each value is one pair of the input.
-            if (budget is not null)
-                budget.Entries += vals.Count;
         }
 
-        if (copier is not null)
+        // Folding builds these keys again from their values, so what combining them counted is taken back.
+        if (budget is not null && combineCounts is not null)
+            foreach (var group in groupOrder)
+            {
+                if (combineCounts.TryGetValue(group, out var plain))
+                    budget.Refund(plain);
+                if (combineCounts.TryGetValue(group + "[]", out var bracket))
+                    budget.Refund(bracket);
+            }
+
+        // A group that still holds its first plain value can grow that list in place, so the other groups take a
+        // copy of it as it was.
+        HashSet<object>? growing = null;
+        for (var g = 0; g < groupOrder.Count; g++)
+            if (plainOriginalByGroup[g] && valsByGroup[groupOrder[g]][0] is List<object?> first)
+                (growing ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(first);
+
+        if (growing is not null)
             for (var g = 0; g < groupOrder.Count; g++)
             {
                 if (plainOriginalByGroup[g])
@@ -789,20 +846,12 @@ internal static class Decoder
 
                 var vals = valsByGroup[groupOrder[g]];
                 for (var v = 0; v < vals.Count; v++)
-                    if (vals[v] is List<object?> sharedList && copier.IsOwned(sharedList))
+                    if (vals[v] is List<object?> sharedList && growing.Contains(sharedList))
+                    {
                         vals[v] = new List<object?>(sharedList);
-                    else if (Utils.IsOverflow(vals[v]) && copier.IsOwned(vals[v]))
-                        vals[v] = CopyUnownedOverflow(vals[v]);
+                        budget?.Spend(sharedList.Count);
+                    }
             }
-
-        // A list that several groups share grows with each of them, so count what is appended and copied. The limit
-        // covers the input copied so far; the rest of it can only raise the limit.
-        MergeBudget? counted = null;
-        if (budget is { Shared: true })
-        {
-            budget.AllowFor(obj.Keys);
-            counted = budget;
-        }
 
         // Pass 2: fold each group in arrival order.
         for (var g = 0; g < groupOrder.Count; g++)
@@ -818,12 +867,22 @@ internal static class Decoder
             var firstOwned = copier is not null
                              && (folded is List<object?> || Utils.IsOverflow(folded))
                              && copier.IsOwned(folded);
-            if (firstOwned && folded is List<object?> ownedFirstList)
+            // Whether the first value is grown in place, so its other occurrences need what it held before that.
+            var ownFirst = firstOwned && (folded is List<object?> ? allowListSharedGrowth : plainStillOriginal);
+            if (ownFirst && folded is List<object?> ownedFirstList)
             {
                 List<object?>? selfSnapshot = null;
                 for (var v = 1; v < vals.Count; v++)
                     if (ReferenceEquals(vals[v], ownedFirstList))
-                        vals[v] = selfSnapshot ??= [.. ownedFirstList];
+                    {
+                        if (selfSnapshot is null)
+                        {
+                            selfSnapshot = [.. ownedFirstList];
+                            budget?.Spend(selfSnapshot.Count);
+                        }
+
+                        vals[v] = selfSnapshot;
+                    }
             }
             else if (firstOwned && Utils.IsOverflow(folded) && folded is IDictionary ownedFirstOverflow)
             {
@@ -845,31 +904,26 @@ internal static class Decoder
                         ownedList.AddRange(items);
                     else
                         ownedList.Add(vals[v]);
-                    counted?.Spend(ownedList.Count - before);
+                    budget?.Spend(ownedList.Count - before);
                 }
 
                 if (ownedList.Count > options.ListLimit)
                 {
                     folded = Utils.MarkListOverflow(ownedList);
-                    counted?.Spend(ownedList.Count);
+                    budget?.Spend(ownedList.Count);
                 }
             }
             else
             {
-                var ownFirst = firstOwned && (folded is List<object?> ? allowListSharedGrowth : plainStillOriginal);
                 for (var v = 1; v < vals.Count; v++)
-                {
-                    var combined = CombineDuplicateValue(
+                    folded = CombineDuplicateValue(
                         folded,
                         vals[v],
                         own: v > 1 || ownFirst,
                         options,
-                        ref lazySnapshots
+                        ref lazySnapshots,
+                        budget
                     );
-                    // Appended in place, the work is the value's entries; otherwise the whole result was built.
-                    counted?.Spend(MergeBudget.SizeOf(ReferenceEquals(combined, folded) ? vals[v] : combined));
-                    folded = combined;
-                }
             }
 
             copier?.TrackOwned(folded);
@@ -890,11 +944,12 @@ internal static class Decoder
         object? existing,
         object? value,
         DecodeOptions options,
-        ref Dictionary<string, object>? ownedContainers
+        ref Dictionary<string, object>? ownedContainers,
+        MergeBudget? budget = null
     )
     {
         Dictionary<object, List<object?>>? lazySnapshots = null;
-        return CombineDuplicate(key, existing, value, options, ref ownedContainers, ref lazySnapshots);
+        return CombineDuplicate(key, existing, value, options, ref ownedContainers, ref lazySnapshots, budget);
     }
 
     private static object? CombineDuplicate(
@@ -903,7 +958,8 @@ internal static class Decoder
         object? value,
         DecodeOptions options,
         ref Dictionary<string, object>? ownedContainers,
-        ref Dictionary<object, List<object?>>? lazySnapshots
+        ref Dictionary<object, List<object?>>? lazySnapshots,
+        MergeBudget? budget
     )
     {
         var own = existing is not null
@@ -911,7 +967,7 @@ internal static class Decoder
                   && ownedContainers.TryGetValue(key, out var owned)
                   && ReferenceEquals(owned, existing);
 
-        var combined = CombineDuplicateValue(existing, value, own, options, ref lazySnapshots);
+        var combined = CombineDuplicateValue(existing, value, own, options, ref lazySnapshots, budget);
         if (combined is List<object?> || Utils.IsOverflow(combined))
             (ownedContainers ??= new Dictionary<string, object>(StringComparer.Ordinal))[key] = combined;
         else
@@ -1038,12 +1094,78 @@ internal static class Decoder
     /// <summary>
     ///     Decodes a value token and notes whether a custom decoder returned a container.
     /// </summary>
-    private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref bool decodedContainer)
+    private static object? DecodeValue(
+        string? token,
+        Encoding charset,
+        DecodeOptions options,
+        MergeBudget? budget,
+        ref bool decodedContainer
+    )
     {
         var decoded = options.DecodeValue(token, charset);
         if (decoded is IDictionary || Utils.IsListLike(decoded))
+        {
             decodedContainer = true;
+            if (budget is not null)
+                MeetDecoded(decoded!, budget);
+        }
+
         return decoded;
+    }
+
+    /// <summary>
+    ///     Records a container a custom decoder returned and those inside it: one met twice starts the merge limit,
+    ///     and each adds its entries to the size of the input once.
+    /// </summary>
+    /// <remarks>
+    ///     Only standard collections are read here, so no caller code runs; others are measured when decode reads them.
+    /// </remarks>
+    private static void MeetDecoded(object value, MergeBudget budget)
+    {
+        // Most containers hold none, so the stack is made only for one that does.
+        Stack<object>? pending = null;
+        var container = value;
+        while (true)
+        {
+            if (budget.Meet(container) && IsStandardCollection(container))
+            {
+                var entries = 0L;
+                foreach (var item in container is IDictionary map ? map.Values : (IEnumerable)container)
+                {
+                    entries++;
+                    if (item is IDictionary || Utils.IsListLike(item))
+                        (pending ??= new Stack<object>()).Push(item!);
+                }
+
+                budget.Size(container, entries);
+            }
+
+            if (pending is not { Count: > 0 })
+                return;
+            container = pending.Pop();
+        }
+    }
+
+    private static bool IsStandardCollection(object value)
+    {
+        if (value is IList)
+            return IsTrustedCountCollection(value);
+
+        var type = value.GetType();
+        if (!type.IsGenericType)
+            return false;
+
+        var definition = type.GetGenericTypeDefinition();
+        return definition == typeof(Dictionary<,>) || definition == typeof(HashSet<>);
+    }
+
+    /// <summary>Turns a comma list past <see cref="DecodeOptions.ListLimit" /> into an overflow map, or throws.</summary>
+    private static object OverflowCommaList(List<object?> items, DecodeOptions options, MergeBudget? budget)
+    {
+        var overflow = Utils.CombineWithLimit(new List<object?>(), items, options);
+        budget?.Made(overflow);
+        budget?.Spend(MergeBudget.SizeOf(overflow));
+        return overflow;
     }
 
     /// <summary>
@@ -1061,9 +1183,10 @@ internal static class Decoder
     ///     Interprets numeric entities in each element into a new list, like qs <c>utils.maybeMap</c>. A list a
     ///     custom decoder returned for several tokens is shared, so it must not be rewritten in place.
     /// </summary>
-    private static List<object?> InterpretNumericEntitiesInList(IList values)
+    private static List<object?> InterpretNumericEntitiesInList(IList values, MergeBudget? budget)
     {
         var interpreted = new List<object?>(values.Count);
+        budget?.Made(interpreted);
         foreach (var value in values)
             interpreted.Add(InterpretNumericEntitiesIn(value));
         return interpreted;
@@ -1086,7 +1209,8 @@ internal static class Decoder
     private static object? InterpretNumericEntitiesIn(object? value) =>
         Utils.IsFalsy(value)
             ? value
-            : Utils.InterpretNumericEntities(value is byte[] bytes ? string.Join(",", bytes) : Utils.ToJsString(value));
+            : Utils.InterpretNumericEntities(
+                value is byte[] bytes ? string.Join(",", bytes) : Utils.ToJsString(value));
 
     private static List<string> CollectNonEmptyEnumerableParts(IEnumerable<string> parts)
     {
@@ -1115,7 +1239,7 @@ internal static class Decoder
     /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
     ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
     /// <param name="promotedLists">Optional map of dense lists promoted to origin-backed sparse lists.</param>
-    /// <param name="budget">The merge limit that a copy of a list in <paramref name="value" /> counts against.</param>
+    /// <param name="budget">The merge limit that a copy of a list counts against.</param>
     /// <returns>The resulting object after parsing the chain.</returns>
     private static object? ParseObject(
         List<string> chain,
@@ -1134,7 +1258,7 @@ internal static class Decoder
 
         // A comma value split just now converts past the limit like one parsed from a string.
         if (!ReferenceEquals(leaf, value) && leaf is List<object?> splitValues && splitValues.Count > options.ListLimit)
-            leaf = Utils.CombineWithLimit(new List<object?>(), splitValues, options);
+            leaf = OverflowCommaList(splitValues, options, budget);
 
         for (var i = chain.Count - 1; i >= 0; i--)
         {
@@ -1151,13 +1275,16 @@ internal static class Decoder
                 }
                 else if (Utils.IsOverflow(leaf))
                     obj = leaf;
+                // Combining built this list for this key and nothing else holds it, so it needs no second copy.
+                else if (leaf is List<object?> built && budget?.IsCombined(built) == true)
+                    obj = built;
                 else
                 {
                     obj = ShouldCreateEmptyList(options, leaf)
                         ? new List<object?>()
                         : Utils.CombineWithLimit(new List<object?>(), leaf, options);
-                    // A list the input holds is copied here, however long merging has made it.
-                    if (Utils.IsListLike(value))
+                    // A list is copied here, however long merging has made it.
+                    if (Utils.IsListLike(leaf))
                         budget?.Spend(MergeBudget.SizeOf(obj));
                 }
             }
@@ -1269,7 +1396,7 @@ internal static class Decoder
     /// <param name="sparseSingle">Whether a key such as <c>a[5000]</c> parses to a <see cref="SparseList" /> (for
     ///     <c>Qs.Decode</c>, which merges or compacts it) instead of a list filled with holes.</param>
     /// <param name="promotedLists">Optional map of dense lists promoted to origin-backed sparse lists.</param>
-    /// <param name="budget">The merge limit that a copy of a list in <paramref name="value" /> counts against.</param>
+    /// <param name="budget">The merge limit that a copy of a list counts against.</param>
     /// <returns>The resulting object after parsing the key-value pair.</returns>
     internal static object? ParseKeys(
         string? givenKey,

@@ -78,9 +78,15 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
 - One list, map or set can be in several places of the input: a custom decoder may return the same instance for
   several values, and structured input may refer to one more than once. Decoding then stops with
   `InvalidOperationException` when merging repeated references to one container visits too many entries: more than
-  100,000, or ten times the size of the input if that is more. The entries each merge walks count, and those of the
-  lists and maps it copies. It throws whatever `ThrowOnLimitExceeded` is set to, as there is no shorter result to
-  return. Input that holds every container once, and any query string without a custom decoder, is not affected.
+  100,000, or ten times the size of the input if that is more. It throws whatever `ThrowOnLimitExceeded` is set to,
+  as there is no shorter result to return. Input that holds every container once, such as when a custom decoder
+  returns a new instance for each value, and any query string without a custom decoder, is not affected.
+  - Counted are the entries each merge walks, the entries of each list or map that merging copies or scans, and what
+    is copied or appended while a repeated key is combined, `a` is folded with `a[]`, or a comma group past the list
+    limit is turned into a map.
+  - The size of the input is the length of its top-level keys, plus the entries of each list, map or set that the
+    caller or the decoder gave, counted once however often it is used, plus the items that comma values of object or
+    pair input split into.
 - Dots are converted before `Depth` applies (`Depth = 0` turns `a.b` into the single key `a[b]`), and a dot directly
   before `[` stays part of the key (`a.[b]` decodes to `{ "a.": { "b": ... } }`).
 - Some JavaScript `qs` edge-case limitations are intentionally fixed rather than mirrored.

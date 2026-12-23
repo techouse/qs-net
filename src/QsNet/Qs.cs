@@ -33,8 +33,10 @@ public static class Qs
     /// </exception>
     /// <remarks>
     ///     A custom decoder can return one list, map or set for several values, and object input can hold one in
-    ///     several places. Merging such input may visit at most 100,000 entries, or ten times the size of the input if
-    ///     that is more. Counted are the entries each merge walks and those of the lists and maps it copies.
+    ///     several places. For such input, decode counts the entries it reads, copies or scans while it combines
+    ///     repeated keys and merges values, and stops past 100,000, or ten times the size of the input if that is more.
+    ///     The size is the length of the top-level keys, plus the entries of each container the caller or the decoder
+    ///     gave, counted once, plus the items that comma values of object or pair input split into.
     /// </remarks>
     public static Dictionary<string, object?> Decode(object? input, DecodeOptions? options = null)
     {
@@ -71,6 +73,9 @@ public static class Qs
         if (tempObj.Count == 0)
             return [];
 
+        if (budget is not null)
+            CompleteInputSize(budget, tempObj, opts, decodeFromString);
+
         var structuredScan = StructuredKeyScan.Empty;
         if (decodeFromString)
         {
@@ -93,13 +98,7 @@ public static class Qs
         var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
         Dictionary<List<object?>, SparseList>? promotedLists = null;
         // Without a shared container the merges are linear in the input, so there is nothing to count.
-        MergeBudget? counted = null;
-        if (budget is { Shared: true })
-        {
-            budget.Entries += tempObj.Count;
-            budget.AllowFor(tempObj.Keys);
-            counted = budget;
-        }
+        var counted = budget is { Shared: true } ? budget : null;
 
         foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
@@ -254,6 +253,35 @@ public static class Qs
         return cleanRoot.Length == 0 ? "0" : cleanRoot;
     }
 
+    // The size of the input is now known: its containers have been measured, and here its keys and split values. What
+    // was copied while it was read is checked against the limit that gives.
+    private static void CompleteInputSize(
+        MergeBudget budget,
+        Dictionary<string, object?> tempObj,
+        DecodeOptions options,
+        bool decodeFromString
+    )
+    {
+        var keyLength = 0L;
+        foreach (var key in tempObj.Keys)
+            keyLength += key.Length;
+        budget.KeyLength = keyLength;
+
+        // A string value of object or pair input is split at its commas into items, which are part of its size.
+        if (!decodeFromString && options.Comma)
+            foreach (var value in tempObj.Values)
+                if (value is string text)
+                {
+                    var commas = 0L;
+                    for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
+                        commas++;
+                    if (commas > 0)
+                        budget.Entries += commas + 1;
+                }
+
+        budget.Check();
+    }
+
     /// <summary>
     ///     Converts enumerable key/value input into a temporary decoded map while applying duplicate-key
     ///     handling on decoded key tokens.
@@ -287,15 +315,24 @@ public static class Qs
         // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
         var decodedKeyBuckets = new Dictionary<string, string>();
         budget.Entries += pairs.Count;
-        // One copier for every pair, so values shared between pairs stay shared in the copy.
+        // One copier for every pair, so values shared between pairs stay shared in the copy. All are copied before
+        // any are combined, so the combining knows what the input holds and how large it is.
         var copier = new InputCopier(budget: budget);
+        for (var i = 0; i < pairs.Count; i++)
+        {
+            var (rawKey, decodedKey, rawValue) = pairs[i];
+            pairs[i] = (rawKey, decodedKey, copier.Copy(rawValue));
+            // Until the keys are known, the merge limit allows for all of them, as for a query.
+            budget.KeyLength += rawKey.Length;
+        }
+
         // Containers a repeated key's combine created, so the next repeat appends instead of copying.
         Dictionary<string, object>? ownedContainers = null;
+        // Everything is copied, so whether the input holds a container in several places is now known.
+        var counted = budget.Shared ? budget : null;
 
-        foreach (var (rawKey, decodedKey, rawValue) in pairs)
+        foreach (var (rawKey, decodedKey, value) in pairs)
         {
-            var value = copier.Copy(rawValue);
-
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
             {
                 decodedKeyBuckets[decodedKey] = rawKey;
@@ -310,7 +347,8 @@ public static class Qs
                 case Duplicates.Combine:
                 case Duplicates.First when isBracketArrayKey:
                 case Duplicates.Last when isBracketArrayKey:
-                    result[bucketKey] = Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedContainers);
+                    result[bucketKey] =
+                        Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedContainers, counted);
                     break;
                 case Duplicates.Last:
                     result[bucketKey] = value;

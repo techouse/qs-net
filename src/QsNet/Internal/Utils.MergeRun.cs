@@ -139,6 +139,7 @@ internal static partial class Utils
 
         private SparseList PromoteList(List<object?> dense, bool keepOrigin)
         {
+            budget?.Spend(dense.Count);
             var sparse = ToSparseList(dense, keepOrigin ? dense : null);
             if (keepOrigin)
                 (_promoted ??= new Dictionary<List<object?>, SparseList>(ReferenceEqualityComparer.Instance))[dense] =
@@ -325,11 +326,15 @@ internal static partial class Utils
         ///     Bookkeeping after a source key has been written into the accumulator, like the end of qs's reduce
         ///     callback: overflow and conflict maps track their largest index.
         /// </summary>
-        private static void TrackKey(MergeFrame frame, object key)
+        private void TrackKey(MergeFrame frame, object key)
         {
             var acc = frame.Accumulator!;
             if (frame.SourceIsOverflow && !IsOverflow(acc))
+            {
+                // Finding the largest index scans the map, once.
+                budget?.Spend(acc.Count);
                 MarkOverflow(acc, MaxNumericIndex(acc, frame.SourceMaxIndex));
+            }
 
             if (IsOverflow(acc))
             {

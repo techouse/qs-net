@@ -28,7 +28,7 @@ Aligns `QsNet` (and integration packages `QsNet.AspNetCore`, `QsNet.Flurl`, `QsN
 * [FIX] a charset sentinel after the last parameter that `ParameterLimit` allows no longer chooses the charset, like Node `qs`
 * [PERF] decode sparse input in proportion to what it holds: lists with holes are kept as sparse lists until the end, so indexed keys under many roots, far indices, `a[i][i]` and repeated writes into sparse lists no longer allocate per hole, and holes no longer leak into a set returned by a custom decoder
 * [PERF] a key repeated with values that a custom decoder returns as typed lists or maps appends in place too, instead of copying the list for every repeat
-* [FIX] decoding stops with `InvalidOperationException` when merging repeated references to one container visits too many entries (more than 100,000, or ten times the size of the input if that is more), whatever `ThrowOnLimitExceeded` says. It applies only when a custom decoder returns one list, map or set for several values, or object input holds one in several places
+* [FIX] decoding stops with `InvalidOperationException` when merging repeated references to one container visits too many entries (more than 100,000, or ten times the size of the input if that is more, with each container counted once in that size), whatever `ThrowOnLimitExceeded` says. It applies only when a custom decoder returns one list, map or set for several values, or object input holds one in several places
 * [CHORE] pin the Node `qs` comparison fixture to `6.17.2` and expand alias, cycle, scaling, and custom-decoder isolation test suites
 
 ### Migration Guide (`1.x` → `2.0.0`)
