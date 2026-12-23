@@ -48,10 +48,11 @@ internal static partial class Utils
         object? source,
         DecodeOptions options,
         HashSet<ContainerPair>? activePairs,
-        ref Dictionary<List<object?>, SparseList>? promotedLists
+        ref Dictionary<List<object?>, SparseList>? promotedLists,
+        MergeBudget? budget = null
     )
     {
-        var result = new MergeRun(options, activePairs, ref promotedLists, true)
+        var result = new MergeRun(options, activePairs, ref promotedLists, true, budget)
             .Run(target, source, out var updatedPromoted);
         promotedLists = updatedPromoted;
         return result;
@@ -65,7 +66,8 @@ internal static partial class Utils
         DecodeOptions options,
         HashSet<ContainerPair>? activePairs,
         ref Dictionary<List<object?>, SparseList>? promotedLists,
-        bool trackPromotions
+        bool trackPromotions,
+        MergeBudget? budget = null
     )
     {
         private const int MaxPostCycleMerges = 65_536;
@@ -103,6 +105,13 @@ internal static partial class Utils
         }
 
         private object? Resolve(object? value) => ResolvePromoted(value, _promoted);
+
+        // A merge that builds a list or map from another one copies its entries, however small the source is.
+        private void CountCopy(object? result, object? from)
+        {
+            if (budget is not null && !ReferenceEquals(result, from) && IsContainer(result))
+                budget.Spend(MergeBudget.SizeOf(result));
+        }
 
         // A nested merge can promote a list that an outer frame walks. That frame takes the sparse list when it
         // is next used, so a promotion does not have to search the whole stack.
@@ -187,7 +196,9 @@ internal static partial class Utils
             }
 
             Finish(frame);
-            Deliver(frame.Parent, frame.Slot, ListResult(frame, targetList));
+            var result = ListResult(frame, targetList);
+            CountCopy(result, targetList);
+            Deliver(frame.Parent, frame.Slot, result);
         }
 
         private object ListResult(MergeFrame frame, IList<object?> targetList)
@@ -379,6 +390,7 @@ internal static partial class Utils
             if (!IsContainer(source))
             {
                 value = MergeScalar(target, source, options);
+                CountCopy(value, target);
                 if (IsContainer(target) && IsContainer(value) && !ReferenceEquals(target, value))
                     RecordConversion(value!, Canonical(target!));
                 return false;
@@ -387,6 +399,7 @@ internal static partial class Utils
             if (!IsContainer(target))
             {
                 value = MergeIntoScalar(target, source!, options);
+                CountCopy(value, source);
                 return false;
             }
 
@@ -408,6 +421,11 @@ internal static partial class Utils
             }
 
             var frame = CreateFrame(target!, source!, canonicalTarget, canonicalSource, parent, slot, out value);
+            // One for the merge itself, and the entries it walks. A set union has no walk: count the new set.
+            budget?.Spend(1 + (frame?.WalkLength ?? MergeBudget.SizeOf(value)));
+            if (frame is not null)
+                CountCopy((object?)frame.Accumulator ?? frame.TargetList, target);
+
             if (frame is null)
             {
                 activePairs?.Remove(pair);
@@ -514,6 +532,8 @@ internal static partial class Utils
                 return frame;
             }
 
+            // The union can be much smaller than the source it walks, so count that here.
+            budget?.Spend(MergeBudget.SizeOf(sourceItems));
             var union = ToSet(MaterializeList(targetSet), ref _promoted, trackPromotions);
             foreach (var i in PresentIndices(sourceItems))
                 union.Add(AsSetMember(Resolve(GetListItem(sourceItems, i)), ref _promoted, trackPromotions));

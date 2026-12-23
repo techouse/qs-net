@@ -27,7 +27,8 @@ namespace QsNet.Internal;
 /// </remarks>
 internal sealed class InputCopier(
     bool decoderResults = false,
-    Dictionary<object, List<object?>>? lazySnapshots = null
+    Dictionary<object, List<object?>>? lazySnapshots = null,
+    MergeBudget? budget = null
 )
 {
     private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
@@ -81,7 +82,10 @@ internal sealed class InputCopier(
             return value;
 
         if (_copies.TryGetValue(value, out var existing))
+        {
+            budget?.Shared = true;
             return existing;
+        }
 
         // A trusted BCL set or lazy sequence of primitive values (such as HashSet<int> or Enumerable.Range)
         // cannot hold containers and merging never updates it, so it is kept as it is. Lists, dictionaries,
@@ -133,6 +137,9 @@ internal sealed class InputCopier(
                         foreach (var item in items)
                             members.Add(CopyShallow(item));
                         _setFills.Add((targetSet, members));
+                        // The set itself is filled after the walk, so count its members here.
+                        if (budget is not null)
+                            budget.Entries += members.Count;
                         break;
                     }
                 case List<object?> targetList when source is IEnumerable items:
@@ -140,6 +147,10 @@ internal sealed class InputCopier(
                         targetList.Add(CopyShallow(item));
                     break;
             }
+
+            // Counted from the copy, so a source that does not know its length counts too.
+            if (budget is not null)
+                budget.Entries += MergeBudget.SizeOf(target);
         }
 
         SetFiller.Fill(_setFills, _created.Contains);

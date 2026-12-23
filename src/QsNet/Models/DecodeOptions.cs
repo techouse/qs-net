@@ -175,12 +175,20 @@ public sealed class DecodeOptions
     /// <summary>
     ///     Set a Decoder to affect the decoding of the input.
     /// </summary>
+    /// <remarks>
+    ///     A list, map or set it returns for several values is merged under a limit, see
+    ///     <see cref="Qs.Decode(object?, DecodeOptions?)" />.
+    /// </remarks>
     public Decoder? Decoder { private get; init; }
 
     /// <summary>
     ///     Optional decoder that receives key/value <see cref="DecodeKind" /> context.
     ///     When provided, this takes precedence over <see cref="Decoder" />.
     /// </summary>
+    /// <remarks>
+    ///     A list, map or set it returns for several values is merged under a limit, see
+    ///     <see cref="Qs.Decode(object?, DecodeOptions?)" />.
+    /// </remarks>
     public KindAwareDecoder? DecoderWithKind { private get; init; }
 
     /// <summary>

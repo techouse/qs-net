@@ -43,6 +43,9 @@ internal sealed class MergeFrame
     /// <summary>Number of source items to visit, fixed when the walk starts.</summary>
     public int SourceCount { get; private set; }
 
+    /// <summary>The number of source entries the walk visits.</summary>
+    public int WalkLength => SourceKeys?.Count ?? SourceCount;
+
     /// <summary>Next source position to visit.</summary>
     public int Index { get; set; }
 

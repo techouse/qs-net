@@ -328,6 +328,13 @@ already structured. It copies the dictionaries and sequences it is given before
 merging them, so the caller's containers are never modified; shared values and
 cycles are kept within the copy.
 
+When the input holds one list, map or set in several places, whether in such an
+argument or because a custom decoder returns the same instance for several
+values, decoding stops with `InvalidOperationException` when merging repeated
+references to one container visits too many entries (more than 100,000, or ten
+times the size of the input if that is more), whatever `ThrowOnLimitExceeded`
+is set to.
+
 ### Depth (default: 5)
 
 Beyond the configured depth, remaining bracket content is kept as literal text:

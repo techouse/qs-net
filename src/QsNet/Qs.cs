@@ -27,7 +27,15 @@ public static class Qs
     /// <param name="options">Optional decoder settings</param>
     /// <returns>The decoded Dictionary&lt;string, object?&gt;.</returns>
     /// <exception cref="ArgumentException">If the input is not a string, dictionary, or key-value sequence</exception>
-    /// <exception cref="InvalidOperationException">If limits are exceeded and ThrowOnLimitExceeded is true</exception>
+    /// <exception cref="InvalidOperationException">
+    ///     If limits are exceeded and ThrowOnLimitExceeded is true, or, whatever ThrowOnLimitExceeded says, if
+    ///     merging repeated references to one container visits too many entries.
+    /// </exception>
+    /// <remarks>
+    ///     A custom decoder can return one list, map or set for several values, and object input can hold one in
+    ///     several places. Merging such input may visit at most 100,000 entries, or ten times the size of the input if
+    ///     that is more. Counted are the entries each merge walks and those of the lists and maps it copies.
+    /// </remarks>
     public static Dictionary<string, object?> Decode(object? input, DecodeOptions? options = null)
     {
         var opts = options ?? new DecodeOptions();
@@ -46,13 +54,15 @@ public static class Qs
         if (input is null or string { Length: 0 } or IDictionary { Count: 0 })
             return [];
 
+        // Only a custom decoder or object input can put one container in several places.
+        var budget = input is string && !opts.HasCustomDecoder ? null : new MergeBudget();
         // parse the raw pairs (string-keyed)
         var tempObj = input switch
         {
-            string qs => Decoder.ParseQueryStringValues(qs, opts),
-            IEnumerable<KeyValuePair<string?, object?>> gen => ConvertEnumerableKeyValueInput(gen, opts),
+            string qs => Decoder.ParseQueryStringValues(qs, opts, budget),
+            IEnumerable<KeyValuePair<string?, object?>> gen => ConvertEnumerableKeyValueInput(gen, opts, budget!),
             // Merging updates containers in place, so work on a copy of the caller's containers.
-            IDictionary dict => new InputCopier().CopyRoot(dict),
+            IDictionary dict => new InputCopier(budget: budget).CopyRoot(dict),
             _ => []
         };
 
@@ -82,6 +92,14 @@ public static class Qs
         // already in progress (Decision D6).
         var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
         Dictionary<List<object?>, SparseList>? promotedLists = null;
+        // Without a shared container the merges are linear in the input, so there is nothing to count.
+        MergeBudget? counted = null;
+        if (budget is { Shared: true })
+        {
+            budget.Entries += tempObj.Count;
+            budget.AllowFor(tempObj.Keys);
+            counted = budget;
+        }
 
         foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
@@ -95,19 +113,19 @@ public static class Qs
             )
             {
                 obj[key] = obj.TryGetValue(key, out var existing)
-                    ? Utils.Merge(existing, value, opts, activePairs, ref promotedLists)
+                    ? Utils.Merge(existing, value, opts, activePairs, ref promotedLists, counted)
                     : value;
 
                 continue;
             }
 
             // Index keys give sparse lists, which cost what they hold until Compact makes ordinary lists of them.
-            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true, promotedLists);
+            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true, promotedLists, counted);
 
             if (parsed is null)
                 continue;
 
-            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, ref promotedLists));
+            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, ref promotedLists, counted));
         }
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
@@ -242,10 +260,12 @@ public static class Qs
     /// </summary>
     /// <param name="input">The source key/value sequence.</param>
     /// <param name="options">Decode options controlling duplicate and key-normalization behavior.</param>
+    /// <param name="budget">The merge limit of this decode, given the size of the input.</param>
     /// <returns>A string-keyed map ready for the parse/merge phase.</returns>
     private static Dictionary<string, object?> ConvertEnumerableKeyValueInput(
         IEnumerable<KeyValuePair<string?, object?>> input,
-        DecodeOptions options
+        DecodeOptions options,
+        MergeBudget budget
     )
     {
         // Read every pair first, then copy: a sequence may yield the same container more than once and change
@@ -266,8 +286,9 @@ public static class Qs
         // Decoded key token -> representative raw key stored in `result`.
         // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
         var decodedKeyBuckets = new Dictionary<string, string>();
+        budget.Entries += pairs.Count;
         // One copier for every pair, so values shared between pairs stay shared in the copy.
-        var copier = new InputCopier();
+        var copier = new InputCopier(budget: budget);
         // Containers a repeated key's combine created, so the next repeat appends instead of copying.
         Dictionary<string, object>? ownedContainers = null;
 
