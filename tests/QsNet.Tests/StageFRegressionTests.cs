@@ -250,6 +250,17 @@ public class StageFRegressionTests
         Utils.ResolvePromoted(list[0], promoted).Should().BeSameAs(list);
     }
 
+    [Fact]
+    public void ShouldPromoteAListWithoutAnOriginWhenPromotionsAreNotTracked()
+    {
+        var target = new List<object?> { "x" };
+
+        var merged = Utils.Merge(target, new List<object?> { Undefined.Instance, Undefined.Instance, "z" });
+
+        merged.Should().BeOfType<SparseList>().Which.Origin.Should().BeNull();
+        target.Should().Equal("x");
+    }
+
     private static TimeSpan Shorter(TimeSpan a, TimeSpan b) => a < b ? a : b;
 
     private static TimeSpan TimeDeepMerge(int depth, bool holes)
@@ -307,7 +318,7 @@ public class StageFRegressionTests
     // while an explicit key of the same spelling keeps its place.
     private static string Past(long steps) => (9_007_199_254_740_991L + steps).ToString(CultureInfo.InvariantCulture);
 
-    private static Dictionary<object, object?> Overflow(long maxIndex, params (string Key, object? Value)[] entries)
+    private static Dictionary<object, object?> Overflow(long maxIndex, params (object Key, object? Value)[] entries)
     {
         var map = new Dictionary<object, object?>();
         foreach (var (key, value) in entries)
@@ -328,7 +339,7 @@ public class StageFRegressionTests
     [InlineData(true)]
     public void ShouldMoveAGeneratedSlotThatAnAppendedExplicitKeyNeeds(bool reversed)
     {
-        (string, object?)[] entries = [(Past(1), "kept"), (Past(0), "z")];
+        (object, object?)[] entries = [(Past(1), "kept"), (Past(0), "z")];
         if (reversed)
             Array.Reverse(entries);
 
@@ -355,6 +366,20 @@ public class StageFRegressionTests
             [Past(1)] = "z",
             [Past(2)] = "w",
             [Past(3)] = "y"
+        });
+    }
+
+    [Fact]
+    public void ShouldAppendAnExplicitKeyThatIsNotAString()
+    {
+        var result = Append(WithGeneratedSlot(), Overflow(-1, (-1, "below"), ("k", "named")));
+
+        result.Should().BeEquivalentTo(new Dictionary<object, object?>
+        {
+            [Past(0)] = "x",
+            [Past(1)] = "y",
+            [-1] = "below",
+            ["k"] = "named"
         });
     }
 
