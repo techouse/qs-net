@@ -351,7 +351,10 @@ public class StageFRegressionTests
 
         result.Should().BeEquivalentTo(new Dictionary<object, object?>
         {
-            [Past(0)] = "x", [Past(1)] = "z", [Past(2)] = "w", [Past(3)] = "y"
+            [Past(0)] = "x",
+            [Past(1)] = "z",
+            [Past(2)] = "w",
+            [Past(3)] = "y"
         });
     }
 
@@ -365,8 +368,12 @@ public class StageFRegressionTests
 
         result.Should().BeEquivalentTo(new Dictionary<object, object?>
         {
-            [Past(0)] = "x", [Past(1)] = "y", [Past(2)] = "kept",
-            [Past(3)] = "q", [Past(4)] = "named", [Past(5)] = "r"
+            [Past(0)] = "x",
+            [Past(1)] = "y",
+            [Past(2)] = "kept",
+            [Past(3)] = "q",
+            [Past(4)] = "named",
+            [Past(5)] = "r"
         });
     }
 
@@ -382,8 +389,12 @@ public class StageFRegressionTests
 
         shifted.Should().BeEquivalentTo(new Dictionary<object, object?>
         {
-            ["0"] = "head", ["1"] = "a", [Past(1)] = "kept",
-            [Past(2)] = "x", [Past(3)] = "y", [Past(4)] = "next"
+            ["0"] = "head",
+            ["1"] = "a",
+            [Past(1)] = "kept",
+            [Past(2)] = "x",
+            [Past(3)] = "y",
+            [Past(4)] = "next"
         });
     }
 
