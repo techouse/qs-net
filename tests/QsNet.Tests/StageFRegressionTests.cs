@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using FluentAssertions;
 using QsNet.Internal;
@@ -296,6 +297,106 @@ public class StageFRegressionTests
         var result = Utils.Merge("head", source).Should().BeOfType<Dictionary<object, object?>>().Subject;
 
         result.Should().BeEquivalentTo(new Dictionary<object, object?> { ["0"] = "head", ["1"] = "first" });
+    }
+
+    #endregion
+
+    #region explicit keys past the largest canonical index
+
+    // 2^53 - 1 is the largest canonical index. Past it, a generated index moves with later appends and shifts,
+    // while an explicit key of the same spelling keeps its place.
+    private static string Past(long steps) => (9_007_199_254_740_991L + steps).ToString(CultureInfo.InvariantCulture);
+
+    private static Dictionary<object, object?> Overflow(long maxIndex, params (string Key, object? Value)[] entries)
+    {
+        var map = new Dictionary<object, object?>();
+        foreach (var (key, value) in entries)
+            map[key] = value;
+        Utils.MarkOverflow(map, maxIndex);
+        return map;
+    }
+
+    /// <summary>An overflow map holding <c>x</c> at 2^53 - 1 and a generated <c>y</c> one past it.</summary>
+    private static object WithGeneratedSlot() =>
+        Utils.CombineWithLimit(Overflow(long.Parse(Past(0)), (Past(0), "x")), "y", new DecodeOptions());
+
+    private static object? Append(object? target, object? source) =>
+        Utils.CombineWithLimit(target, source, new DecodeOptions());
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldMoveAGeneratedSlotThatAnAppendedExplicitKeyNeeds(bool reversed)
+    {
+        (string, object?)[] entries = [(Past(1), "kept"), (Past(0), "z")];
+        if (reversed)
+            Array.Reverse(entries);
+
+        var result = Append(WithGeneratedSlot(), Overflow(long.Parse(Past(0)), entries));
+
+        result.Should().BeEquivalentTo(new Dictionary<object, object?>
+        {
+            [Past(0)] = "x",
+            [Past(1)] = "kept",
+            [Past(2)] = "y",
+            // z keeps its distance from the end of the list it is appended to.
+            ["18014398509481984"] = "z"
+        });
+    }
+
+    [Fact]
+    public void ShouldNotMoveASlotOntoAnAppendedExplicitKey()
+    {
+        var result = Append(WithGeneratedSlot(), Overflow(-1, (Past(1), "z"), (Past(2), "w")));
+
+        result.Should().BeEquivalentTo(new Dictionary<object, object?>
+        {
+            [Past(0)] = "x", [Past(1)] = "z", [Past(2)] = "w", [Past(3)] = "y"
+        });
+    }
+
+    [Fact]
+    public void ShouldKeepShiftedEntriesOffExplicitKeys()
+    {
+        // `q` would land on `kept`, which arrives with it, and `r` on `named`, which the target already has.
+        var target = Append(WithGeneratedSlot(), Overflow(-1, (Past(4), "named")));
+
+        var result = Append(target, Overflow(1, (Past(2), "kept"), ("0", "q"), ("1", "r")));
+
+        result.Should().BeEquivalentTo(new Dictionary<object, object?>
+        {
+            [Past(0)] = "x", [Past(1)] = "y", [Past(2)] = "kept",
+            [Past(3)] = "q", [Past(4)] = "named", [Past(5)] = "r"
+        });
+    }
+
+    [Fact]
+    public void ShouldKeepProvenanceAfterMovingAGeneratedSlot()
+    {
+        var start = Overflow(long.Parse(Past(0)), ("0", "a"), (Past(0), "x"));
+        var target = Append(Append(start, "y"), Overflow(-1, (Past(1), "kept")));
+        target = Append(target, "next");
+
+        // A scalar in front shifts the indices, the generated ones too, past the explicit key that stays.
+        var shifted = Utils.Merge("head", target);
+
+        shifted.Should().BeEquivalentTo(new Dictionary<object, object?>
+        {
+            ["0"] = "head", ["1"] = "a", [Past(1)] = "kept",
+            [Past(2)] = "x", [Past(3)] = "y", [Past(4)] = "next"
+        });
+    }
+
+    [Fact]
+    public void ShouldLeaveTheTargetUnchangedWhenAnAppendedIndexCannotGrow()
+    {
+        var target = Overflow(long.MaxValue - 1, ("0", "x"));
+
+        var act = () => Append(target, Overflow(1, ("0", "y"), ("1", "z")));
+
+        act.Should().Throw<OverflowException>();
+        target.Should().BeEquivalentTo(new Dictionary<object, object?> { ["0"] = "x" });
+        Utils.GetOverflowMaxIndex(target).Should().Be(long.MaxValue - 1);
     }
 
     #endregion

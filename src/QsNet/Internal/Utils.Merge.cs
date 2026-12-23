@@ -115,6 +115,14 @@ internal static partial class Utils
     private static bool IsGeneratedIndex(object obj, long index) =>
         GeneratedTable.TryGetValue(obj, out var generated) && generated.Contains(index);
 
+    // An explicit key written over a generated index is no longer one, so later shifts leave it alone.
+    private static void ForgetGeneratedIndex(object obj, object key)
+    {
+        if (key is string s && GeneratedTable.TryGetValue(obj, out var generated)
+                            && TryParseDecimalIndex(s, 19, out var index))
+            generated.Remove(index);
+    }
+
     /// <summary>
     ///     Indicates whether a container was produced by a <see cref="DecodeOptions.StrictMerge" /> conflict.
     /// </summary>
@@ -796,29 +804,88 @@ internal static partial class Utils
     ///     Appends the values of an overflow map to <paramref name="target" />, moving each index up by
     ///     <paramref name="offset" />, like qs <c>appendOverflow</c>.
     /// </summary>
+    /// <remarks>
+    ///     An explicit key of <paramref name="source" /> keeps its spelling. Past <c>2^53 - 1</c> it can be the key
+    ///     of a generated index of <paramref name="target" />, whose value then moves to the next free index from
+    ///     <paramref name="offset" />. Appended indices skip the keys that are taken. Every destination is planned
+    ///     before <paramref name="target" /> changes, so an index that cannot grow leaves it as it was.
+    /// </remarks>
     private static void AppendOverflowMap(Dictionary<object, object?> target, long offset, IDictionary source)
     {
-        var max = Math.Max(GetOverflowMaxIndex(target), offset - 1);
+        var entries = new List<KeyValuePair<object, object?>>(source.Count);
         foreach (var key in InJavaScriptKeyOrder(source.Keys))
-        {
-            long destination;
-            if (TryParseCanonicalIndex(key, out var index))
-                destination = checked(offset + index);
-            else if (key is string s && TryParseDecimalIndex(s, 19, out var generated) &&
-                     IsGeneratedIndex(source, generated))
-                destination = checked(offset + generated);
-            else
+            entries.Add(new KeyValuePair<object, object?>(key, source[key]));
+
+        var shiftable = CollectShiftableIndices(source, entries, out var explicitKeys);
+
+        List<(long Index, string Key)>? displaced = null;
+        foreach (var key in explicitKeys)
+            if (key is string s && TryParseDecimalIndex(s, 19, out var index)
+                                && IsGeneratedIndex(target, index) && target.ContainsKey(s))
+                (displaced ??= []).Add((index, s));
+        displaced?.Sort((a, b) => a.Index.CompareTo(b.Index));
+
+        var last = offset - 1;
+        List<(string From, long To)>? moves = null;
+        if (displaced is not null)
+            foreach (var (_, key) in displaced)
             {
-                target[key] = source[key];
-                continue;
+                last = NextAppendIndex(target, explicitKeys, Increment(last));
+                (moves ??= []).Add((key, last));
             }
 
-            target[IndexKey(destination)] = source[key];
-            RecordGeneratedIndex(target, destination);
-            max = Math.Max(max, destination);
+        var destinations = new long?[entries.Count];
+        foreach (var (index, position) in shiftable)
+        {
+            last = NextAppendIndex(target, explicitKeys, Math.Max(checked(offset + index), Increment(last)));
+            destinations[position] = last;
         }
 
-        MarkOverflow(target, Math.Max(max, offset + GetOverflowMaxIndex(source)));
+        var max = Math.Max(Math.Max(GetOverflowMaxIndex(target), last), checked(offset + GetOverflowMaxIndex(source)));
+
+        if (moves is not null)
+            foreach (var (from, to) in moves)
+            {
+                var value = target[from];
+                target.Remove(from);
+                target[IndexKey(to)] = value;
+                RecordGeneratedIndex(target, to);
+            }
+
+        for (var i = 0; i < entries.Count; i++)
+            if (destinations[i] is { } destination)
+            {
+                target[IndexKey(destination)] = entries[i].Value;
+                RecordGeneratedIndex(target, destination);
+            }
+            else
+            {
+                target[entries[i].Key] = entries[i].Value;
+                ForgetGeneratedIndex(target, entries[i].Key);
+            }
+
+        MarkOverflow(target, max);
+    }
+
+    /// <summary>
+    ///     The first index from <paramref name="start" /> whose key is neither in <paramref name="target" /> nor
+    ///     about to be written as an explicit key.
+    /// </summary>
+    private static long NextAppendIndex(
+        Dictionary<object, object?> target,
+        HashSet<object> explicitKeys,
+        long start
+    )
+    {
+        var next = start;
+        var key = IndexKey(next);
+        while (target.ContainsKey(key) || explicitKeys.Contains(key))
+        {
+            next = Increment(next);
+            key = IndexKey(next);
+        }
+
+        return next;
     }
 
     // One operand of `Combine<object?>`, appended to a sparse result.
