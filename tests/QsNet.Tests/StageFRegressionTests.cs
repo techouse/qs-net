@@ -157,9 +157,9 @@ public class StageFRegressionTests
     #region promotion inside a deep merge
 
     // In both merges `count` lists get an index past their end, which promotes them. In the deep one every level
-    // above is still being merged at that moment; a promotion that visits each of them makes it quadratic, over a
-    // hundred times slower than the wide one. No count shows that, so the two are compared with each other;
-    // neither has a time limit of its own.
+    // above is still being merged at that moment; a promotion that visits each of them makes it quadratic, about 50
+    // times slower than the wide one. No count shows that, so the two are compared with each other; neither has a
+    // time limit of its own.
     [Fact]
     public void ShouldPromoteListsInADeepMergeWithoutSearchingEveryLevel()
     {
@@ -300,35 +300,6 @@ public class StageFRegressionTests
     }
 
     private static TimeSpan Shorter(TimeSpan a, TimeSpan b) => a < b ? a : b;
-
-    private static TimeSpan TimeDeepMerge(int depth, bool holes)
-    {
-        object? target = new List<object?> { "x" };
-        object? source = new List<object?> { "y" };
-        for (var level = 0; level < depth; level++)
-        {
-            target = new List<object?> { target };
-            source = holes
-                ? new List<object?> { source, Undefined.Instance, "z" }
-                : new List<object?> { source, "z" };
-        }
-
-        Dictionary<List<object?>, SparseList>? promoted = null;
-        var watch = Stopwatch.StartNew();
-        var merged = Utils.Merge(target, source, new DecodeOptions(), null, ref promoted);
-        watch.Stop();
-
-        (promoted?.Count ?? 0).Should().Be(holes ? depth : 0);
-        for (var level = 0; level < depth; level++)
-        {
-            var list = (IList<object?>)Utils.ResolvePromoted(merged, promoted)!;
-            list.Count.Should().Be(holes ? 3 : 2);
-            list[list.Count - 1].Should().Be("z");
-            merged = list[0];
-        }
-
-        return watch.Elapsed;
-    }
 
     #endregion
 

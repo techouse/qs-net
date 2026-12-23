@@ -170,9 +170,6 @@ internal static partial class Utils
                     {
                         targetList = PromoteList(dense, trackPromotions && !frame.ResultIsSet);
                         frame.TargetList = targetList;
-                        // The source can be the same list.
-                        UsePromotedLists(frame);
-                        sourceList = frame.SourceList!;
                     }
 
                     SetAt(targetList, i, item);
