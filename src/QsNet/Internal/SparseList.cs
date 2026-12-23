@@ -46,7 +46,14 @@ internal sealed class SparseList : IList<object?>
     public SparseList(List<object?>? origin = null) => Origin = origin;
 
     /// <summary>A list whose only element is <paramref name="value" />, at <paramref name="index" />.</summary>
-    public SparseList(long index, object? value) => this[index] = value;
+    public SparseList(long index, object? value)
+    {
+        // Structured input can hold Undefined, which is a hole: it only sets the length, and no slot is written.
+        if (value is Undefined)
+            LogicalLength = checked(index + 1);
+        else
+            this[index] = value;
+    }
 
     /// <summary>
     ///     The dense list this sparse list replaced, updated in place during compaction so aliased
