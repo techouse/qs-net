@@ -472,21 +472,6 @@ internal static partial class Utils
         var convertedMaps = new Dictionary<object, Dictionary<object, object?>>(ReferenceEqualityComparer.Instance);
         var convertedLists = new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance);
 
-        if (promotedLists is not null)
-        {
-            foreach (var sparse in promotedLists.Values)
-            {
-                if (sparse.Origin is { } origin && !convertedLists.ContainsKey(sparse))
-                {
-                    sparse.MaterializeInto(origin, allowSparseLists);
-                    CopyMetadata(sparse, origin);
-                    convertedLists[sparse] = origin;
-                    if (visited.Add(origin))
-                        stack.Push(origin);
-                }
-            }
-        }
-
         while (stack.Count > 0)
         {
             var node = stack.Pop();
@@ -558,6 +543,12 @@ internal static partial class Utils
 
                 case List<object?> list:
                     {
+                        // A promoted list is rewritten only when the walk reaches it, here or through its sparse
+                        // list: one that the result no longer holds is never built, however long it is.
+                        if (promotedLists is not null && promotedLists.TryGetValue(list, out var promoted)
+                                                      && !convertedLists.ContainsKey(promoted))
+                            Materialize(promoted, list);
+
                         // One forward pass: removing holes one by one would shift the tail each time.
                         var write = 0;
                         for (var i = 0; i < list.Count; i++)
@@ -584,6 +575,14 @@ internal static partial class Utils
 
         return root;
 
+        // Rewrites the list a sparse list replaced, so every alias of it sees the final elements.
+        void Materialize(SparseList sparse, List<object?> origin)
+        {
+            sparse.MaterializeInto(origin, allowSparseLists);
+            CopyMetadata(sparse, origin);
+            convertedLists[sparse] = origin;
+        }
+
         // What belongs where value is: itself, or its converted form. Queues containers that need walking.
         object? Visit(object? value)
         {
@@ -597,9 +596,7 @@ internal static partial class Utils
 
                         if (sparse.Origin is { } origin)
                         {
-                            sparse.MaterializeInto(origin, allowSparseLists);
-                            CopyMetadata(sparse, origin);
-                            convertedLists[sparse] = origin;
+                            Materialize(sparse, origin);
                             if (visited.Add(origin))
                                 stack.Push(origin);
                             return origin;

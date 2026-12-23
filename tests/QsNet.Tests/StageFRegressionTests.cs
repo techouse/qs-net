@@ -99,4 +99,53 @@ public class StageFRegressionTests
     }
 
     #endregion
+
+    #region discarded sparse-list promotion
+
+    // The list is promoted by the far index and then replaced by a map, so nothing holds it any more.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldNotBuildAPromotedListThatTheResultNoLongerHolds(bool allowSparseLists)
+    {
+        var input = new Dictionary<string, object?>
+        {
+            ["a"] = new List<object?> { "x" },
+            ["a[2147483646]"] = "y",
+            ["a[k]"] = "z"
+        };
+
+        var result = Qs.Decode(
+            input,
+            new DecodeOptions { ListLimit = int.MaxValue, AllowSparseLists = allowSparseLists }
+        );
+
+        result["a"].Should().BeOfType<Dictionary<string, object?>>().Which.Should()
+            .BeEquivalentTo(new Dictionary<string, object?> { ["0"] = "x", ["2147483646"] = "y", ["k"] = "z" });
+    }
+
+    // `b` holds the list that was promoted through `a`, and keeps it after `a` became a map.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldBuildAPromotedListThatOnlyAnAliasStillHolds(bool allowSparseLists)
+    {
+        var shared = new List<object?> { "x" };
+        var input = new Dictionary<string, object?>
+        {
+            ["a"] = shared,
+            ["b"] = shared,
+            ["a[3]"] = "y",
+            ["a[k]"] = "z"
+        };
+
+        var result = Qs.Decode(input, new DecodeOptions { AllowSparseLists = allowSparseLists });
+
+        result["a"].Should().BeOfType<Dictionary<string, object?>>();
+        result["b"].Should().BeOfType<List<object?>>().Which.Should()
+            .Equal(allowSparseLists ? ["x", null, null, "y"] : new object?[] { "x", "y" });
+        shared.Should().Equal("x");
+    }
+
+    #endregion
 }
