@@ -712,6 +712,9 @@ internal static class Encoder
         }
     }
 
+    // Work counts one for each list walked and one for each other item in it; a reused list counts as this much.
+    // A list below the threshold is cheaper to walk again than to hash and remember, and as the threshold is a
+    // constant, walking such lists again keeps shared input linear.
     private const int MinCacheSubtreeWork = 16;
 
     /// <summary>

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using FluentAssertions;
 using QsNet.Enums;
@@ -84,9 +85,41 @@ public class StageECommaDagTests
         public void Dispose() => onDispose();
     }
 
+    // Without reuse the depth-40 cases would never end, so reuse is checked at depth 16 first and the suite fails
+    // instead of hanging. A visit allocates, and there are 2^17 of them at that depth without reuse.
+    private static void AssertSharedSublistsAreReused(object dag)
+    {
+        var input = new Dictionary<string, object?> { ["a"] = new object?[] { dag } };
+        var options = new EncodeOptions
+        {
+            ListFormat = ListFormat.Comma,
+            EncodeValuesOnly = true,
+            Encoder = (_, _, _) => "."
+        };
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var output = Qs.Encode(input, options);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        output.Should().Be("a=.");
+        allocated.Should().BeLessThan(1_000_000, "each shared sublist is walked once");
+    }
+
     [Fact]
     public void CleanSharedDag_LinearPreprocessing_AndPreservesOriginalIdentity()
     {
+        object?[] smallArray = ["x"];
+        var smallArrayList = new ArrayList { "x" };
+        for (var i = 0; i < 16; i++)
+        {
+            smallArray = [smallArray, smallArray];
+            smallArrayList = new ArrayList { smallArrayList, smallArrayList };
+        }
+
+        AssertSharedSublistsAreReused(MakeDag(16));
+        AssertSharedSublistsAreReused(smallArray);
+        AssertSharedSublistsAreReused(smallArrayList);
+
         // Depth 40 would take 2^41 - 1 (~2.2 trillion) visits without memoisation.
         var dag = MakeDag(40);
         object? received = null;
@@ -745,6 +778,101 @@ public class StageECommaDagTests
             new Dictionary<string, object?> { ["a"] = new List<object?> { deep } },
             new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true }
         ).Should().Be("a=z");
+    }
+
+    [Fact]
+    public void ListThatMetACycle_IsNotRemembered_AboveTheWorkThreshold()
+    {
+        // 20 items, so the list is long enough to be remembered if the cycle did not rule it out.
+        var cyclic = Enumerable.Repeat<object?>("x", 20).ToList();
+        cyclic.Add(cyclic);
+        var seen = new List<object?>();
+
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { cyclic, cyclic } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                EncodeValuesOnly = true,
+                Encoder = (value, _, _) =>
+                {
+                    seen.Add(value);
+                    return ".";
+                }
+            }
+        ).Should().Be("a=.,.");
+
+        seen.Should().HaveCount(2);
+        foreach (var value in seen)
+        {
+            value.Should().NotBeSameAs(cyclic);
+            value.Should().BeOfType<List<object?>>().Which.Should()
+                .Equal(Enumerable.Repeat<object?>("x", 20).Append(""));
+        }
+    }
+
+    [Fact]
+    public void RememberedList_RemovedByTheSerializer_IsCollectableDuringTheCallback()
+    {
+        var (input, parent, removed) = MakeParentOfARememberedList();
+        bool? aliveInSerializer = null;
+
+        Qs.Encode(
+            input,
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ =>
+                {
+                    parent.RemoveAt(0);
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    aliveInSerializer = removed.IsAlive;
+                    return "T";
+                }
+            }
+        );
+
+        aliveInSerializer.Should().BeFalse();
+    }
+
+    // Not inlined, so that no local of the test keeps the list alive.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (Dictionary<string, object?> Input, List<object?> Parent, WeakReference Removed)
+        MakeParentOfARememberedList()
+    {
+        var child = Enumerable.Repeat<object?>("x", 20).ToList();
+        var parent = new List<object?> { child, "y" };
+        var date = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var input = new Dictionary<string, object?> { ["a"] = new List<object?> { parent, date } };
+        return (input, parent, new WeakReference(child));
+    }
+
+    [Fact]
+    public void ListEditedByTheSerializer_AfterAnEarlierDateWasReplaced_Throws()
+    {
+        var d1 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var d2 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var list = new List<object?> { d1, d2, "tail" };
+        var calls = 0;
+
+        Action act = () => Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { list } },
+            new EncodeOptions
+            {
+                ListFormat = ListFormat.Comma,
+                DateSerializer = _ =>
+                {
+                    if (++calls == 2)
+                        list[2] = "edited";
+                    return "T";
+                }
+            }
+        );
+
+        act.Should().Throw<InvalidOperationException>();
+        calls.Should().Be(2);
     }
 
     private sealed class DynamicCastHook(Action onEnumerableCheck) : IDynamicInterfaceCastable
