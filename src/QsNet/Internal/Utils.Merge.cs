@@ -625,7 +625,8 @@ internal static partial class Utils
     {
         // The target goes at 0. A source that already holds 0 is an appended list and shifts up by one; one
         // without 0 (like `a[20]` past the limit) keeps the indices it was given.
-        if (!source.Contains("0") && !source.Contains(0))
+        // TryParseCanonicalIndex reads int and long keys too, so index 0 has three spellings.
+        if (!source.Contains("0") && !source.Contains(0) && !source.Contains(0L))
             return PrependWithoutShift(target, source);
 
         var entries = new List<KeyValuePair<object, object?>>(source.Count);

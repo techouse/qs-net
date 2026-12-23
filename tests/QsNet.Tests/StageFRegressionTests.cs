@@ -281,4 +281,22 @@ public class StageFRegressionTests
     }
 
     #endregion
+
+    #region overflow maps with non-string keys
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0L)]
+    [InlineData("0")]
+    public void ShouldShiftAnOverflowMapThatHoldsIndexZero(object zero)
+    {
+        var source = new Dictionary<object, object?> { [zero] = "first" };
+        Utils.MarkOverflow(source, 0);
+
+        var result = Utils.Merge("head", source).Should().BeOfType<Dictionary<object, object?>>().Subject;
+
+        result.Should().BeEquivalentTo(new Dictionary<object, object?> { ["0"] = "head", ["1"] = "first" });
+    }
+
+    #endregion
 }
