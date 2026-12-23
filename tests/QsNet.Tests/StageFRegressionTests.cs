@@ -408,6 +408,43 @@ public class StageFRegressionTests
     }
 
     [Fact]
+    public void ShouldMoveSeveralGeneratedSlotsInIndexOrder()
+    {
+        const long max = Utils.MaxSafeArrayIndex;
+        var options = new DecodeOptions();
+        var target = new Dictionary<object, object?> { [$"{max}"] = "x" };
+        Utils.MarkOverflow(target, max);
+        Utils.CombineWithLimit(target, "y", options);
+        Utils.CombineWithLimit(target, "w", options);
+        var source = new Dictionary<object, object?> { [$"{max + 2}"] = "k2", [$"{max + 1}"] = "k1" };
+        Utils.MarkOverflow(source, -1);
+
+        Utils.CombineWithLimit(target, source, options).Should().BeEquivalentTo(
+            new Dictionary<object, object?>
+            {
+                [$"{max}"] = "x",
+                [$"{max + 1}"] = "k1",
+                [$"{max + 2}"] = "k2",
+                [$"{max + 3}"] = "y",
+                [$"{max + 4}"] = "w"
+            }
+        );
+    }
+
+    [Fact]
+    public void ShouldKeepTheLengthOfAnAppendedOverflowMapThatEndsInHoles()
+    {
+        var target = new Dictionary<object, object?> { ["0"] = "x" };
+        Utils.MarkOverflow(target, 0);
+        var source = new Dictionary<object, object?> { ["0"] = "y" };
+        Utils.MarkOverflow(source, 5);
+
+        var combined = Utils.CombineWithLimit(target, source, new DecodeOptions());
+
+        Utils.GetOverflowMaxIndex(combined).Should().Be(6);
+    }
+
+    [Fact]
     public void ShouldAppendAnExplicitKeyThatIsNotAString()
     {
         var result = Append(WithGeneratedSlot(), Overflow(-1, (-1, "below"), ("k", "named")));
