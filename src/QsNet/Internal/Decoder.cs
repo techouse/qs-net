@@ -149,6 +149,20 @@ internal static class Decoder
                    || ContainsOrdinal(rawParts[index], "]=");
         }
 
+        // Where a part splits into key and value: -1 without `=`, and 0 for an empty key.
+        int SplitPosition(int index)
+        {
+            var part = parts[index];
+            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens before the first `=`.
+            var equalsPos = part.IndexOf('=');
+            var bracketEqualsPos = part.IndexOf("]=", StringComparison.Ordinal);
+            return bracketEqualsPos == -1
+                   || bracketEqualsPos + 1 == equalsPos
+                   || (part.LastIndexOf('[', equalsPos) == -1 && !HasLiteralBracketEquals(index))
+                ? equalsPos
+                : bracketEqualsPos + 1;
+        }
+
         var obj = new Dictionary<string, object?>(parts.Count);
         var skipIndex = -1; // Keep track of where the utf8 sentinel was found
         var charset = options.Charset;
@@ -172,7 +186,8 @@ internal static class Decoder
                     skipIndex = i;
                     break;
                 }
-                else if (parts[i][0] != '=')
+                // A leading `=` is not always an empty key: a literal `]=` later on can end it (`=x]=y`).
+                else if (parts[i][0] != '=' || SplitPosition(i) != 0)
                     preceding++;
 
         var isLatin1 = IsLatin1(charset);
@@ -195,14 +210,7 @@ internal static class Decoder
                 break;
 
             var part = parts[i];
-            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens before the first `=`.
-            var equalsPos = part.IndexOf('=');
-            var bracketEqualsPos = part.IndexOf("]=", StringComparison.Ordinal);
-            var pos = bracketEqualsPos == -1
-                      || bracketEqualsPos + 1 == equalsPos
-                      || (part.LastIndexOf('[', equalsPos) == -1 && !HasLiteralBracketEquals(i))
-                ? equalsPos
-                : bracketEqualsPos + 1;
+            var pos = SplitPosition(i);
 
             // An empty key is skipped before the decoder runs.
             if (pos == 0)

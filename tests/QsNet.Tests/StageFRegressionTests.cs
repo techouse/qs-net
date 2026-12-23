@@ -48,4 +48,55 @@ public class StageFRegressionTests
     }
 
     #endregion
+
+    #region charset sentinel and the parameter limit
+
+    // `=x]=%e9` has the key `=x]`: the literal `]=` ends it, not the leading `=`, so it uses up the limit.
+    [Theory]
+    [InlineData("=x]=%e9", "=x]")]
+    [InlineData("=]=%e9", "=]")]
+    public void ShouldCountAKeyThatStartsWithEqualsAgainstTheSentinelLimit(string part, string key)
+    {
+        foreach (var strict in new[] { false, true })
+        {
+            var options = new DecodeOptions
+            {
+                CharsetSentinel = true,
+                ParameterLimit = 1,
+                ThrowOnLimitExceeded = strict
+            };
+
+            var result = Qs.Decode(part + "&utf8=%26%2310003%3b", options);
+
+            result.Should().ContainSingle().Which.Key.Should().Be(key);
+            result[key].Should().Be("%e9");
+        }
+    }
+
+    [Fact]
+    public void ShouldUseTheSentinelWhenTheLimitReachesPastAKeyThatStartsWithEquals()
+    {
+        var options = new DecodeOptions { CharsetSentinel = true, ParameterLimit = 2 };
+
+        var result = Qs.Decode("=x]=%e9&utf8=%26%2310003%3b", options);
+
+        result["=x]"].Should().Be("é");
+    }
+
+    // Here the key is empty, so the part is skipped and leaves the limit to the sentinel.
+    [Theory]
+    [InlineData("=x")]
+    [InlineData("=x%5D=y")]
+    [InlineData("=")]
+    public void ShouldNotCountAnEmptyKeyAgainstTheSentinelLimit(string part)
+    {
+        var options = new DecodeOptions { CharsetSentinel = true, ParameterLimit = 1 };
+
+        var result = Qs.Decode(part + "&utf8=%26%2310003%3b&a=%e9", options);
+
+        result.Should().ContainSingle();
+        result["a"].Should().Be("é");
+    }
+
+    #endregion
 }
