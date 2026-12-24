@@ -12,7 +12,10 @@ public static class QsNetAspNetCoreExtensions
     ///     Appends a qs-style query string generated from <paramref name="data" /> to <paramref name="url" />.
     /// </summary>
     /// <param name="url">The URL to append to.</param>
-    /// <param name="data">The object or dictionary to encode.</param>
+    /// <param name="data">
+    ///     The dictionary or list to encode. Object properties are not read, so an anonymous object or DTO adds
+    ///     nothing.
+    /// </param>
     /// <param name="options">Optional QsNet encoder settings.</param>
     /// <returns>The URL with the encoded query string appended, or the original URL when encoding is empty.</returns>
     public static string AddQueryString(
@@ -31,7 +34,10 @@ public static class QsNetAspNetCoreExtensions
     ///     Appends a qs-style query string generated from <paramref name="data" /> to <paramref name="uri" />.
     /// </summary>
     /// <param name="uri">The URI to append to.</param>
-    /// <param name="data">The object or dictionary to encode.</param>
+    /// <param name="data">
+    ///     The dictionary or list to encode. Object properties are not read, so an anonymous object or DTO adds
+    ///     nothing.
+    /// </param>
     /// <param name="options">Optional QsNet encoder settings.</param>
     /// <returns>The URI with the encoded query string appended, or the original URI when encoding is empty.</returns>
     public static Uri AddQueryString(

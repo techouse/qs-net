@@ -128,7 +128,8 @@ Dictionary<string, object?> query = httpContext.Request.ToQueryMap();
 
 `QsNet.AspNetCore` appends the already encoded QsNet output directly, preserving
 fragments and bracket notation without re-encoding through ASP.NET Core
-`QueryHelpers`.
+`QueryHelpers`. Pass dictionaries, lists or arrays: object properties are not
+read, so an anonymous object or DTO adds nothing.
 
 ### Flurl helpers
 

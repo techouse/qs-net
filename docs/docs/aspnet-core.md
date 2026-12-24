@@ -28,6 +28,10 @@ The helper appends the encoded QsNet output directly. It preserves URI fragments
 uses `?` or `&` as appropriate, and does not pass bracket notation through
 ASP.NET Core `QueryHelpers.AddQueryString`.
 
+Pass dictionaries, lists or arrays. The data goes to `Qs.Encode` as it is, so
+object properties are not read: an anonymous object or DTO adds nothing to the
+URL.
+
 ### Decode an ASP.NET Core request query
 
 ```csharp
