@@ -68,6 +68,12 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
 
 - Deep decode/merge handling is iterative (stack-safe) to avoid recursion overflows on very deep inputs.
 - Empty query segments and empty keys are ignored before `ParameterLimit` accounting.
+- When the input holds one container in more than one place, such as a list a custom decoder returns for several values,
+  decoding counts the entries it reads, copies and scans while merging, and throws `InvalidOperationException` past
+  100,000, or past ten times the size of a larger input. The size is the length of the top-level keys plus the entries of
+  each container the caller or the decoder gave, counted once, plus the items that comma values of object or pair input
+  split into. `ThrowOnLimitExceeded` does not change this. Return a new container for each value to keep it from
+  applying.
 - Comma-list limit behavior is deterministic:
   - `ThrowOnLimitExceeded = true` throws on overflow.
   - `ThrowOnLimitExceeded = false` preserves every value in a numeric-keyed overflow dictionary.

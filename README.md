@@ -356,6 +356,10 @@ With `Comma = true`, one comma-separated parameter can contain more values than 
 For untrusted input, use `ThrowOnLimitExceeded = true` with `ListLimit` and bound the
 request size at the transport layer.
 
+When the input holds one container in more than one place, such as a list a custom decoder returns for several values,
+`Decode` throws `InvalidOperationException` once merging visits more than 100,000 entries, or ten times the size of a
+larger input. Return a new container for each value to keep this from applying.
+
 ### Ignore leading `?`
 
 ```csharp

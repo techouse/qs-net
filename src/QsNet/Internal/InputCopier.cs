@@ -24,12 +24,13 @@ namespace QsNet.Internal;
 ///         <c>HashSet&lt;int&gt;</c>, is kept as it is: it cannot hold containers and merging never updates it.
 ///     </para>
 /// </remarks>
-internal sealed class InputCopier(bool decoderResults = false)
+internal sealed class InputCopier(bool decoderResults = false, MergeBudget? budget = null)
 {
     private readonly Dictionary<object, object> _copies = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<object> _created = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<(object Source, object Target)> _pending = new();
     private readonly List<(HashSet<object?> Target, List<object?> Members)> _setFills = [];
+    private object? _root;
 
     /// <summary>
     ///     Returns a copy of <paramref name="value" /> when it is a container, or the value itself otherwise.
@@ -47,6 +48,8 @@ internal sealed class InputCopier(bool decoderResults = false)
     public Dictionary<string, object?> CopyRoot(IDictionary map)
     {
         var root = new Dictionary<string, object?>(map.Count);
+        _root = map;
+        budget?.Entries += map.Count;
         foreach (DictionaryEntry entry in map)
             root[KeyOf(entry.Key)] = CopyShallow(entry.Value);
         Drain();
@@ -59,14 +62,23 @@ internal sealed class InputCopier(bool decoderResults = false)
             return value;
 
         if (_copies.TryGetValue(value, out var existing))
+        {
+            // A container in two places starts the merge limit.
+            budget?.MetTwice();
             return existing;
+        }
 
         // A set or lazy sequence of primitive values (HashSet<int>, an IEnumerable<long>) cannot hold containers
         // and merging never updates it, so it is kept as it is. A list of them (int[], List<int>) is copied like
         // any list, because merging into it updates every place that shares it, as with a JavaScript array.
         // Anything else, including non-generic sequences, may hold the caller's maps, so it is copied.
         if (decoderResults && value is not IList && HoldsOnlyPrimitives(value))
+        {
+            // Merging can still spread it.
+            if (value is ICollection kept)
+                budget?.SizeRead(value, kept.Count);
             return value;
+        }
 
         object copy = value switch
         {
@@ -76,6 +88,8 @@ internal sealed class InputCopier(bool decoderResults = false)
             _ => new List<object?>(value is ICollection collection ? collection.Count : 0)
         };
         Utils.CopyMetadata(value, copy);
+        if (budget?.IsCombined(value) == true)
+            budget.Combined(copy);
         _copies[value] = copy;
         _created.Add(copy);
         _pending.Enqueue((value, copy));
@@ -87,30 +101,50 @@ internal sealed class InputCopier(bool decoderResults = false)
         while (_pending.Count > 0)
         {
             var (source, target) = _pending.Dequeue();
+            // The merge limit looks through decoder results of the standard types itself. What another type holds is
+            // known only from this read of it.
+            var other = decoderResults && budget is not null && !MergeBudget.IsStandardCollection(source);
+            var entries = 0;
             switch (target)
             {
                 case Dictionary<object, object?> targetMap when source is IDictionary map:
                     foreach (DictionaryEntry entry in map)
-                        targetMap[KeyOf(entry.Key)] = CopyShallow(entry.Value);
+                        targetMap[KeyOf(entry.Key)] = CopyItem(entry.Value, other);
+                    entries = targetMap.Count;
                     break;
                 case HashSet<object?> targetSet when source is IEnumerable items:
                     {
                         var members = new List<object?>();
                         foreach (var item in items)
-                            members.Add(CopyShallow(item));
+                            members.Add(CopyItem(item, other));
                         _setFills.Add((targetSet, members));
+                        entries = members.Count;
                         break;
                     }
                 case List<object?> targetList when source is IEnumerable items:
                     foreach (var item in items)
-                        targetList.Add(CopyShallow(item));
+                        targetList.Add(CopyItem(item, other));
+                    entries = targetList.Count;
                     break;
             }
+
+            // Measured from the copy, so a source that does not say its length counts too.
+            if (other)
+                budget!.SizeRead(source, entries);
+            else if (!decoderResults && !ReferenceEquals(source, _root))
+                budget?.Entries += entries;
         }
 
         SetFiller.Fill(_setFills, _created.Contains);
         // Copies from this drain are complete and hold no set a later drain fills, so later fills skip them.
         _created.Clear();
+    }
+
+    private object? CopyItem(object? item, bool note)
+    {
+        if (note && (item is IDictionary || Utils.IsListLike(item)))
+            budget!.Returned(item!);
+        return CopyShallow(item);
     }
 
     private static bool HoldsOnlyPrimitives(object value) =>

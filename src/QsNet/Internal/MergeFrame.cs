@@ -40,6 +40,12 @@ internal sealed class MergeFrame
     /// <summary>Number of source items to visit, fixed when the walk starts.</summary>
     public int SourceCount { get; private set; }
 
+    /// <summary>
+    ///     The source entries this walk reads: every element of a source list, holes aside, or every key of a
+    ///     source map.
+    /// </summary>
+    public int WalkLength => SourceKeys?.Count ?? Utils.CountElements(SourceList!);
+
     /// <summary>Next source position to visit.</summary>
     public int Index { get; set; }
 

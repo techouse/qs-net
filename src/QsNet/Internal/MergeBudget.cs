@@ -1,0 +1,277 @@
+#if NETSTANDARD2_0
+using System;
+using System.Collections.Generic;
+#endif
+using System.Collections;
+using System.Runtime.CompilerServices;
+using QsNet.Models;
+
+namespace QsNet.Internal;
+
+/// <summary>
+///     Bounds what one decode reads, copies and scans when its input holds a container in several places, such as one
+///     list a custom decoder returns for several values.
+/// </summary>
+/// <remarks>
+///     <para>
+///         Nothing is counted until a container is met a second time, by identity, in the input or among the values a
+///         custom decoder returned. Counted are the entries each merge walks, the entries of each list or map that
+///         merging copies or scans, and what combining a repeated key or turning a comma group past the list limit
+///         into a map copies. A hole of a list built from index keys is not an entry. Numeric entity conversion and
+///         compaction are not counted.
+///     </para>
+///     <para>
+///         The limit follows the size of the input: the length of its top-level keys, the entries of each container the
+///         caller or the decoder gave, counted once, and the items that comma values of object or pair input split
+///         into. What decode builds itself is never part of it. Past the limit, decoding stops with
+///         <see cref="InvalidOperationException" />.
+///     </para>
+///     <para>
+///         The containers a decoder returns are only noted when they arrive. They are looked through once the count
+///         passes what any input may use, so an ordinary decode does not pay for it.
+///     </para>
+/// </remarks>
+internal sealed class MergeBudget
+{
+    /// <summary>One decode may merge this many entries, or more if its input is large.</summary>
+    private const long MaxMergedEntries = 100_000;
+
+    /// <summary>One decode may merge this many times the size of its input.</summary>
+    private const long MaxMergedEntriesFactor = 10;
+
+    private static readonly object Marked = new();
+
+    // The containers a custom decoder gave that are not looked through yet, each with the count at that time.
+    private List<(object Container, long At)>? _returned;
+
+    // The containers already looked through: meeting one of them again starts the counting. Held weakly, as one
+    // that decode has dropped and nothing else holds cannot be met again.
+    private ConditionalWeakTable<object, object>? _met;
+
+    // The containers of other than standard types whose entries are in the size. Held weakly, like the ones above.
+    private ConditionalWeakTable<object, object>? _sized;
+
+    // The lists that combining built, and their copies. Nothing else holds them.
+    private HashSet<object>? _combined;
+
+    // The count when a container was first met a second time.
+    private long _from = long.MaxValue;
+
+    private long _spent;
+
+    // The query parts whose keys are not known yet.
+    private List<string>? _parts;
+    private int _partCount;
+
+    /// <summary>The size of the input apart from its top-level keys.</summary>
+    public long Entries { get; set; }
+
+    /// <summary>The length of the top-level keys of the input.</summary>
+    public long KeyLength { get; set; }
+
+    /// <summary>Whether the input can hold a container in several places.</summary>
+    public bool MayCount => _from != long.MaxValue || _returned is { Count: > 0 };
+
+    /// <summary>
+    ///     Gives the query parts to be read. Until the keys are known, the limit allows for the longest they can be.
+    /// </summary>
+    public void Reading(List<string> parts, int count)
+    {
+        _parts = parts;
+        _partCount = count;
+    }
+
+    /// <summary>Sets the length of the top-level keys, once all of them are known.</summary>
+    public void KeysRead(long length)
+    {
+        KeyLength = length;
+        _parts = null;
+    }
+
+    /// <summary>Notes a container a custom decoder returned, or one held by a container of its own type.</summary>
+    public void Returned(object container) => (_returned ??= []).Add((container, _spent));
+
+    /// <summary>Records that a container was met a second time.</summary>
+    public void MetTwice() => _from = Math.Min(_from, _spent);
+
+    /// <summary>
+    ///     Adds the entries decode read from a container to the size, once. A standard collection is measured where it is
+    ///     looked through instead.
+    /// </summary>
+    public void SizeRead(object container, long entries)
+    {
+        if (IsStandardCollection(container))
+            return;
+
+        _sized ??= new ConditionalWeakTable<object, object>();
+        if (_sized.TryGetValue(container, out _))
+            return;
+
+        _sized.Add(container, Marked);
+        Entries += entries;
+    }
+
+    /// <summary>Records a list that combining built, or a copy of one.</summary>
+    public void Combined(object list) =>
+        (_combined ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(list);
+
+    /// <summary>Whether combining built <paramref name="list" />, or what it is a copy of.</summary>
+    public bool IsCombined(object list) => _combined?.Contains(list) == true;
+
+    /// <summary>Counts <paramref name="entries" />.</summary>
+    /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
+    public void Spend(long entries)
+    {
+        _spent += entries;
+        Check();
+    }
+
+    /// <summary>Throws if more has been counted than the input allows.</summary>
+    /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
+    public void Check()
+    {
+        if (_spent <= MaxMergedEntries)
+            return;
+
+        LookThrough();
+        if (_from == long.MaxValue)
+            return;
+
+        if (_parts is not null)
+        {
+            // The key ends at one of the '=' of its part, so none is longer than the last one says.
+            for (var i = 0; i < _partCount; i++)
+            {
+                var end = _parts[i].LastIndexOf('=');
+                KeyLength += end < 0 ? _parts[i].Length : end;
+            }
+
+            _parts = null;
+        }
+
+        var limit = Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + KeyLength));
+        if (_spent - _from > limit)
+            throw new InvalidOperationException(
+                $"Merge limit exceeded. Only {limit} entries may be merged when the input holds a container in several places."
+            );
+    }
+
+    // Looks through the containers noted since the last time: one met twice starts the counting at the count of the
+    // second time, and each standard one adds its entries to the size once. Only arrays and the standard list,
+    // dictionary and set types are read, so no caller code runs here. Another type is measured where decode reads it,
+    // and the copy of it notes what it holds.
+    private void LookThrough()
+    {
+        if (_returned is not { Count: > 0 })
+            return;
+
+        _met ??= new ConditionalWeakTable<object, object>();
+        var pending = new Stack<object>();
+        foreach (var (returned, at) in _returned)
+        {
+            pending.Push(returned);
+            while (pending.Count > 0)
+            {
+                var container = pending.Pop();
+                if (_met.TryGetValue(container, out _))
+                {
+                    _from = Math.Min(_from, at);
+                    continue;
+                }
+
+                _met.Add(container, Marked);
+                if (!IsStandardCollection(container))
+                    continue;
+
+                foreach (var item in container is IDictionary map ? map.Values : (IEnumerable)container)
+                {
+                    Entries++;
+                    if (item is IDictionary || Utils.IsListLike(item))
+                        pending.Push(item!);
+                }
+            }
+        }
+
+        _returned.Clear();
+    }
+
+    /// <summary>
+    ///     Combines the values of a repeated key like <see cref="Utils.CombineWithLimit" />, counting what that copies.
+    /// </summary>
+    /// <remarks>
+    ///     A list that combining built is extended in place, as nothing else holds it, so only the new entries are
+    ///     copied and counted. The result is the same either way.
+    /// </remarks>
+    public object CombineRepeated(object? existing, object? value, DecodeOptions options)
+    {
+        if (existing is List<object?> list && IsCombined(list))
+        {
+            var had = list.Count;
+            var appended = Utils.AppendWithLimit(list, Measured(value), options);
+            // A list that became a map is copied as a whole.
+            Spend(ReferenceEquals(appended, list) ? list.Count - had : SizeOf(appended));
+            return appended;
+        }
+
+        // Only a map grows in place here, and then only the value is read.
+        var count = existing is Dictionary<object, object?> map ? map.Count : 0;
+        var combined = Utils.CombineWithLimit(Measured(existing), Measured(value), options);
+        Spend(ReferenceEquals(combined, existing) ? SizeOf(combined) - count : SizeOf(combined));
+        if (combined is List<object?>)
+            Combined(combined);
+        return combined;
+    }
+
+    // What combining spreads, with the size of one that is not looked through taken as it is read.
+    private object? Measured(object? value)
+    {
+        var spread = Utils.AsSpreadable(value);
+        if (value is null || spread is not IEnumerable<object?> items || IsStandardCollection(value))
+            return spread;
+
+        // A typed list has been copied to be spread.
+        if (!ReferenceEquals(spread, value))
+            SizeRead(value, SizeOf(spread));
+        else if (value is ICollection<object?> collection)
+            SizeRead(value, collection.Count);
+        else
+            return MeasuredAsRead(value, items);
+
+        return spread;
+    }
+
+    private IEnumerable<object?> MeasuredAsRead(object source, IEnumerable<object?> items)
+    {
+        var entries = 0L;
+        foreach (var item in items)
+        {
+            entries++;
+            yield return item;
+        }
+
+        SizeRead(source, entries);
+    }
+
+    /// <summary>The number of entries of a list, map or set, or 0 if it does not say.</summary>
+    internal static long SizeOf(object? container) =>
+        container switch
+        {
+            ICollection collection => collection.Count,
+            ICollection<object?> set => set.Count,
+            _ => 0
+        };
+
+    /// <summary>Whether <paramref name="value" /> can be read without running caller code.</summary>
+    internal static bool IsStandardCollection(object value)
+    {
+        if (value is Array)
+            return true;
+
+        var type = value.GetType();
+        if (!type.IsGenericType)
+            return false;
+
+        var definition = type.GetGenericTypeDefinition();
+        return definition == typeof(List<>) || definition == typeof(Dictionary<,>) || definition == typeof(HashSet<>);
+    }
+}
