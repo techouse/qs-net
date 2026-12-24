@@ -150,8 +150,17 @@ jobs:
             exit 1
           fi
 
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # A hyphen marks a pre-release only before the build metadata (2.0.0+build-1 is a release).
+          IS_PRERELEASE=false
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            IS_PRERELEASE=true
+          fi
+
+          {
+            echo "TAG=$TAG"
+            echo "VERSION=$VERSION"
+            echo "IS_PRERELEASE=$IS_PRERELEASE"
+          } >> "$GITHUB_ENV"
       - name: Download package artifact
         uses: actions/download-artifact@v8
         with:
@@ -196,7 +205,7 @@ jobs:
           name: ${{ env.VERSION }}
           tag_name: ${{ env.TAG }}
           body_path: ${{ env.CHANGELOG_PATH }}
-          prerelease: ${{ contains(env.VERSION, '-') }}
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           files: |
             ./artifacts/QsNet.${{ env.VERSION }}.nupkg
             ./artifacts/QsNet.${{ env.VERSION }}.snupkg
