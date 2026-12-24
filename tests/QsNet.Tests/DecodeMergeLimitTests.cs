@@ -1106,6 +1106,18 @@ public class DecodeMergeLimitTests
     }
 
     [Fact]
+    public void ShouldAddNothingForAKeptSequenceThatDoesNotKnowItsLength()
+    {
+        var numbers = Enumerable.Range(0, 3).Select(i => i);
+        var budget = new MergeBudget();
+
+        var copy = new InputCopier(decoderResults: true, budget: budget).Copy(numbers);
+
+        copy.Should().BeSameAs(numbers);
+        budget.Entries.Should().Be(0);
+    }
+
+    [Fact]
     public void ShouldAllowForPartsWithoutAnEqualsSignWhileTheQueryIsRead()
     {
         var result = Qs.Decode(
