@@ -1422,4 +1422,54 @@ public class DecodeMergeLimitTests
 
         act.Should().NotThrow();
     }
+
+    // Each value is a new collection of another type, and each holds the one map of the decoder.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(20)]
+    [InlineData(10_000_000)]
+    public void ShouldNoticeOneMapInsideANewCollectionForEachValue(int listLimit)
+    {
+        var map = new Dictionary<string, object?> { ["k"] = "v" };
+        Func<object>[] wraps =
+        [
+            () => new Collection<object?> { map },
+            () => ImmutableList.Create<object?>(map),
+            () => ImmutableHashSet.Create<object?>(map),
+            () => new object?[] { map }.Select(item => item)
+        ];
+
+        foreach (var wrap in wraps)
+        {
+            var options = new DecodeOptions
+            {
+                ListLimit = listLimit,
+                DecoderWithKind = (s, _, kind) => kind == DecodeKind.Value && s == "S" ? wrap() : s
+            };
+
+            var act = () => Qs.Decode(Query(30, _ => "a=S") + "&" + Query(30, _ => "[a]=S"), options);
+
+            act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+        }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(20)]
+    [InlineData(10_000_000)]
+    public void ShouldNoticeOneMapThatACommaValueHoldsOften(int listLimit)
+    {
+        var maps = Enumerable.Repeat<object?>(new Dictionary<string, object?> { ["k"] = "v" }, 30).ToList();
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = listLimit,
+            DecoderWithKind = (s, _, kind) =>
+                kind == DecodeKind.Value && s == "S" ? new Collection<object?>(maps) : s
+        };
+
+        var act = () => Qs.Decode("a=S&[a]=S", options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
 }
