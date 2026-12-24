@@ -203,7 +203,10 @@ internal static class Decoder
             var isBracketArrayKey = pos != -1 && rawKey.EndsWith("[]", StringComparison.Ordinal);
             var hadExisting = obj.TryGetValue(key, out var existingVal);
             if (pos == -1)
+            {
                 value = options.StrictNullHandling ? null : "";
+                budget?.Entries += 1;
+            }
             else
             {
                 // Only a list being combined into counts; Last/First do not grow it.
@@ -346,6 +349,8 @@ internal static class Decoder
         ref bool decodedContainer
     )
     {
+        // Every value of the query is part of the size of the input, whatever it is decoded to.
+        budget?.Entries += 1;
         var decoded = options.DecodeValue(token, charset);
         if (decoded is IDictionary || Utils.IsListLike(decoded))
         {

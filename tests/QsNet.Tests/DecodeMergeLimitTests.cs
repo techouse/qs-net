@@ -967,4 +967,19 @@ public class DecodeMergeLimitTests
 
         Decoding(query, Decoding(() => Array.Empty<object?>(), listLimit: 900)).Should().NotThrow();
     }
+
+    [Theory]
+    [InlineData("comma")]
+    [InlineData("repeated")]
+    [InlineData("without a value")]
+    public void ShouldCountTheValuesOfAQueryAsPartOfTheSize(string shape)
+    {
+        var comma = shape == "comma";
+        var values = comma
+            ? "a=" + string.Join(",", Items(110_000))
+            : Query(110_000, _ => shape == "repeated" ? "a=v" : "a");
+        var options = Decoding(() => Array.Empty<object?>(), comma: comma).CopyWith(parameterLimit: int.MaxValue);
+
+        Decoding("x=L&y=L&" + values, options).Should().NotThrow();
+    }
 }
