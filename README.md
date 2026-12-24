@@ -331,10 +331,12 @@ cycles are kept within the copy.
 
 When the input holds one list, map or set in several places, whether in such an
 argument or because a custom decoder returns the same instance for several
-values, decoding stops with `InvalidOperationException` when merging repeated
-references to one container visits too many entries (more than 100,000, or ten
-times the size of the input if that is more, where each container counts once in
-that size however often it is used), whatever `ThrowOnLimitExceeded` is set to.
+values, `Decode` counts all entries it visits while merging, and throws
+`InvalidOperationException` past 100,000, or past ten times the size of the input
+if that is more (each container counts once in that size, however often it is
+used), whatever `ThrowOnLimitExceeded` is set to. This does not apply when every
+container, and every container inside it, is a new object. `Array.Empty<T>()`
+always returns the same one.
 
 ### Depth (default: 5)
 

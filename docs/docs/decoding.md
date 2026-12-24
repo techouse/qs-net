@@ -77,11 +77,11 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
 - Structured input (`IDictionary` or key/value pairs) is copied before merging, so the caller's dictionaries and lists
   are never modified, and merging cyclic values terminates (Decision D6).
 - One list, map or set can be in several places of the input: a custom decoder may return the same instance for
-  several values, and structured input may refer to one more than once. Decoding then stops with
-  `InvalidOperationException` when merging repeated references to one container visits too many entries: more than
-  100,000, or ten times the size of the input if that is more. It throws whatever `ThrowOnLimitExceeded` is set to,
-  as there is no shorter result to return. Input that holds every container once, such as when a custom decoder
-  returns a new instance for each value, and any query string without a custom decoder, is not affected.
+  several values, and structured input may refer to one more than once. Decoding then counts all entries it visits
+  while merging, and stops with `InvalidOperationException` past 100,000, or past ten times the size of the input if
+  that is more. It throws whatever `ThrowOnLimitExceeded` is set to, as there is no shorter result to return. A query
+  string without a custom decoder is not affected, and neither is input whose every container, and every container
+  inside it, is a new object. `Array.Empty<T>()` always returns the same one.
   - Counted are the entries each merge walks, the entries of each list or map that merging copies or scans, and what
     is copied or appended while a repeated key is combined, `a` is folded with `a[]`, or a comma group past the list
     limit is turned into a map. A value that joins a list as one element, such as a map or a `byte[]`, counts as one

@@ -28,15 +28,16 @@ public static class Qs
     /// <returns>The decoded Dictionary&lt;string, object?&gt;.</returns>
     /// <exception cref="ArgumentException">If the input is not a string, dictionary, or key-value sequence</exception>
     /// <exception cref="InvalidOperationException">
-    ///     If limits are exceeded and ThrowOnLimitExceeded is true, or, whatever ThrowOnLimitExceeded says, if
-    ///     merging repeated references to one container visits too many entries.
+    ///     If limits are exceeded and ThrowOnLimitExceeded is true, or, whatever ThrowOnLimitExceeded says, if the
+    ///     input holds one container in several places and merging visits too many entries.
     /// </exception>
     /// <remarks>
     ///     A custom decoder can return one list, map or set for several values, and object input can hold one in
     ///     several places. For such input, decode counts the entries it reads, copies or scans while it combines
     ///     repeated keys and merges values, and stops past 100,000, or ten times the size of the input if that is more.
     ///     The size is the length of the top-level keys, plus the entries of each container the caller or the decoder
-    ///     gave, counted once, plus the items that comma values of object or pair input split into.
+    ///     gave, counted once, plus each value of a query string, or the items that comma values of object or pair
+    ///     input split into.
     /// </remarks>
     public static Dictionary<string, object?> Decode(object? input, DecodeOptions? options = null)
     {
