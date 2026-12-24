@@ -275,6 +275,26 @@ public class EncodeGenericDictionaryTests
     }
 
     [Theory]
+    [InlineData("entries")]
+    [InlineData("values")]
+    public void Encode_ReadsTheEntriesOfADictionaryWhoseOtherEnumeratorGivesSomethingElse(string other)
+    {
+        var options = new EncodeOptions { Encode = false };
+        var map = new OtherEnumerator(other);
+
+        Qs.Encode(map, options).Should().Be("x=1&y=2");
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = map }, options).Should().Be("a[x]=1&a[y]=2");
+    }
+
+    [Fact]
+    public void Encode_PassesOnWhatTheEnumeratorOfADictionaryThrows()
+    {
+        var act = () => Qs.Encode(new Dictionary<string, object?> { ["a"] = new OtherEnumerator("throws") });
+
+        act.Should().Throw<NotSupportedException>().WithMessage("own");
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
@@ -381,6 +401,24 @@ public class EncodeGenericDictionaryTests
 
         IEnumerator<KeyValuePair<string, int>> IEnumerable<KeyValuePair<string, int>>.GetEnumerator() =>
             new List<KeyValuePair<string, int>> { new("k", 1) }.GetEnumerator();
+    }
+
+    // The enumerator without a type gives DictionaryEntry items or the values, unlike the one with a type.
+    private sealed class OtherEnumerator(string other) : IReadOnlyDictionary<string, int>
+    {
+        private readonly Dictionary<string, int> _map = new() { ["x"] = 1, ["y"] = 2 };
+        public int this[string key] => _map[key];
+        public IEnumerable<string> Keys => _map.Keys;
+        public IEnumerable<int> Values => _map.Values;
+        public int Count => _map.Count;
+        public bool ContainsKey(string key) => _map.ContainsKey(key);
+        public bool TryGetValue(string key, out int value) => _map.TryGetValue(key, out value);
+
+        public IEnumerator<KeyValuePair<string, int>> GetEnumerator() =>
+            other == "throws" ? throw new NotSupportedException("own") : _map.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() =>
+            other == "entries" ? ((IDictionary)_map).GetEnumerator() : _map.Values.GetEnumerator();
     }
 
     // Not a list, but what it enumerates are not its entries.

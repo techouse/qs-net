@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 
 namespace QsNet.Internal;
 
@@ -21,19 +22,27 @@ namespace QsNet.Internal;
 internal sealed class GenericDictionary
 {
     private static readonly ConditionalWeakTable<Type, GenericDictionary> Types = new();
-    private static readonly GenericDictionary Other = new(false, false, null, null);
+    private static readonly GenericDictionary Other = new(false, false, null, null, null);
 
     private readonly bool _isDictionary;
     private readonly bool _stringKeys;
 
-    // Both null for entries of a string and an object, which are read without reflection.
+    // All null for entries of a string and an object, which are read without reflection.
+    private readonly MethodInfo? _entries;
     private readonly PropertyInfo? _key;
     private readonly PropertyInfo? _value;
 
-    private GenericDictionary(bool isDictionary, bool stringKeys, PropertyInfo? key, PropertyInfo? value)
+    private GenericDictionary(
+        bool isDictionary,
+        bool stringKeys,
+        MethodInfo? entries,
+        PropertyInfo? key,
+        PropertyInfo? value
+    )
     {
         _isDictionary = isDictionary;
         _stringKeys = stringKeys;
+        _entries = entries;
         _key = key;
         _value = value;
     }
@@ -82,14 +91,32 @@ internal sealed class GenericDictionary
         IDictionary copy = _stringKeys
             ? new Dictionary<string, object?>()
             : new Dictionary<object, object?>();
-        foreach (var entry in (IEnumerable)value)
-        {
-            var key = _key.GetValue(entry);
-            if (key is not null)
-                copy[key] = _value!.GetValue(entry);
-        }
+        var entries = EnumeratorOf(value);
+        using (entries as IDisposable)
+            while (entries.MoveNext())
+            {
+                var entry = entries.Current;
+                var key = _key.GetValue(entry);
+                if (key is not null)
+                    copy[key] = _value!.GetValue(entry);
+            }
 
         return copy;
+    }
+
+    // The entries come from the generic interface, as the other enumerator of a type may give something else, such as
+    // a DictionaryEntry or the values alone.
+    private IEnumerator EnumeratorOf(object value)
+    {
+        try
+        {
+            return (IEnumerator)_entries!.Invoke(value, null)!;
+        }
+        catch (TargetInvocationException e) when (e.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+            throw;
+        }
     }
 
     private static GenericDictionary Classify(Type type)
@@ -125,6 +152,7 @@ internal sealed class GenericDictionary
             return Other;
 
         Type? entryType = null;
+        MethodInfo? entries = null;
         foreach (var candidate in interfaces)
         {
             if (!candidate.IsGenericType)
@@ -139,19 +167,23 @@ internal sealed class GenericDictionary
             // A list of its own entries is the dictionary seen by position; any other list is a list. Entries of other
             // types are read by enumerating the value, which must then give nothing else.
             if (IsEntry(item, chosen))
+            {
                 entryType = item;
+                if (!isList)
+                    entries = candidate.GetMethod("GetEnumerator");
+            }
             else if (isList || chosenRank < 3)
                 return Other;
         }
 
         if (chosenRank == 3)
-            return new GenericDictionary(true, true, null, null);
+            return new GenericDictionary(true, true, null, null, null);
 
         var key = entryType?.GetProperty("Key");
         var value = entryType?.GetProperty("Value");
-        return key is null || value is null
+        return entries is null || key is null || value is null
             ? Other
-            : new GenericDictionary(true, chosen[0] == typeof(string), key, value);
+            : new GenericDictionary(true, chosen[0] == typeof(string), entries, key, value);
     }
 
     private static bool IsEntry(Type item, Type[] arguments)
