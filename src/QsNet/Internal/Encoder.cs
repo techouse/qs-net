@@ -176,6 +176,15 @@ internal static class Encoder
                         if (frame.Filter is FunctionFilter ff)
                             obj = ff.Function(GetPathText(), obj);
 
+                        // A dictionary with only generic interfaces is written as an ordinary copy of itself, and
+                        // cycles are tracked by the value the copy was made from.
+                        object? copied = null;
+                        if (GenericDictionary.Of(obj) is { } generic)
+                        {
+                            copied = obj;
+                            obj = generic.Copy(obj!);
+                        }
+
                         if (obj is DateTime dt)
                             obj = frame.SerializeDate is null ? dt.ToString("o") : frame.SerializeDate(dt);
                         else if (
@@ -220,11 +229,12 @@ internal static class Encoder
                         if (obj is IDictionary || IsSequence(obj))
                         {
                             // Active-path tracking keeps cycle checks O(1) regardless of nesting depth.
-                            if (!frame.SideChannel.Enter(obj!))
+                            var tracked = copied ?? obj!;
+                            if (!frame.SideChannel.Enter(tracked))
                                 throw new InvalidOperationException("Cyclic object value");
 
                             frame.IsCycleTracked = true;
-                            frame.CycleKey = obj;
+                            frame.CycleKey = tracked;
                         }
 
                         if (!frame.Undefined && obj is null)
@@ -318,7 +328,7 @@ internal static class Encoder
                                     strings.Add(
                                         el is byte[] bytes
                                             ? BytesToString(bytes, frame.Charset)
-                                            : Utils.ToJsString(el)
+                                            : Utils.ToJsString(el, frame.Charset)
                                     );
 
                             if (strings.Count != 0)
@@ -409,9 +419,10 @@ internal static class Encoder
                         object? value = null;
                         var valueUndefined = true;
 
-                        if (key is IDictionary kmap && kmap.Contains("value") && kmap["value"] is not Undefined)
+                        var wrapper = key as IDictionary ?? GenericDictionary.Of(key)?.Copy(key);
+                        if (wrapper is not null && wrapper.Contains("value") && wrapper["value"] is not Undefined)
                         {
-                            value = kmap["value"];
+                            value = wrapper["value"];
                             valueUndefined = false;
                         }
                         else
@@ -962,7 +973,8 @@ internal static class Encoder
         if (DynamicInterfaceCastableType is not null && DynamicInterfaceCastableType.IsAssignableFrom(type))
             return false;
 
-        return !typeof(IEnumerable).IsAssignableFrom(type) || typeof(IDictionary).IsAssignableFrom(type);
+        return !typeof(IEnumerable).IsAssignableFrom(type) || typeof(IDictionary).IsAssignableFrom(type)
+                                                           || GenericDictionary.Of(type) is not null;
     }
 
     // Trusted concrete sequences whose exact element type is already excluded by MayHoldDates.
@@ -1172,7 +1184,7 @@ internal static class Encoder
     ///     <see langword="true" /> for enumerable non-string, non-dictionary, non-byte-array values.
     /// </returns>
     private static bool IsSequence(object? value) =>
-        value is IEnumerable and not string and not IDictionary and not byte[];
+        value is IEnumerable and not string and not IDictionary and not byte[] && GenericDictionary.Of(value) is null;
 
     /// <summary>
     ///     Converts an object key into a non-null string representation.

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Collections;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using QsNet.Models;
 
 namespace QsNet.Internal;
@@ -382,15 +383,19 @@ internal static partial class Utils
     ///     empty string (as join elements), booleans are lower-case, maps become <c>[object Object]</c>, and
     ///     sequences are joined with commas (a sequence that contains itself contributes an empty string).
     /// </summary>
-    internal static string ToJsString(object? value)
+    /// <remarks>
+    ///     The encoder passes its charset, and a dictionary with only generic interfaces then reads as a map.
+    ///     Decoding passes none.
+    /// </remarks>
+    internal static string ToJsString(object? value, Encoding? charset = null)
     {
-        if (!TryGetJoinable(value, out var root))
-            return ScalarToJsString(value);
+        if (!TryGetJoinable(value, charset, out var root))
+            return ScalarToJsString(value, charset);
 
         // Join nested sequences with an explicit stack, so deep nesting cannot overflow the call stack. The
         // sequences being joined form the active path: a back-edge to one of them contributes an empty string,
         // while a sequence shared by siblings is joined in full each time.
-        var sb = new System.Text.StringBuilder();
+        var sb = new StringBuilder();
         var active = new HashSet<object>(ReferenceEqualityComparer.Instance) { root };
         var stack = new Stack<JoinFrame>();
         stack.Push(new JoinFrame(root));
@@ -412,8 +417,8 @@ internal static partial class Utils
                 frame.Started = true;
 
                 var item = frame.Items.Current;
-                if (!TryGetJoinable(item, out var nested))
-                    sb.Append(ScalarToJsString(item));
+                if (!TryGetJoinable(item, charset, out var nested))
+                    sb.Append(ScalarToJsString(item, charset));
                 else if (active.Add(nested))
                     stack.Push(new JoinFrame(nested));
             }
@@ -428,9 +433,10 @@ internal static partial class Utils
         return sb.ToString();
     }
 
-    private static bool TryGetJoinable(object? value, out IEnumerable sequence)
+    private static bool TryGetJoinable(object? value, Encoding? charset, out IEnumerable sequence)
     {
-        if (value is IEnumerable enumerable and not (string or IDictionary or byte[]))
+        if (value is IEnumerable enumerable and not (string or IDictionary or byte[])
+            && (charset is null || GenericDictionary.Of(value) is null))
         {
             sequence = enumerable;
             return true;
@@ -440,7 +446,7 @@ internal static partial class Utils
         return false;
     }
 
-    private static string ScalarToJsString(object? value) =>
+    private static string ScalarToJsString(object? value, Encoding? charset) =>
         value switch
         {
             null or Undefined => string.Empty,
@@ -449,6 +455,7 @@ internal static partial class Utils
             double d => JsNumber.Format(d),
             float f => JsNumber.Format(f),
             IDictionary => "[object Object]",
+            _ when charset is not null && GenericDictionary.Of(value) is not null => "[object Object]",
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             _ => value.ToString() ?? string.Empty
         };

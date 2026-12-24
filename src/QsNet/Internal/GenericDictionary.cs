@@ -1,0 +1,166 @@
+#if NETSTANDARD2_0
+using System;
+using System.Collections.Generic;
+#endif
+using System.Collections;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+namespace QsNet.Internal;
+
+/// <summary>
+///     A dictionary that has only generic interfaces, such as <c>ExpandoObject</c> or <c>JsonObject</c>. The encoder
+///     copies it into an ordinary dictionary and writes that.
+/// </summary>
+/// <remarks>
+///     A type that is also a list stays one: it implements <see cref="IList" />, or a generic list of something other
+///     than its own entries. So does one that also enumerates something else, unless its entries are pairs of a
+///     string and an object, which are read by their own interface. A type is told apart by its metadata, found once,
+///     so no code of the value runs.
+/// </remarks>
+internal sealed class GenericDictionary
+{
+    private static readonly ConditionalWeakTable<Type, GenericDictionary> Types = new();
+    private static readonly GenericDictionary Other = new(false, false, null, null);
+
+    private readonly bool _isDictionary;
+    private readonly bool _stringKeys;
+
+    // Both null for entries of a string and an object, which are read without reflection.
+    private readonly PropertyInfo? _key;
+    private readonly PropertyInfo? _value;
+
+    private GenericDictionary(bool isDictionary, bool stringKeys, PropertyInfo? key, PropertyInfo? value)
+    {
+        _isDictionary = isDictionary;
+        _stringKeys = stringKeys;
+        _key = key;
+        _value = value;
+    }
+
+    /// <summary>
+    ///     Returns how to copy <paramref name="value" />, or <see langword="null" /> when it is no such dictionary.
+    /// </summary>
+    public static GenericDictionary? Of(object? value)
+    {
+        if (value is null or string)
+            return null;
+
+        // The commonest values need no look-up.
+        var type = value.GetType();
+        if (type.IsPrimitive || type.IsArray || type == typeof(List<object?>)
+            || type == typeof(Dictionary<string, object?>))
+            return null;
+
+        return Of(type);
+    }
+
+    /// <summary>
+    ///     Returns how to copy a value of <paramref name="type" />, or <see langword="null" /> when the type is no such
+    ///     dictionary.
+    /// </summary>
+    public static GenericDictionary? Of(Type type)
+    {
+        var found = Types.GetValue(type, Classify);
+        return found._isDictionary ? found : null;
+    }
+
+    /// <summary>
+    ///     Copies a value into an ordinary dictionary, in its own enumeration order: one with string keys when its keys
+    ///     are strings, otherwise one with object keys.
+    /// </summary>
+    public IDictionary Copy(object value)
+    {
+        if (_key is null)
+        {
+            var pairs = new Dictionary<string, object?>();
+            foreach (var pair in (IEnumerable<KeyValuePair<string, object?>>)value)
+                if (pair.Key is not null)
+                    pairs[pair.Key] = pair.Value;
+            return pairs;
+        }
+
+        IDictionary copy = _stringKeys
+            ? new Dictionary<string, object?>()
+            : new Dictionary<object, object?>();
+        foreach (var entry in (IEnumerable)value)
+        {
+            var key = _key.GetValue(entry);
+            if (key is not null)
+                copy[key] = _value!.GetValue(entry);
+        }
+
+        return copy;
+    }
+
+    private static GenericDictionary Classify(Type type)
+    {
+        if (!typeof(IEnumerable).IsAssignableFrom(type) || typeof(IDictionary).IsAssignableFrom(type)
+                                                        || typeof(IList).IsAssignableFrom(type))
+            return Other;
+
+        // With more than one dictionary interface, entries of a string and an object come first, then a mutable one.
+        var interfaces = type.GetInterfaces();
+        Type[]? chosen = null;
+        var chosenRank = 0;
+        foreach (var candidate in interfaces)
+        {
+            if (!candidate.IsGenericType)
+                continue;
+
+            var definition = candidate.GetGenericTypeDefinition();
+            var mutable = definition == typeof(IDictionary<,>);
+            if (!mutable && definition != typeof(IReadOnlyDictionary<,>))
+                continue;
+
+            var arguments = candidate.GetGenericArguments();
+            var rank = arguments[0] == typeof(string) && arguments[1] == typeof(object) ? 3 : mutable ? 2 : 1;
+            if (rank <= chosenRank)
+                continue;
+
+            chosen = arguments;
+            chosenRank = rank;
+        }
+
+        if (chosen is null)
+            return Other;
+
+        Type? entryType = null;
+        foreach (var candidate in interfaces)
+        {
+            if (!candidate.IsGenericType)
+                continue;
+
+            var definition = candidate.GetGenericTypeDefinition();
+            var isList = definition == typeof(IList<>) || definition == typeof(IReadOnlyList<>);
+            if (!isList && definition != typeof(IEnumerable<>))
+                continue;
+
+            var item = candidate.GetGenericArguments()[0];
+            // A list of its own entries is the dictionary seen by position; any other list is a list. Entries of other
+            // types are read by enumerating the value, which must then give nothing else.
+            if (IsEntry(item, chosen))
+                entryType = item;
+            else if (isList || chosenRank < 3)
+                return Other;
+        }
+
+        if (chosenRank == 3)
+            return new GenericDictionary(true, true, null, null);
+
+        var key = entryType?.GetProperty("Key");
+        var value = entryType?.GetProperty("Value");
+        return key is null || value is null
+            ? Other
+            : new GenericDictionary(true, chosen[0] == typeof(string), key, value);
+    }
+
+    private static bool IsEntry(Type item, Type[] arguments)
+    {
+        if (!item.IsGenericType || item.GetGenericTypeDefinition() != typeof(KeyValuePair<,>))
+            return false;
+
+        var parts = item.GetGenericArguments();
+        return parts[0] == arguments[0] && parts[1] == arguments[1];
+    }
+}

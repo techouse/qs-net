@@ -378,6 +378,8 @@ public static class Qs
             Dictionary<string, object?> dict => dict,
             IDictionary<string, object?> genericDict => new Dictionary<string, object?>(genericDict),
             IDictionary map => Utils.ConvertDictionaryToStringKeyed(map),
+            _ when GenericDictionary.Of(data) is { } generic =>
+                Utils.ConvertDictionaryToStringKeyed(generic.Copy(data)),
             IEnumerable en and not string => CreateIndexDictionary(en),
             _ => []
         };
@@ -397,6 +399,8 @@ public static class Qs
                     {
                         IDictionary<string, object?> genericFiltered => new Dictionary<string, object?>(genericFiltered),
                         IDictionary m => Utils.ConvertDictionaryToStringKeyed(m),
+                        _ when GenericDictionary.Of(filtered) is { } generic =>
+                            Utils.ConvertDictionaryToStringKeyed(generic.Copy(filtered!)),
                         _ => obj
                     };
                 }

@@ -170,7 +170,7 @@ internal static partial class Utils
         {
             bool boolean => boolean ? "true" : "false",
             byte[] bytes => encoding.GetString(bytes),
-            _ => ToJsString(value)
+            _ => ToJsString(value, encoding)
         };
 
         if (string.IsNullOrEmpty(str))
