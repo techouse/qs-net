@@ -128,6 +128,9 @@ internal sealed class InputCopier(
         _copies[value] = copy;
         _created.Add(copy);
         _owned.Add(copy);
+        // The copy replaces a list that combining built, which only one key holds.
+        if (budget?.IsCombined(value) == true)
+            budget.Combined(copy);
         _pending.Enqueue((value, copy));
         return copy;
     }

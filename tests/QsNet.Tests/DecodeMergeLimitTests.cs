@@ -875,4 +875,129 @@ public class DecodeMergeLimitTests
 
         budget.Shared.Should().BeTrue();
     }
+
+    // A value that is not spread is one entry of the list or map it joins, however much it holds.
+    [Theory]
+    [InlineData("a=S", 20)]
+    [InlineData("a=S", int.MaxValue)]
+    [InlineData("a[]=S", int.MaxValue)]
+    public void ShouldCountAMapThatJoinsAListAsOneEntry(string pair, int listLimit)
+    {
+        var map = Enumerable.Range(0, 1000).ToDictionary(i => $"k{i}", _ => (object?)"v");
+        foreach (var before in new[] { "", "a=1&", "a[]=1&" })
+        {
+            Action act = () => Qs.Decode(before + Query(150, _ => pair), Returning(map, listLimit: listLimit));
+            act.Should().NotThrow();
+        }
+    }
+
+    [Fact]
+    public void ShouldCountByteArraysAndSetsOfNumbersThatJoinAListAsOneEntry()
+    {
+        var shared = new List<object?> { "v" };
+        var numbers = new SortedSet<int>(Enumerable.Range(0, 10_000));
+        var pairs = new List<KeyValuePair<string?, object?>> { new("x", shared), new("y", shared) };
+        for (var i = 0; i < 12; i++)
+            pairs.Add(new KeyValuePair<string?, object?>("file", new byte[10_000]));
+
+        Action bytes = () => Qs.Decode(pairs);
+        bytes.Should().NotThrow();
+        Action sets = () => Qs.Decode(Query(12, _ => "a=S"), Returning(numbers));
+        sets.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldNotCountACombinedListAgainForABracketSegment()
+    {
+        Action act = () => Qs.Decode(Query(50, _ => "a[]y=S"), Returning(Items(1000), listLimit: int.MaxValue));
+        act.Should().NotThrow();
+    }
+
+    [Theory]
+    [InlineData("a=S", "")]
+    [InlineData("a=S", "&a[]=1")]
+    public void ShouldCountACommaGroupThatJoinsAnotherOnce(string repeated, string after)
+    {
+        Action act = () => Qs.Decode(Query(95, _ => repeated) + after, Returning(Items(1000), comma: true));
+        act.Should().NotThrow();
+        act = () => Qs.Decode(Query(102, _ => repeated) + after, Returning(Items(1000), comma: true));
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldAllowForKeysThatHoldAnEqualsSignWhileTheQueryIsRead()
+    {
+        var name = $"[={new string('k', 200)}]";
+        var result = Qs.Decode(Query(101, i => $"p{i}{name}=S&p{i}{name}=x"), Returning(Items(1000)));
+        result.Should().HaveCount(101);
+    }
+
+    [Theory]
+    [InlineData(false)] // a list the decoder can count at once
+    [InlineData(true)] // a list it copies to read
+    public void ShouldCheckTheListLimitOfACommaGroupThatIsDropped(bool custom)
+    {
+        object group = custom ? new CustomList(Items(3)) : Items(3);
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 2,
+            ThrowOnLimitExceeded = true,
+            Duplicates = Duplicates.First,
+            DecoderWithKind = (s, _, kind) => kind == DecodeKind.Value && s == "S" ? group : s
+        };
+
+        Action act = () => Qs.Decode("a=1&a=S", options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("List limit exceeded.*");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldTurnACommaGroupThatReplacesAValueIntoAMap(bool custom)
+    {
+        object group = custom ? new CustomList(Items(3)) : Items(3);
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 2,
+            Duplicates = Duplicates.Last,
+            DecoderWithKind = (s, _, kind) => kind == DecodeKind.Value && s == "S" ? group : s
+        };
+
+        var result = Qs.Decode("a=1&a=S", options);
+
+        result["a"].Should().BeAssignableTo<System.Collections.IDictionary>();
+    }
+
+    // The list limit of 20 turns a comma group of 1,000 into a map, unless it only joins one.
+    [Fact]
+    public void ShouldCountACustomCommaGroupThatJoinsAnotherOnce()
+    {
+        var options = Returning(new CustomList(Items(1000)), comma: true);
+
+        Action act = () => Qs.Decode(Query(95, _ => "a=S"), options);
+
+        act.Should().NotThrow();
+    }
+
+    // Each lower index adds one value to a sparse list past the list limit, and only that value counts.
+    [Theory]
+    [InlineData(450)]
+    [InlineData(1000)]
+    public void ShouldCountAValueThatASparseListTakesAsOne(int listLimit)
+    {
+        var shared = new Dictionary<string, object?>();
+        var input = new Dictionary<string, object?> { ["m"] = shared, ["n"] = shared, ["a[999]"] = "x", ["a"] = "y" };
+        for (var i = 0; i < 990; i++)
+            input[$"a[{i}]"] = "v";
+        var query = "a[999]=x&a=y&" + Query(990, i => $"a[{i}]=v") + "&m=S&n=S";
+
+        Action map = () => Qs.Decode(input, new DecodeOptions { ListLimit = listLimit });
+        Action text = () => Qs.Decode(query, Returning(Items(1), listLimit: listLimit));
+
+        map.Should().NotThrow();
+        text.Should().NotThrow();
+    }
 }

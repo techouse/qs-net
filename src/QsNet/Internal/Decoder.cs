@@ -136,14 +136,6 @@ internal static class Decoder
         var limit = options.ParameterLimit == int.MaxValue ? (int?)null : options.ParameterLimit;
         var parts = CollectNonEmptyParts(cleanStr, options.Delimiter);
 
-        // Until the keys are known, the merge limit allows for the longest those of the parts to be read can be.
-        if (budget is not null)
-            for (var i = 0; i < parts.Count && !(i >= limit); i++)
-            {
-                var keyLength = parts[i].IndexOf('=');
-                budget.KeyLength += keyLength < 0 ? parts[i].Length : keyLength;
-            }
-
         // Only a literal `]=` still ends the key after the first `=`; splitting the raw string is deferred to the
         // rare part that needs it, like qs `hasLiteralBracketEquals`.
         List<string>? rawParts = null;
@@ -172,6 +164,14 @@ internal static class Decoder
                 ? equalsPos
                 : bracketEqualsPos + 1;
         }
+
+        // Until the keys are known, the merge limit allows for the length of those of the parts to be read.
+        if (budget is not null)
+            for (var i = 0; i < parts.Count && !(i >= limit); i++)
+            {
+                var keyLength = SplitPosition(i);
+                budget.KeyLength += keyLength < 0 ? parts[i].Length : keyLength;
+            }
 
         var obj = new Dictionary<string, object?>(parts.Count);
         var skipIndex = -1; // Keep track of where the utf8 sentinel was found
@@ -327,11 +327,15 @@ internal static class Decoder
             // - Untrusted custom IList types (and wrappers around them) snapshot once into `lazySnapshots` at
             //   token time so they enforce strict/soft limits on real element count and are never double-enumerated.
             var countedBefore = budget?.Spent ?? 0;
+            // A value that joins an existing one, or is dropped for it, needs no map of its own: combining converts.
+            var needsNoMap = hadExisting
+                             && !options.ThrowOnLimitExceeded
+                             && (isBracketArrayKey || options.Duplicates != Duplicates.Last);
             if (options.Comma && value is IList longList and not byte[])
             {
                 if (IsTrustedCountCollection(longList))
                 {
-                    if (longList.Count > options.ListLimit)
+                    if (!needsNoMap && longList.Count > options.ListLimit)
                         value = OverflowCommaList(ToObjectList(longList), options, budget);
                 }
                 else
@@ -346,7 +350,7 @@ internal static class Decoder
                         budget?.Made(items);
                     }
 
-                    if (items.Count > options.ListLimit)
+                    if (!needsNoMap && items.Count > options.ListLimit)
                         value = OverflowCommaList(items, options, budget);
                 }
             }
@@ -672,7 +676,7 @@ internal static class Decoder
         if (own && left is List<object?> list && TryAppend(list, right, options.ListLimit))
         {
             // Appending in place counts the entries of the value, not those of the list it joins.
-            budget?.Spend(MergeBudget.SizeOf(right));
+            budget?.Spend(JoinedEntries(right));
             return list;
         }
 
@@ -681,9 +685,14 @@ internal static class Decoder
         var combined = Utils.CombineWithLimit(target, right, options);
         budget?.Combined(combined);
         // A map that grows in place reads the value; anything else is built from both.
-        budget?.Spend(MergeBudget.SizeOf(ReferenceEquals(combined, left) ? right : combined));
+        budget?.Spend(ReferenceEquals(combined, left) ? JoinedEntries(right) : MergeBudget.SizeOf(combined));
         return combined;
     }
+
+    // The entries a value adds to the list or map it joins: a list is spread, and anything else, such as a map or a
+    // byte[], is one entry however much it holds.
+    private static long JoinedEntries(object? value) =>
+        value is IEnumerable<object?> or IList and not byte[] || Utils.IsOverflow(value) ? MergeBudget.SizeOf(value) : 1;
 
     /// <summary>
     ///     Rebuilds paired plain and <c>[]</c> spellings in arrival order under whichever spelling appeared first
@@ -1209,8 +1218,7 @@ internal static class Decoder
     private static object? InterpretNumericEntitiesIn(object? value) =>
         Utils.IsFalsy(value)
             ? value
-            : Utils.InterpretNumericEntities(
-                value is byte[] bytes ? string.Join(",", bytes) : Utils.ToJsString(value));
+            : Utils.InterpretNumericEntities(value is byte[] bytes ? string.Join(",", bytes) : Utils.ToJsString(value));
 
     private static List<string> CollectNonEmptyEnumerableParts(IEnumerable<string> parts)
     {
