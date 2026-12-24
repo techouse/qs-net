@@ -1071,6 +1071,9 @@ These .NET-specific differences also predate v6.17.1 and are unchanged:
   "two" }` decodes to `{ "a": ["one", "two"] }`. Other `IDictionary` types are taken as structured input, keys
   unchanged, like a JavaScript object passed to Node `qs`.
 
+One behaviour follows a change in Node `qs` `main` (`0ca5fa89`) that is not in `6.17.2`: plain and `[]` values under
+one key keep their input order, so `a=1&a[]=2&a=3` is `1, 2, 3` where `6.17.2` returns `1, 3, 2`.
+
 A list a custom decoder returns for several keys is compacted once for all of them: when a sparse index is merged
 into it, every key sees the compacted list, where Node `qs` `6.17.2` compacted only the first place it reached and
 left the hole in the others.

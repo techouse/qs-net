@@ -71,8 +71,9 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
 - Comma-list limit behavior is deterministic:
   - `ThrowOnLimitExceeded = true` throws on overflow.
   - `ThrowOnLimitExceeded = false` preserves every value in a numeric-keyed overflow dictionary.
-- Behavior matches Node `qs` v6.17.2. Canonical list indices stop at `2^53 - 1`; larger numeric keys stay ordinary
-  string keys (Decision D9).
+- Behavior matches Node `qs` v6.17.2, with one later change from Node `qs` `main` (`0ca5fa89`): plain and `[]` values
+  under one key keep their input order, so `a=1&a[]=2&a=3` is `1, 2, 3` where `6.17.2` returns `1, 3, 2`.
+- Canonical list indices stop at `2^53 - 1`; larger numeric keys stay ordinary string keys (Decision D9).
 - Structured input (`IDictionary` or key/value pairs) is copied before merging, so the caller's dictionaries and lists
   are never modified, and merging cyclic values terminates (Decision D6).
 - One list, map or set can be in several places of the input: a custom decoder may return the same instance for
