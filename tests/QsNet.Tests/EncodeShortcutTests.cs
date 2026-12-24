@@ -34,6 +34,8 @@ public class EncodeShortcutTests
     {
         new List<object?> { "x", Day },
         new object?[] { "x", Day },
+        new List<object?> { Day, "x" },
+        new object?[] { Day, "x" },
         new List<object?> { "x", new List<object?> { Day } },
         new object?[] { "x", new[] { Day } },
         new Relabelled { "x" }
@@ -50,7 +52,7 @@ public class EncodeShortcutTests
     [MemberData(nameof(ListsHoldingADate))]
     public void ShouldSerializeADateTheListHolds(object list)
     {
-        Encode(list).Should().EndWith("date");
+        Encode(list).Should().Contain("date");
     }
 
     private static string Encode(object list) => Qs.Encode(new Dictionary<string, object?> { ["a"] = list }, Comma);

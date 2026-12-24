@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using FluentAssertions;
 using QsNet.Enums;
@@ -94,6 +95,29 @@ public class DecodeShortcutTests
     }
 
     [Fact]
+    public void ShouldTurnTheListIntoAMapWithTheFirstStringPastTheListLimit()
+    {
+        var result = Qs.Decode("a=0&a=1&a=2&a=3", new DecodeOptions { ListLimit = 3 });
+
+        result["a"].Should().BeOfType<Dictionary<string, object?>>().Which.Keys.Should().Equal("0", "1", "2", "3");
+    }
+
+    [Fact]
+    public void ShouldOwnEachContainerARepeatedKeyGrowsInto()
+    {
+        var options = new DecodeOptions { ListLimit = 2 };
+        Dictionary<string, object>? owned = null;
+        object? value = "0";
+
+        for (var i = 1; i < 6; i++)
+        {
+            value = Internal.Decoder.CombineDuplicate("a", value, "x", options, ref owned);
+
+            owned!["a"].Should().BeSameAs(value);
+        }
+    }
+
+    [Fact]
     public void ShouldKeepEveryValueOfAKeyThatGrowsFromAListIntoAMap()
     {
         var result = Qs.Decode("a=0&a=1&a=2&a=3&a=4&a=5", new DecodeOptions { ListLimit = 3 });
@@ -130,7 +154,66 @@ public class DecodeShortcutTests
         }
     }
 
+    [Theory]
+    [InlineData("a=x&a=coll", "x", "1")]
+    [InlineData("a=coll&a=x", "1", "x")]
+    public void ShouldCombineACollectionByEnumeratingIt(string query, string first, string second)
+    {
+        var options = new DecodeOptions
+        {
+            Decoder = (value, _) => value == "coll" ? new EnumerationOnly() : value
+        };
+
+        var result = Qs.Decode(query, options);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal(first, second);
+    }
+
+    [Fact]
+    public void ShouldReadASequenceReturnedTwiceOnce()
+    {
+        var reads = 0;
+        var sequence = Once();
+        var options = new DecodeOptions
+        {
+            Decoder = (value, _) => value == "seq" ? sequence : value
+        };
+
+        var result = Qs.Decode("a=x&a=seq&a=seq", options);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("x", "1", "2", "1", "2");
+        reads.Should().Be(1);
+        return;
+
+        IEnumerable<object?> Once()
+        {
+            reads++;
+            yield return "1";
+            yield return "2";
+        }
+    }
+
     #endregion
+
+    // Holds "1"; only enumerating it works.
+    private sealed class EnumerationOnly : ICollection<object?>
+    {
+        public int Count => throw new NotSupportedException();
+        public bool IsReadOnly => true;
+
+        public IEnumerator<object?> GetEnumerator()
+        {
+            yield return "1";
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public void Add(object? item) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object? item) => throw new NotSupportedException();
+        public void CopyTo(object?[] array, int arrayIndex) => throw new NotSupportedException();
+        public bool Remove(object? item) => throw new NotSupportedException();
+    }
 
     private sealed class FixedParts(params string[] parts) : IDelimiter
     {
