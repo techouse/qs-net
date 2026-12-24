@@ -77,6 +77,8 @@ internal sealed class InputCopier(bool decoderResults = false, MergeBudget? budg
             // Merging can still spread it.
             if (value is ICollection kept)
                 budget?.SizeRead(value, kept.Count);
+            // Known from now on, so that meeting it again starts the merge limit.
+            _copies[value] = value;
             return value;
         }
 

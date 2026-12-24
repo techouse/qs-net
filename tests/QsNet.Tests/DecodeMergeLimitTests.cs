@@ -932,4 +932,25 @@ public class DecodeMergeLimitTests
 
         result.Should().ContainKey("a");
     }
+
+    // Each value is a new collection, so only the numbers it holds are met twice, after the values were combined.
+    [Theory]
+    [InlineData("collection")]
+    [InlineData("immutable list")]
+    [InlineData("array list")]
+    [InlineData("lazy")]
+    public void ShouldFindASetOfPrimitiveValuesHeldTwiceAfterItsCollectionsWereCombined(string kind)
+    {
+        var set = new HashSet<int>(Enumerable.Range(0, 5000));
+        Func<object> wrap = () => kind switch
+        {
+            "collection" => new Collection<object?> { set },
+            "immutable list" => ImmutableList.Create<object?>(set),
+            "array list" => new ArrayList { set },
+            _ => new object?[] { set }.Select(item => item)
+        };
+
+        Decoding(Query(100, i => $"p{i}=L&p{i}=L&p{i}[0][k]=x"), Decoding(wrap))
+            .Should().Throw<InvalidOperationException>().WithMessage(Refusal);
+    }
 }
