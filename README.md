@@ -357,8 +357,9 @@ For untrusted input, use `ThrowOnLimitExceeded = true` with `ListLimit` and boun
 request size at the transport layer.
 
 When the input holds one container in more than one place, such as a list a custom decoder returns for several values,
-`Decode` throws `InvalidOperationException` once merging visits more than 100,000 entries, or ten times the size of a
-larger input. Return a new container for each value to keep this from applying.
+`Decode` counts all entries it visits while merging, and throws `InvalidOperationException` past 100,000, or past ten
+times the size of a larger input. This does not apply when every container, and every container inside it, is a new
+object. `Array.Empty<T>()` always returns the same one.
 
 ### Ignore leading `?`
 
