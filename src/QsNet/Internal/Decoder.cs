@@ -981,6 +981,15 @@ internal static class Decoder
     /// </summary>
     private static bool TryAppend(List<object?> list, object? value, int limit)
     {
+        // The usual value: one element, if the list has room for it.
+        if (value is string)
+        {
+            if (list.Count >= limit)
+                return false;
+            list.Add(value);
+            return true;
+        }
+
         if (value is List<object?> exactList && exactList.GetType() == typeof(List<object?>))
         {
             if (list.Count > limit - exactList.Count)

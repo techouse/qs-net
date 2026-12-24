@@ -76,6 +76,24 @@ public class DecodeShortcutTests
     #region a key repeated past the list limit
 
     [Fact]
+    public void ShouldKeepAListThatReachesTheListLimit()
+    {
+        var result = Qs.Decode("a=0&a=1&a=2", new DecodeOptions { ListLimit = 3, ThrowOnLimitExceeded = true });
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("0", "1", "2");
+    }
+
+    [Fact]
+    public void ShouldRefuseTheStringThatPassesTheListLimit()
+    {
+        var options = new DecodeOptions { ListLimit = 3, ThrowOnLimitExceeded = true };
+
+        var act = () => Qs.Decode("a=0&a=1&a=2&a=3", options);
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
     public void ShouldKeepEveryValueOfAKeyThatGrowsFromAListIntoAMap()
     {
         var result = Qs.Decode("a=0&a=1&a=2&a=3&a=4&a=5", new DecodeOptions { ListLimit = 3 });
