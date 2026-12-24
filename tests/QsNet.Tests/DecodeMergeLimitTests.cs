@@ -1312,4 +1312,20 @@ public class DecodeMergeLimitTests
 
         result["a"].Should().Be("1");
     }
+
+    [Fact]
+    public void ShouldCopyAListOnceForSeveralBracketSegments()
+    {
+        var shared = new Dictionary<string, object?>();
+        var input = new Dictionary<string, object?>
+        {
+            ["a" + string.Concat(Enumerable.Repeat("[]", 12))] = Items(10_001),
+            ["x"] = shared,
+            ["y"] = shared
+        };
+
+        var result = Qs.Decode(input, new DecodeOptions { ListLimit = int.MaxValue, Depth = 20 });
+
+        result.Should().ContainKey("a");
+    }
 }

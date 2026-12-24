@@ -1238,7 +1238,12 @@ internal static class Decoder
                         : Utils.CombineWithLimit(new List<object?>(), leaf, options);
                     // A list is copied here, however long merging has made it.
                     if (Utils.IsListLike(leaf))
+                    {
                         budget?.Spend(MergeBudget.SizeOf(obj));
+                        // The next `[]` segment can take this copy as it is.
+                        if (i > 0 && chain[i - 1] == "[]")
+                            budget?.Combined(obj);
+                    }
                 }
             }
             else
