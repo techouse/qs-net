@@ -1472,4 +1472,17 @@ public class DecodeMergeLimitTests
 
         act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
     }
+
+    // A long list with holes that is merged once, next to a container the decoder returns twice.
+    [Theory]
+    [InlineData("a[150000]=x&a[]=y")]
+    [InlineData("a[]=y&a[150000]=x")]
+    public void ShouldNotCountTheHolesOfAListThatIsMergedOnce(string query)
+    {
+        var options = Returning(Array.Empty<object?>(), listLimit: 200_000);
+
+        var act = () => Qs.Decode("x=S&y=S&" + query, options);
+
+        act.Should().NotThrow();
+    }
 }
