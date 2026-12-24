@@ -504,6 +504,10 @@ values. Set `ThrowOnLimitExceeded = true` to reject oversized lists and comma
 groups (including values under `[]=`) instead. List parsing is disabled only
 when `ParseLists` is false; `ParameterLimit` does not bound comma-split values.
 
+A dictionary made by list overflow is an ordinary dictionary once `Qs.Decode` returns it. If a custom decoder hands
+it to a later decode, `a=x&a=B` keeps it as one item of the list, and it counts as one item toward `ListLimit`, also
+with `ThrowOnLimitExceeded`. Node `qs` remembers the overflow and appends its entries instead.
+
 Large indices convert to a dictionary by default:
 
 ```csharp

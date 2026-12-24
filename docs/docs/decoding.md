@@ -229,6 +229,10 @@ element count before overflow conversion or exception. Overflow conversion
 preserves every value in a numeric-keyed dictionary. List parsing is disabled
 only when `ParseLists` is false; top-level parameter count does not change it.
 
+A dictionary made by list overflow is an ordinary dictionary once `Qs.Decode` returns it. If a custom decoder hands
+it to a later decode, `a=x&a=B` keeps it as one item of the list, and it counts as one item toward `ListLimit`, also
+with `ThrowOnLimitExceeded`. Node `qs` remembers the overflow and appends its entries instead.
+
 Large indices convert to a dictionary by default:
 
 ```csharp
