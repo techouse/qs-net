@@ -658,8 +658,8 @@ the comma format when you'd like to drop `null` entries instead of keeping empty
 A comma list is one value, so a container inside it gets no keys of its own. A nested list, set or lazy sequence is
 joined into one item, and with encoding on its commas are written as `%2C`. A dictionary (`IDictionary`) inside a
 comma list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
-written as a list. A custom encoder is given a nested list or array without dates, lazy sequences or cycles as it is,
-and may be given a `List<object?>` copy otherwise.
+written as a list. A custom encoder is given a nested list or array without `DateTime`, `DateTimeOffset`, `DateOnly` or
+`TimeOnly` values, lazy sequences or cycles as it is, and may be given a `List<object?>` copy otherwise.
 
 ### Nested dictionaries
 
@@ -824,7 +824,8 @@ a `decimal` keeps its trailing zeros (`1.50m` is `1.50`).
 
 ### Dates
 
-By default, a `DateTime` is written in ISO 8601 format (`ToString("O")`).
+By default, a `DateTime`, a `DateTimeOffset` and a `TimeOnly` are written in ISO 8601 format (`ToString("O")`), and a
+`DateOnly` as `yyyy-MM-dd`, whatever the culture.
 
 ```csharp
 var date = new DateTime(1970, 1, 1, 0, 0, 0, 7, DateTimeKind.Utc);
@@ -846,9 +847,8 @@ Qs.Encode(
 // => "a=7"
 ```
 
-`DateSerializer` is called for `DateTime` values only, and a `null` result falls back to the `"O"` format. A
-`DateTimeOffset` is not passed to it. As an item of a comma list it is written in the `"O"` format, and elsewhere as
-its invariant text (`01/02/2020 03:04:05 +01:00`, without fractions of a second).
+`DateSerializer` is called for `DateTime` values only, and a `null` result falls back to the `"O"` format.
+`DateTimeOffset`, `DateOnly` and `TimeOnly` values are not passed to it.
 
 Neither `DateSerializer` nor a custom `Encoder` should change the value being encoded. QsNet does not guard against
 it: depending on the list format, a change can be ignored, reach the output or throw `InvalidOperationException`.

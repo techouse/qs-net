@@ -178,6 +178,8 @@ internal static class Encoder
 
                         if (obj is DateTime dt)
                             obj = frame.SerializeDate is null ? dt.ToString("o") : frame.SerializeDate(dt);
+                        else if (ToIsoText(obj) is { } iso)
+                            obj = iso;
                         else if (
                             ReferenceEquals(frame.Generator, CommaGenerator)
                             && IsSequence(obj)
@@ -708,6 +710,7 @@ internal static class Encoder
                         return true;
                 }
 
+                current = ToIsoText(current) ?? current;
                 if (!Utils.IsNonNullishPrimitive(current) && current is not byte[]) return false;
                 var value = current switch
                 {
@@ -757,7 +760,7 @@ internal static class Encoder
         if (value is null || IsKnownInertCommaScalar(value, inertTypes))
             return value;
 
-        if (value is DateTime or DateTimeOffset)
+        if (IsDateOrTime(value))
         {
             if (value is DateTime && serializeDate is not null)
                 prepState?.Invalidate();
@@ -811,7 +814,7 @@ internal static class Encoder
                         continue;
                     }
 
-                    if (item is DateTime or DateTimeOffset)
+                    if (IsDateOrTime(item))
                     {
                         walk.Work++;
                         if (item is DateTime && serializeDate is not null && !state.CacheDisabled)
@@ -1012,11 +1015,42 @@ internal static class Encoder
     }
 
     private static object? SerializeDateValue(object? value, DateSerializer? serializeDate) =>
+        value is DateTime dt
+            ? serializeDate?.Invoke(dt) ?? dt.ToString("o")
+            : ToIsoText(value) ?? value;
+
+    private static bool IsDateOrTime(object value) =>
+#if NET6_0_OR_GREATER
+        value is DateTime or DateTimeOffset or DateOnly or TimeOnly;
+#else
+        value is DateTime or DateTimeOffset || IsDateOnlyOrTimeOnly(value);
+
+    // The netstandard2.0 build has neither type, but the runtime it is used on may.
+    private static readonly Type? DateOnlyType = Type.GetType("System.DateOnly");
+
+    private static readonly Type? TimeOnlyType = Type.GetType("System.TimeOnly");
+
+    private static bool IsDateOnlyOrTimeOnly(object value)
+    {
+        var type = value.GetType();
+        return type == DateOnlyType || type == TimeOnlyType;
+    }
+#endif
+
+    // The ISO 8601 text of a DateTimeOffset, DateOnly or TimeOnly, whatever the culture, or null for another value.
+    // A DateTime is not one of them: DateSerializer writes it.
+    private static string? ToIsoText(object? value) =>
         value switch
         {
-            DateTimeOffset inst => inst.ToString("o"),
-            DateTime dt => serializeDate?.Invoke(dt) ?? dt.ToString("o"),
-            _ => value
+            DateTimeOffset offset => offset.ToString("O", CultureInfo.InvariantCulture),
+#if NET6_0_OR_GREATER
+            DateOnly date => date.ToString("O", CultureInfo.InvariantCulture),
+            TimeOnly time => time.ToString("O", CultureInfo.InvariantCulture),
+#else
+            not null when IsDateOnlyOrTimeOnly(value) =>
+                ((IFormattable)value).ToString("O", CultureInfo.InvariantCulture),
+#endif
+            _ => null
         };
 
     // A sequence of strings or numbers is not walked: it cannot hold a date.
