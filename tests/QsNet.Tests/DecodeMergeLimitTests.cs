@@ -1,5 +1,9 @@
 using System;
+using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Collections.ObjectModel;
 using System.Linq;
 using FluentAssertions;
 using QsNet.Enums;
@@ -1180,5 +1184,107 @@ public class DecodeMergeLimitTests
         var name = $"[={new string('k', 200)}]";
         var result = Qs.Decode(Query(101, i => $"p{i}{name}=S&p{i}{name}=x"), Returning(Items(1000)));
         result.Should().HaveCount(101);
+    }
+
+    // Every kind that combining spreads adds its entries to what is counted, so each must add them to the size of the
+    // input too. Here 120,000 entries are counted and the input holds as many.
+    [Theory]
+    [InlineData("array")]
+    [InlineData("string array")]
+    [InlineData("list")]
+    [InlineData("array list")]
+    [InlineData("typed list")]
+    [InlineData("typed array")]
+    [InlineData("read-only collection")]
+    [InlineData("collection")]
+    [InlineData("array segment")]
+    [InlineData("sorted list values")]
+    [InlineData("sorted list keys")]
+    [InlineData("sorted dictionary values")]
+    [InlineData("dictionary values")]
+    [InlineData("dictionary keys")]
+    [InlineData("concurrent dictionary values")]
+    [InlineData("hash set")]
+    [InlineData("sorted set")]
+    [InlineData("queue")]
+    [InlineData("stack")]
+    [InlineData("linked list")]
+    [InlineData("concurrent queue")]
+    [InlineData("concurrent bag")]
+    [InlineData("immutable array")]
+    [InlineData("immutable list")]
+    [InlineData("immutable list builder")]
+    [InlineData("immutable hash set")]
+    [InlineData("immutable hash set builder")]
+    [InlineData("immutable sorted set")]
+    [InlineData("immutable sorted set builder")]
+    [InlineData("ordered dictionary keys")]
+    [InlineData("ordered dictionary values")]
+    [InlineData("immutable queue")]
+    [InlineData("immutable stack")]
+    [InlineData("immutable dictionary values")]
+    [InlineData("lazy")]
+    public void ShouldSizeEveryKindThatCombiningSpreads(string kind)
+    {
+        var options = new DecodeOptions
+        {
+            ListLimit = int.MaxValue,
+            DecoderWithKind = (s, _, valueKind) =>
+                valueKind != DecodeKind.Value || s is not ("S" or "E") ? s
+                : s == "E" ? Array.Empty<object?>()
+                : Spread(kind, 60_000)
+        };
+
+        var result = Qs.Decode("x=E&y=E&a=1&a=S&a=S", options);
+
+        result["a"].Should().BeAssignableTo<List<object?>>().Which.Should().HaveCount(120_001);
+    }
+
+    // A new container of the given kind, holding `count` different entries.
+    private static object Spread(string kind, int count)
+    {
+        var texts = Enumerable.Range(0, count).Select(i => i.ToString()).ToArray();
+        var items = texts.Cast<object?>().ToArray();
+        var pairs = texts.ToDictionary(text => text, text => (object?)text);
+        return kind switch
+        {
+            "array" => items,
+            "string array" => texts,
+            "list" => items.ToList(),
+            "array list" => new ArrayList(items),
+            "typed list" => Enumerable.Range(0, count).ToList(),
+            "typed array" => Enumerable.Range(0, count).ToArray(),
+            "read-only collection" => new ReadOnlyCollection<object?>(items),
+            "collection" => new Collection<object?>(items.ToList()),
+            "array segment" => new ArraySegment<object?>(items),
+            "sorted list values" => new SortedList<string, object?>(pairs).Values,
+            "sorted list keys" => new SortedList<string, object?>(pairs).Keys,
+            "sorted dictionary values" => new SortedDictionary<string, object?>(pairs).Values,
+            "dictionary values" => pairs.Values,
+            "dictionary keys" => pairs.Keys,
+            "concurrent dictionary values" => new ConcurrentDictionary<string, object?>(pairs).Values,
+            "hash set" => new HashSet<object?>(items),
+            "sorted set" => new SortedSet<object?>(items, Comparer<object?>.Create(
+                (x, y) => string.CompareOrdinal((string?)x, (string?)y))),
+            "queue" => new Queue<object?>(items),
+            "stack" => new Stack<object?>(items),
+            "linked list" => new LinkedList<object?>(items),
+            "concurrent queue" => new ConcurrentQueue<object?>(items),
+            "concurrent bag" => new ConcurrentBag<object?>(items),
+            "immutable array" => ImmutableArray.Create(items),
+            "immutable list" => ImmutableList.Create(items),
+            "immutable list builder" => ImmutableList.Create(items).ToBuilder(),
+            "immutable hash set" => ImmutableHashSet.Create(items),
+            "immutable hash set builder" => ImmutableHashSet.Create(items).ToBuilder(),
+            "immutable sorted set" => ImmutableSortedSet.Create<string>(StringComparer.Ordinal, texts),
+            "immutable sorted set builder" =>
+                ImmutableSortedSet.Create<string>(StringComparer.Ordinal, texts).ToBuilder(),
+            "ordered dictionary keys" => new OrderedDictionary<string, object?>(pairs).Keys,
+            "ordered dictionary values" => new OrderedDictionary<string, object?>(pairs).Values,
+            "immutable queue" => ImmutableQueue.Create(items),
+            "immutable stack" => ImmutableStack.Create(items),
+            "immutable dictionary values" => pairs.ToImmutableDictionary().Values,
+            _ => items.Select(item => item)
+        };
     }
 }

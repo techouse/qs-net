@@ -1104,15 +1104,15 @@ internal static class Decoder
     /// <summary>Whether reading <paramref name="value" /> runs no caller code.</summary>
     internal static bool IsStandardCollection(object value)
     {
-        if (value is IList)
-            return IsTrustedCountCollection(value);
+        if (value is not IList && value.GetType() is { IsGenericType: true } type)
+        {
+            var definition = type.GetGenericTypeDefinition();
+            if (definition == typeof(Dictionary<,>) || definition == typeof(HashSet<>))
+                return true;
+        }
 
-        var type = value.GetType();
-        if (!type.IsGenericType)
-            return false;
-
-        var definition = type.GetGenericTypeDefinition();
-        return definition == typeof(Dictionary<,>) || definition == typeof(HashSet<>);
+        // Not every such list is an IList: an ArraySegment<T> and the values of a SortedList<TKey, TValue> are not.
+        return IsTrustedCountCollection(value);
     }
 
     /// <summary>Turns a comma list past <see cref="DecodeOptions.ListLimit" /> into an overflow map, or throws.</summary>
