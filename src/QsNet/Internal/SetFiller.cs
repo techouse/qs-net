@@ -16,7 +16,12 @@ internal static class SetFiller
 {
     /// <param name="fills">Each set with the members to add to it, in any order. Cleared when done.</param>
     /// <param name="isOwned">Whether a container was created by the walk; only those are walked to find nested sets.</param>
-    public static void Fill(List<(HashSet<object?> Target, List<object?> Members)> fills, Func<object, bool> isOwned)
+    /// <param name="budget">The merge limit of the decode, which counts what a comparer may read.</param>
+    public static void Fill(
+        List<(HashSet<object?> Target, List<object?> Members)> fills,
+        Func<object, bool> isOwned,
+        MergeBudget? budget = null
+    )
     {
         if (fills.Count == 0)
             return;
@@ -25,14 +30,17 @@ internal static class SetFiller
         foreach (var (target, members) in fills)
             pending[target] = members;
 
-        var walk = new Walk(pending, isOwned);
+        var walk = new Walk(pending, isOwned, budget);
         foreach (var (target, _) in fills)
             walk.From(target);
 
         fills.Clear();
     }
 
-    private sealed class Walk(Dictionary<object, List<object?>> pending, Func<object, bool> isOwned)
+    private sealed class Walk(
+        Dictionary<object, List<object?>> pending,
+        Func<object, bool> isOwned,
+        MergeBudget? budget)
     {
         private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
         private readonly Stack<(object Node, IEnumerator Children)> _stack = new();
@@ -53,8 +61,12 @@ internal static class SetFiller
                 _stack.Pop();
                 // Post-order: every set reachable from this node is filled by now.
                 if (pending.TryGetValue(node, out var members))
+                {
+                    var set = (HashSet<object?>)node;
+                    budget?.Hashing(set.Comparer, members);
                     foreach (var member in members)
-                        ((HashSet<object?>)node).Add(member);
+                        set.Add(member);
+                }
             }
         }
 

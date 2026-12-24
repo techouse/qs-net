@@ -823,9 +823,10 @@ internal static partial class Utils
     ///     This method performs a deep conversion, handling circular references and preserving identity.
     /// </summary>
     /// <param name="root"></param>
+    /// <param name="budget">The merge limit of the decode, which counts what a set's comparer may read.</param>
     /// <returns></returns>
     /// <exception cref="ArgumentException"></exception>
-    internal static Dictionary<string, object?> ToStringKeyDeepNonRecursive(object root)
+    internal static Dictionary<string, object?> ToStringKeyDeepNonRecursive(object root, MergeBudget? budget = null)
     {
         if (root is not IDictionary srcRoot)
             throw new ArgumentException("Root must be an IDictionary", nameof(root));
@@ -870,7 +871,8 @@ internal static partial class Utils
         }
 
         if (setFills.Count > 0)
-            SetFiller.Fill(setFills, new HashSet<object>(visited.Values, ReferenceEqualityComparer.Instance).Contains);
+            SetFiller.Fill(
+                setFills, new HashSet<object>(visited.Values, ReferenceEqualityComparer.Instance).Contains, budget);
         return top;
     }
 

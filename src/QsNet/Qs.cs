@@ -88,7 +88,7 @@ public static class Qs
                     flatObj[kv.Key] = kv.Value;
 
                 var compactedFlat = Utils.Compact(flatObj, opts.AllowSparseLists);
-                return Utils.ToStringKeyDeepNonRecursive(compactedFlat);
+                return Utils.ToStringKeyDeepNonRecursive(compactedFlat, budget);
             }
         }
 
@@ -128,7 +128,8 @@ public static class Qs
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
         return Utils.ToStringKeyDeepNonRecursive(
-            Utils.Compact(obj, opts.AllowSparseLists)
+            Utils.Compact(obj, opts.AllowSparseLists),
+            budget
         );
     }
 

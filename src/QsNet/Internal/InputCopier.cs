@@ -137,7 +137,7 @@ internal sealed class InputCopier(bool decoderResults = false, MergeBudget? budg
                 budget?.Entries += entries;
         }
 
-        SetFiller.Fill(_setFills, _created.Contains);
+        SetFiller.Fill(_setFills, _created.Contains, budget);
         // Copies from this drain are complete and hold no set a later drain fills, so later fills skip them.
         _created.Clear();
     }
