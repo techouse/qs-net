@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections;
 using System.Collections.Generic;
 using FluentAssertions;
@@ -20,6 +21,17 @@ public class QsNetRestRequestExtensionsTests
         var act = () => request.AddQsQueryParameters(new { a = "b" });
 
         act.Should().Throw<ArgumentNullException>().WithParameterName("request");
+    }
+
+    [Fact]
+    public void AddQsQueryParameters_ShouldWriteDatesAndTimesAsValues()
+    {
+        var request = new RestRequest("products");
+
+        request.AddQsQueryParameters(new { d = new DateOnly(2024, 1, 2), t = new TimeOnly(3, 4, 5) });
+
+        request.Parameters.Select(p => $"{p.Name}={p.Value}")
+            .Should().Equal("d=2024-01-02", "t=03%3A04%3A05.0000000");
     }
 
     [Fact]

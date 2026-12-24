@@ -22,6 +22,16 @@ public class QsNetFlurlExtensionsTests
     }
 
     [Fact]
+    public void AppendQsQueryParams_ShouldWriteDatesAndTimesAsValues()
+    {
+        var result = "https://example.com/search".AppendQsQueryParams(
+            new { d = new DateOnly(2024, 1, 2), t = new TimeOnly(3, 4, 5) },
+            new EncodeOptions { EncodeValuesOnly = true });
+
+        result.ToString().Should().Be("https://example.com/search?d=2024-01-02&t=03%3A04%3A05.0000000");
+    }
+
+    [Fact]
     public void AppendQsQueryParams_ShouldAppendToUrlWithExistingQuery()
     {
         var result = "https://example.com/search?existing=1".AppendQsQueryParams(new { a = "b" });

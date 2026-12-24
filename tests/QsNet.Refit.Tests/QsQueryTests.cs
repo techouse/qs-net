@@ -25,6 +25,16 @@ public class QsQueryTests
     }
 
     [Fact]
+    public void QsQuery_ShouldWriteDatesAndTimesAsValues()
+    {
+        var query = QsQuery.From(
+            new { d = new DateOnly(2024, 1, 2), t = new TimeOnly(3, 4, 5) },
+            new EncodeOptions { Encode = false });
+
+        query.Value.Should().Be("d=2024-01-02&t=03:04:05.0000000");
+    }
+
+    [Fact]
     public void QsQuery_ShouldReturnEmptyValueForEmptyDictionary()
     {
         var query = QsQuery.From(new Dictionary<string, object?>());

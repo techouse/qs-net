@@ -174,7 +174,9 @@ internal static class QsQueryEncoder
                || type == typeof(decimal)
                || type == typeof(DateTime)
                || type == typeof(DateTimeOffset)
-               || type == typeof(Guid);
+               || type == typeof(Guid)
+               // By name, as netstandard2.0 has neither type.
+               || type.FullName is "System.DateOnly" or "System.TimeOnly";
     }
 
     private sealed class ReferenceEqualityComparer : IEqualityComparer<object>

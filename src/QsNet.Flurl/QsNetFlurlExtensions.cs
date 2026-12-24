@@ -266,7 +266,9 @@ public static class QsNetFlurlExtensions
                || type == typeof(decimal)
                || type == typeof(DateTime)
                || type == typeof(DateTimeOffset)
-               || type == typeof(Guid);
+               || type == typeof(Guid)
+               // By name, as netstandard2.0 has neither type.
+               || type.FullName is "System.DateOnly" or "System.TimeOnly";
     }
 
     private static void ThrowIfNull(object? argument, string paramName)
