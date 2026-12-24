@@ -181,6 +181,7 @@ internal static class Encoder
                         else if (
                             ReferenceEquals(frame.Generator, CommaGenerator)
                             && IsSequence(obj)
+                            && !HoldsOnlyText(obj!)
                             && obj is IEnumerable seq
                         )
                         {
@@ -969,6 +970,23 @@ internal static class Encoder
         value is string[] or int[] or long[] or double[] or decimal[] or bool[] or char[]
             or List<string> or List<int> or List<long> or List<double> or List<decimal> or List<bool>
             or List<char>;
+
+    // A list of strings holds no date, so there is nothing to walk or copy. Exact types only: enumerating
+    // anything else may run the caller's code.
+    private static bool HoldsOnlyText(object value)
+    {
+        var type = value.GetType();
+        if (type == typeof(string[]) || type == typeof(List<string>))
+            return true;
+        if (type != typeof(List<object?>) && type != typeof(object?[]))
+            return false;
+
+        var list = (IList<object?>)value;
+        for (var i = 0; i < list.Count; i++)
+            if (list[i] is not (null or string))
+                return false;
+        return true;
+    }
 
     private static void MaterializeOpenWalks(Stack<DateWalk> stack)
     {
