@@ -1,0 +1,80 @@
+using System;
+using System.Collections.Generic;
+using FluentAssertions;
+using QsNet.Enums;
+using QsNet.Models;
+using Xunit;
+
+namespace QsNet.Tests;
+
+/// <summary>
+///     The boundaries of the steps the decoder skips for ordinary input.
+/// </summary>
+public class DecodeShortcutTests
+{
+    #region a key sent both as `a` and as `a[]`
+
+    [Theory]
+    [InlineData("a[]=1&a=2&a[]=3")]
+    [InlineData("a%5B%5D=1&a=2&a%5B%5D=3")]
+    [InlineData("a%5b%5d=1&a=2&a%5b%5d=3")]
+    public void ShouldKeepTheInputOrderWhenTheInputHoldsBrackets(string query)
+    {
+        var result = Qs.Decode(query);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("1", "2", "3");
+    }
+
+    [Fact]
+    public void ShouldKeepTheInputOrderWhenTheDecoderMakesTheBrackets()
+    {
+        var options = new DecodeOptions
+        {
+            Decoder = (value, _) => value switch
+            {
+                "x" or "z" => "a[]",
+                "y" => "a",
+                _ => value
+            }
+        };
+
+        var result = Qs.Decode("x=1&y=2&z=3", options);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("1", "2", "3");
+    }
+
+    [Fact]
+    public void ShouldKeepTheInputOrderWhenTheKindAwareDecoderMakesTheBrackets()
+    {
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (value, _, kind) => kind != DecodeKind.Key
+                ? value
+                : value == "y"
+                    ? "a"
+                    : "a[]"
+        };
+
+        var result = Qs.Decode("x=1&y=2&z=3", options);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("1", "2", "3");
+    }
+
+    [Fact]
+    public void ShouldKeepTheInputOrderWhenACustomDelimiterMakesTheBrackets()
+    {
+        // The parts need not be substrings of the input.
+        var options = new DecodeOptions { Delimiter = new FixedParts("a[]=1", "a=2", "a[]=3") };
+
+        var result = Qs.Decode("anything", options);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("1", "2", "3");
+    }
+
+    private sealed class FixedParts(params string[] parts) : IDelimiter
+    {
+        public IEnumerable<string> Split(string input) => parts;
+    }
+
+    #endregion
+}

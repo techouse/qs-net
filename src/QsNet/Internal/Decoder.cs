@@ -198,7 +198,12 @@ internal static class Decoder
         var accepted = 0;
         var decodedContainer = false;
         Dictionary<string, object>? ownedContainers = null;
-        var trackLog = options.Duplicates == Duplicates.Combine && options.ParseLists;
+        // The log is only read to fold `a` with `a[]`, so it is kept only when a key can end in `[]`: the input
+        // holds one, or the caller's own decoder or delimiter can make one.
+        var trackLog = options.Duplicates == Duplicates.Combine && options.ParseLists
+                       && (options.HasCustomDecoder
+                           || options.Delimiter is not (StringDelimiter or RegexDelimiter)
+                           || ContainsOrdinal(cleanStr, "[]"));
         List<string>? logKeys = trackLog ? [] : null;
         List<object?>? logValues = trackLog ? [] : null;
         Dictionary<object, List<object?>>? lazySnapshots = null;
