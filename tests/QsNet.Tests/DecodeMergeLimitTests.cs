@@ -317,6 +317,23 @@ public class DecodeMergeLimitTests
         act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
     }
 
+    [Theory]
+    [InlineData("comma")]
+    [InlineData("repeated")]
+    [InlineData("without a value")]
+    public void ShouldCountTheValuesOfAQueryAsPartOfTheSize(string shape)
+    {
+        // The empty list occurs twice, and the query has more values of its own than any input may merge.
+        var comma = shape == "comma";
+        var values = comma
+            ? "a=" + string.Join(",", Items(110_000))
+            : Query(110_000, _ => shape == "repeated" ? "a=v" : "a");
+        var options = Returning(Array.Empty<object?>(), comma, parameterLimit: int.MaxValue);
+        Action act = () => Qs.Decode("x=S&y=S&" + values, options);
+
+        act.Should().NotThrow();
+    }
+
     [Fact]
     public void ShouldRaiseTheLimitWithTheSizeOfTheInput()
     {

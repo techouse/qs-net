@@ -87,8 +87,8 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
     limit is turned into a map. A value that joins a list as one element, such as a map or a `byte[]`, counts as one
     entry, however much it holds.
   - The size of the input is the length of its top-level keys, plus the entries of each list, map or set that the
-    caller or the decoder gave, counted once however often it is used, plus the items that comma values of object or
-    pair input split into.
+    caller or the decoder gave, counted once however often it is used, plus each value of a query string, or the items
+    that comma values of object or pair input split into.
 - Dots are converted before `Depth` applies (`Depth = 0` turns `a.b` into the single key `a[b]`), and a dot directly
   before `[` stays part of the key (`a.[b]` decodes to `{ "a.": { "b": ... } }`).
 - Some JavaScript `qs` edge-case limitations are intentionally fixed rather than mirrored.

@@ -22,8 +22,8 @@ namespace QsNet.Internal;
 ///     </para>
 ///     <para>
 ///         The limit follows the size of the input: the length of its top-level keys, the entries of each container the
-///         caller or the decoder gave, counted once, and the items that comma values of object or pair input split
-///         into. What decode builds itself is never part of it.
+///         caller or the decoder gave, counted once, the values of a query string, and the items that comma values of
+///         object or pair input split into. What decode builds itself is never part of it.
 ///     </para>
 ///     <para>
 ///         Most decodes stay far below the limit, so what a decoder returns is only noted down, and read for repeats
@@ -79,8 +79,11 @@ internal sealed class MergeBudget
         }
     }
 
-    /// <summary>The size of the input apart from its top-level keys.</summary>
+    /// <summary>The size of the input apart from its top-level keys and the values of a query string.</summary>
     public long Entries { get; set; }
+
+    /// <summary>The values of a query string, each item of a comma value included.</summary>
+    public long QueryValues { get; set; }
 
     /// <summary>The length of the top-level keys of the input.</summary>
     public long KeyLength
@@ -101,7 +104,7 @@ internal sealed class MergeBudget
         get
         {
             var keys = _parts is null ? _keyLength : _partKeys ??= LongestKeys(_parts, _partCount);
-            return Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + keys));
+            return Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + QueryValues + keys));
         }
     }
 
