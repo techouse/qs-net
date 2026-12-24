@@ -389,7 +389,7 @@ internal static partial class Utils
     /// </remarks>
     internal static string ToJsString(object? value, Encoding? charset = null)
     {
-        if (!TryGetJoinable(value, charset, out var root))
+        if (!TryGetJoinable(ref value, charset, out var root))
             return ScalarToJsString(value, charset);
 
         // Join nested sequences with an explicit stack, so deep nesting cannot overflow the call stack. The
@@ -417,7 +417,7 @@ internal static partial class Utils
                 frame.Started = true;
 
                 var item = frame.Items.Current;
-                if (!TryGetJoinable(item, charset, out var nested))
+                if (!TryGetJoinable(ref item, charset, out var nested))
                     sb.Append(ScalarToJsString(item, charset));
                 else if (active.Add(nested))
                     stack.Push(new JoinFrame(nested));
@@ -433,13 +433,19 @@ internal static partial class Utils
         return sb.ToString();
     }
 
-    private static bool TryGetJoinable(object? value, Encoding? charset, out IEnumerable sequence)
+    // Whether a value joins its items. A dictionary with only generic interfaces, which the encoder reads as a map,
+    // is replaced by the text of one.
+    private static bool TryGetJoinable(ref object? value, Encoding? charset, out IEnumerable sequence)
     {
-        if (value is IEnumerable enumerable and not (string or IDictionary or byte[])
-            && (charset is null || GenericDictionary.Of(value) is null))
+        if (value is IEnumerable enumerable and not (string or IDictionary or byte[]))
         {
-            sequence = enumerable;
-            return true;
+            if (charset is null || GenericDictionary.Of(value) is null)
+            {
+                sequence = enumerable;
+                return true;
+            }
+
+            value = "[object Object]";
         }
 
         sequence = Array.Empty<object>();
@@ -455,9 +461,8 @@ internal static partial class Utils
             double d => JsNumber.Format(d),
             float f => JsNumber.Format(f),
             IDictionary => "[object Object]",
-            byte[] bytes when charset is not null => Encoder.BytesToString(bytes, charset),
-            _ when charset is not null && GenericDictionary.Of(value) is not null => "[object Object]",
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+            byte[] bytes when charset is not null => Encoder.BytesToString(bytes, charset),
             _ => value.ToString() ?? string.Empty
         };
 

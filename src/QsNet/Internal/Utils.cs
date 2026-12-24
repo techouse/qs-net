@@ -168,6 +168,8 @@ internal static partial class Utils
         // joined with commas.
         var str = value switch
         {
+            // Keys and most values are text already.
+            string text => text,
             bool boolean => boolean ? "true" : "false",
             byte[] bytes => encoding.GetString(bytes),
             _ => ToJsString(value, encoding)

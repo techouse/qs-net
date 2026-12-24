@@ -176,15 +176,6 @@ internal static class Encoder
                         if (frame.Filter is FunctionFilter ff)
                             obj = ff.Function(GetPathText(), obj);
 
-                        // A dictionary with only generic interfaces is written as an ordinary copy of itself, and
-                        // cycles are tracked by the value the copy was made from.
-                        object? copied = null;
-                        if (GenericDictionary.Of(obj) is { } generic)
-                        {
-                            copied = obj;
-                            obj = generic.Copy(obj!);
-                        }
-
                         if (obj is DateTime dt)
                             obj = frame.SerializeDate is null ? dt.ToString("o") : frame.SerializeDate(dt);
                         else if (
@@ -226,15 +217,26 @@ internal static class Encoder
                                 obj = normalized;
                         }
 
-                        if (obj is IDictionary || IsSequence(obj))
+                        var isMap = obj is IDictionary;
+                        var isSequence = false;
+                        if (isMap || obj is IEnumerable and not string and not byte[])
                         {
                             // Active-path tracking keeps cycle checks O(1) regardless of nesting depth.
-                            var tracked = copied ?? obj!;
-                            if (!frame.SideChannel.Enter(tracked))
+                            if (!frame.SideChannel.Enter(obj!))
                                 throw new InvalidOperationException("Cyclic object value");
 
                             frame.IsCycleTracked = true;
-                            frame.CycleKey = tracked;
+                            frame.CycleKey = obj;
+
+                            // A dictionary with only generic interfaces is written as an ordinary copy of itself.
+                            // Cycles are tracked by the value the copy was made from.
+                            if (!isMap)
+                            {
+                                if (GenericDictionary.Of(obj) is { } generic)
+                                    obj = generic.Copy(obj!);
+                                else
+                                    isSequence = true;
+                            }
                         }
 
                         if (!frame.Undefined && obj is null)
@@ -288,7 +290,7 @@ internal static class Encoder
                         }
 
                         frame.Obj = obj;
-                        frame.IsSeq = IsSequence(obj);
+                        frame.IsSeq = isSequence;
                         frame.IsCommaGenerator = ReferenceEquals(frame.Generator, CommaGenerator);
                         frame.SeqList = frame.IsSeq && obj is IEnumerable en
                             ? MaterializeObjectList(en)
@@ -419,7 +421,10 @@ internal static class Encoder
                         object? value = null;
                         var valueUndefined = true;
 
-                        var wrapper = key as IDictionary ?? GenericDictionary.Of(key)?.Copy(key);
+                        // Names and list indices are never a dictionary; only a filter gives another kind of key.
+                        var wrapper = key as IDictionary;
+                        if (wrapper is null && key is not (string or int))
+                            wrapper = GenericDictionary.Of(key)?.Copy(key);
                         if (wrapper is not null && wrapper.Contains("value") && wrapper["value"] is not Undefined)
                         {
                             value = wrapper["value"];

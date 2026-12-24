@@ -43,13 +43,12 @@ internal sealed class GenericDictionary
     /// </summary>
     public static GenericDictionary? Of(object? value)
     {
-        if (value is null or string)
+        // The commonest values need no look-up.
+        if (value is null or string or Array)
             return null;
 
-        // The commonest values need no look-up.
         var type = value.GetType();
-        if (type.IsPrimitive || type.IsArray || type == typeof(List<object?>)
-            || type == typeof(Dictionary<string, object?>))
+        if (type == typeof(List<object?>) || type == typeof(List<string>) || type == typeof(List<int>))
             return null;
 
         return Of(type);
