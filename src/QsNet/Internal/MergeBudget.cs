@@ -10,9 +10,9 @@ namespace QsNet.Internal;
 /// </summary>
 /// <remarks>
 ///     <para>
-///         Decoding stops with <see cref="InvalidOperationException" /> when the count passes the limit. Nothing is
-///         counted until a container is met a second time, by identity, in the input or among the values a custom
-///         decoder returned: without one the work is linear in the input.
+///         Decoding stops with <see cref="InvalidOperationException" /> when the count passes the limit. Only what is
+///         counted after a container is met a second time, by identity, in the input or among the values a custom
+///         decoder returned, stops it: without one the work is linear in the input.
 ///     </para>
 ///     <para>
 ///         Counted are the entries each merge walks, the entries of each list or map that merging copies or scans, and
@@ -25,6 +25,10 @@ namespace QsNet.Internal;
 ///         caller or the decoder gave, counted once, and the items that comma values of object or pair input split
 ///         into. What decode builds itself is never part of it.
 ///     </para>
+///     <para>
+///         Most decodes stay far below the limit, so what a decoder returns is only noted down, and read for repeats
+///         and size once the count has passed <see cref="MaxMergedEntries" />.
+///     </para>
 /// </remarks>
 internal sealed class MergeBudget
 {
@@ -34,84 +38,220 @@ internal sealed class MergeBudget
     /// <summary>One decode may merge this many times the size of its input.</summary>
     internal const long MaxMergedEntriesFactor = 10;
 
-    // The containers a custom decoder returned, and those inside them.
-    private HashSet<object>? _returned;
+    // The containers the decoder returned that are not yet read, each with what had been counted when it came.
+    private List<(object Container, long At)>? _returned;
 
-    // The containers whose entries are in the size, and those decode made, which never are.
+    // The containers already met among those.
+    private HashSet<object>? _met;
+
+    // The containers whose entries are in the size.
     private HashSet<object>? _sized;
 
     // The lists and maps that combining built, which nothing else holds.
     private HashSet<object>? _combined;
 
+    // What had been counted when a container was first met twice.
+    private long _from = long.MaxValue;
+
+    // What was taken back, and how much of it counts against the limit.
+    private List<(long At, long Entries)>? _refunds;
+    private long _refunded;
+
+    // The parts of a query string while their keys are not known yet.
+    private IReadOnlyList<string>? _parts;
+    private int _partCount;
+    private long? _partKeys;
+    private long _keyLength;
+
     /// <summary>Whether the input holds a container in more than one place.</summary>
-    public bool Shared { get; set; }
+    /// <remarks>Reading it looks through what the decoder has returned so far.</remarks>
+    public bool Shared
+    {
+        get
+        {
+            LookThroughReturned();
+            return _from != long.MaxValue;
+        }
+        set
+        {
+            if (value)
+                MetTwice(Spent);
+        }
+    }
 
     /// <summary>The size of the input apart from its top-level keys.</summary>
     public long Entries { get; set; }
 
     /// <summary>The length of the top-level keys of the input.</summary>
-    public long KeyLength { get; set; }
+    public long KeyLength
+    {
+        get => _keyLength;
+        set
+        {
+            _keyLength = value;
+            _parts = null;
+        }
+    }
 
-    /// <summary>The entries counted so far.</summary>
+    /// <summary>Everything counted so far, whether or not a container is held twice.</summary>
     public long Spent { get; private set; }
 
-    private long Limit => Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + KeyLength));
+    private long Limit
+    {
+        get
+        {
+            var keys = _parts is null ? _keyLength : _partKeys ??= LongestKeys(_parts, _partCount);
+            return Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + keys));
+        }
+    }
 
     /// <summary>
-    ///     Records a container a custom decoder returned. Returns <see langword="false" />, and starts the counting,
-    ///     if it was returned before.
+    ///     Says which parts of a query string are about to be read. Until their keys are known, the limit allows for the
+    ///     longest they can be.
     /// </summary>
-    public bool Meet(object container)
+    public void Reading(IReadOnlyList<string> parts, int count)
     {
-        if ((_returned ??= NewSet()).Add(container))
-            return true;
+        _parts = parts;
+        _partCount = count;
+        _partKeys = null;
+    }
 
-        Shared = true;
-        return false;
+    /// <summary>Notes down a container a custom decoder returned, to be looked through if it comes to that.</summary>
+    public void Returned(object container) => (_returned ??= []).Add((container, Spent));
+
+    /// <summary>Notes down <paramref name="item" />, found in a container only decode reads, if it is one too.</summary>
+    public void Held(object? item)
+    {
+        if (item is IDictionary || Utils.IsListLike(item))
+            Returned(item!);
+    }
+
+    /// <summary>
+    ///     Takes in a container that decode has just read into <paramref name="items" />. A custom or lazy one is not
+    ///     read again later, so what it holds is noted down here.
+    /// </summary>
+    public void Read(object container, List<object?> items)
+    {
+        if (Size(container, items.Count) && !Decoder.IsStandardCollection(container))
+            foreach (var item in items)
+                Held(item);
     }
 
     /// <summary>Adds the entries of a container of the input to its size, once.</summary>
-    public void Size(object container, long entries)
+    /// <returns><see langword="false" /> if they were there already.</returns>
+    public bool Size(object container, long entries)
     {
-        if ((_sized ??= NewSet()).Add(container))
-            Entries += entries;
+        if (!(_sized ??= NewSet()).Add(container))
+            return false;
+
+        Entries += entries;
+        return true;
     }
 
-    /// <summary>Records a container that decode made, which is not part of the size of the input.</summary>
-    public void Made(object container) => (_sized ??= NewSet()).Add(container);
+    /// <summary>Whether the entries of <paramref name="container" /> are in the size.</summary>
+    public bool IsSized(object container) => _sized?.Contains(container) == true;
 
     /// <summary>Records a container that combining the values of a key made.</summary>
-    public void Combined(object container)
-    {
-        Made(container);
-        (_combined ??= NewSet()).Add(container);
-    }
+    public void Combined(object container) => (_combined ??= NewSet()).Add(container);
 
     /// <summary>Whether combining made <paramref name="container" />.</summary>
     public bool IsCombined(object container) => _combined?.Contains(container) == true;
 
-    /// <summary>Counts <paramref name="entries" />, once the input holds a container in several places.</summary>
+    /// <summary>Counts <paramref name="entries" />.</summary>
     /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
     public void Spend(long entries)
     {
-        if (!Shared)
-            return;
-
         Spent += entries;
         Check();
     }
 
-    /// <summary>Takes back entries that are about to be counted again.</summary>
-    public void Refund(long entries) => Spent -= entries;
+    /// <summary>Takes back entries, counted when <see cref="Spent" /> was <paramref name="at" />.</summary>
+    public void Refund(long at, long entries)
+    {
+        (_refunds ??= []).Add((at, entries));
+        _refunded += Since(at, entries);
+    }
 
     /// <summary>Throws if more has been counted than the input allows.</summary>
     /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
     public void Check()
     {
-        if (Shared && Spent > Limit)
+        if (Spent <= MaxMergedEntries || !Shared)
+            return;
+
+        var limit = Limit;
+        if (Spent - _from - _refunded > limit)
             throw new InvalidOperationException(
-                $"Merge limit exceeded. Only {Limit} entries may be merged when the input holds a container in several places."
+                $"Merge limit exceeded. Only {limit} entries may be merged when the input holds a container in several places."
             );
+    }
+
+    private void MetTwice(long at)
+    {
+        if (at >= _from)
+            return;
+
+        _from = at;
+        _refunded = 0;
+        if (_refunds is not null)
+            foreach (var (refundedAt, entries) in _refunds)
+                _refunded += Since(refundedAt, entries);
+    }
+
+    // How many of the entries counted from `at` on came after a container was first met twice.
+    private long Since(long at, long entries) => Math.Max(0, Math.Min(entries, at + entries - _from));
+
+    // Reads the containers noted down since the last time, and those inside them: one met twice starts the merge
+    // limit, and each adds its entries to the size of the input once. Only standard collections are read here, so no
+    // caller code runs; others are measured when decode reads them.
+    private void LookThroughReturned()
+    {
+        if (_returned is not { Count: > 0 })
+            return;
+
+        var met = _met ??= NewSet();
+        // Most containers hold none, so the stack is made only for one that does.
+        Stack<object>? pending = null;
+        foreach (var (returned, at) in _returned)
+        {
+            var container = returned;
+            while (true)
+            {
+                if (!met.Add(container))
+                    MetTwice(at);
+                else if (Decoder.IsStandardCollection(container))
+                {
+                    var entries = 0L;
+                    foreach (var item in container is IDictionary map ? map.Values : (IEnumerable)container)
+                    {
+                        entries++;
+                        if (item is IDictionary || Utils.IsListLike(item))
+                            (pending ??= new Stack<object>()).Push(item!);
+                    }
+
+                    Size(container, entries);
+                }
+
+                if (pending is not { Count: > 0 })
+                    break;
+                container = pending.Pop();
+            }
+        }
+
+        _returned.Clear();
+    }
+
+    private static long LongestKeys(IReadOnlyList<string> parts, int count)
+    {
+        var length = 0L;
+        for (var i = 0; i < count; i++)
+        {
+            // A key ends at an `=`, at the latest the last one.
+            var equals = parts[i].LastIndexOf('=');
+            length += equals < 0 ? parts[i].Length : equals;
+        }
+
+        return length;
     }
 
     private static HashSet<object> NewSet() => new(ReferenceEqualityComparer.Instance);

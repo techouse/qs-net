@@ -97,9 +97,6 @@ public static class Qs
         // already in progress (Decision D6).
         var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
         Dictionary<List<object?>, SparseList>? promotedLists = null;
-        // Without a shared container the merges are linear in the input, so there is nothing to count.
-        var counted = budget is { Shared: true } ? budget : null;
-
         foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
             var key = kv.Key;
@@ -112,19 +109,19 @@ public static class Qs
             )
             {
                 obj[key] = obj.TryGetValue(key, out var existing)
-                    ? Utils.Merge(existing, value, opts, activePairs, ref promotedLists, counted)
+                    ? Utils.Merge(existing, value, opts, activePairs, ref promotedLists, budget)
                     : value;
 
                 continue;
             }
 
             // Index keys give sparse lists, which cost what they hold until Compact makes ordinary lists of them.
-            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true, promotedLists, counted);
+            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true, promotedLists, budget);
 
             if (parsed is null)
                 continue;
 
-            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, ref promotedLists, counted));
+            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, ref promotedLists, budget));
         }
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
@@ -328,9 +325,6 @@ public static class Qs
 
         // Containers a repeated key's combine created, so the next repeat appends instead of copying.
         Dictionary<string, object>? ownedContainers = null;
-        // Everything is copied, so whether the input holds a container in several places is now known.
-        var counted = budget.Shared ? budget : null;
-
         foreach (var (rawKey, decodedKey, value) in pairs)
         {
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
@@ -348,7 +342,7 @@ public static class Qs
                 case Duplicates.First when isBracketArrayKey:
                 case Duplicates.Last when isBracketArrayKey:
                     result[bucketKey] =
-                        Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedContainers, counted);
+                        Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedContainers, budget);
                     break;
                 case Duplicates.Last:
                     result[bucketKey] = value;

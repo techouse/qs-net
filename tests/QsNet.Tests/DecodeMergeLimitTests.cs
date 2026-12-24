@@ -833,18 +833,18 @@ public class DecodeMergeLimitTests
         }
 
         var budget = new MergeBudget();
-        var copier = new InputCopier(decoderResults: true, budget: budget);
-        copier.Copy(
-            new Dictionary<string, object?>
-            {
-                ["list"] = new List<object?> { "1", "2", "3" },
-                ["set"] = new HashSet<object?> { "4", "5", "6", "7" },
-                ["lazy"] = Lazy()
-            }
-        );
+        var returned = new Dictionary<string, object?>
+        {
+            ["list"] = new List<object?> { "1", "2", "3" },
+            ["set"] = new HashSet<object?> { "4", "5", "6", "7" },
+            ["lazy"] = Lazy()
+        };
+        budget.Returned(returned);
 
-        budget.Entries.Should().Be(3 + 3 + 4 + 2);
+        new InputCopier(decoderResults: true, budget: budget).Copy(returned);
+
         budget.Shared.Should().BeFalse();
+        budget.Entries.Should().Be(3 + 3 + 4 + 2);
     }
 
     [Theory]
@@ -876,60 +876,130 @@ public class DecodeMergeLimitTests
         budget.Shared.Should().BeTrue();
     }
 
-    // A value that is not spread is one entry of the list or map it joins, however much it holds.
-    [Theory]
-    [InlineData("a=S", 20)]
-    [InlineData("a=S", int.MaxValue)]
-    [InlineData("a[]=S", int.MaxValue)]
-    public void ShouldCountAMapThatJoinsAListAsOneEntry(string pair, int listLimit)
+    [Fact]
+    public void ShouldLookThroughWhatTheDecoderReturnedOnlyWhenItComesToThat()
     {
-        var map = Enumerable.Range(0, 1000).ToDictionary(i => $"k{i}", _ => (object?)"v");
-        foreach (var before in new[] { "", "a=1&", "a[]=1&" })
+        var budget = new MergeBudget();
+
+        Decoder.ParseQueryStringValues("a=S&b=S", Returning(Items(3)), budget);
+
+        budget.Entries.Should().Be(0);
+        budget.Shared.Should().BeTrue();
+        budget.Entries.Should().Be(3);
+    }
+
+    // What only decode reads can be read while the query is parsed, when it is copied afterwards, or both.
+    [Fact]
+    public void ShouldNotTakeAPlainValueInACustomListForAContainer()
+    {
+        // The three items are one string.
+        var budget = new MergeBudget();
+
+        Decoder.ParseQueryStringValues("a=S", Returning(new UntypedList(Items(3))), budget);
+
+        budget.Shared.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("list", "a=S&b=1", false)]
+    [InlineData("list", "a=S&a=1", false)]
+    [InlineData("list", "a=S&a=1&a[]=1", false)]
+    [InlineData("list", "a=S", true)]
+    [InlineData("lazy", "a=S&b=1", false)]
+    [InlineData("lazy", "a=S&a=1", false)]
+    [InlineData("lazy", "a=S", true)]
+    [InlineData("map", "a=S&b=1", false)]
+    [InlineData("map", "a=S&a=1", false)]
+    [InlineData("set", "a=S&b=1", false)]
+    [InlineData("set", "a=S&a=1", false)]
+    [InlineData("standard list", "a=S&a=1&a[]=1", false)]
+    [InlineData("standard set", "a=S&a=1", false)]
+    public void ShouldSizeAndNoteOnceWhatAReturnedContainerHolds(string kind, string query, bool comma)
+    {
+        static IEnumerable<object?> Lazy(object? item)
         {
-            Action act = () => Qs.Decode(before + Query(150, _ => pair), Returning(map, listLimit: listLimit));
-            act.Should().NotThrow();
+            yield return item;
         }
+
+        var inner = Items(3);
+        object outer = kind switch
+        {
+            "list" => new UntypedList([inner]),
+            "lazy" => Lazy(inner),
+            "map" => new SortedDictionary<string, object?> { ["k"] = inner },
+            "set" => new SortedSet<object?>(Comparer<object?>.Create((_, _) => 0)) { inner },
+            "standard list" => new List<object?> { inner },
+            _ => new HashSet<object?> { inner }
+        };
+        var budget = new MergeBudget();
+
+        Decoder.ParseQueryStringValues(query, Returning(outer, comma, listLimit: 0), budget);
+
+        budget.Shared.Should().BeFalse();
+        budget.Entries.Should().Be(1 + 3);
     }
 
     [Fact]
-    public void ShouldCountByteArraysAndSetsOfNumbersThatJoinAListAsOneEntry()
+    public void ShouldCountFromWhereTheContainerWasReturnedAgain()
     {
-        var shared = new List<object?> { "v" };
-        var numbers = new SortedSet<int>(Enumerable.Range(0, 10_000));
-        var pairs = new List<KeyValuePair<string?, object?>> { new("x", shared), new("y", shared) };
-        for (var i = 0; i < 12; i++)
-            pairs.Add(new KeyValuePair<string?, object?>("file", new byte[10_000]));
+        // It is looked through later, when the count is long past that point.
+        var budget = new MergeBudget();
+        var list = new List<object?>();
+        budget.Returned(list);
+        budget.Spend(60_000);
+        budget.Returned(list);
+        budget.Spend(100_000); // 100,000 are counted now
 
-        Action bytes = () => Qs.Decode(pairs);
-        bytes.Should().NotThrow();
-        Action sets = () => Qs.Decode(Query(12, _ => "a=S"), Returning(numbers));
-        sets.Should().NotThrow();
-    }
+        Action act = () => budget.Spend(1);
 
-    [Fact]
-    public void ShouldNotCountACombinedListAgainForABracketSegment()
-    {
-        Action act = () => Qs.Decode(Query(50, _ => "a[]y=S"), Returning(Items(1000), listLimit: int.MaxValue));
-        act.Should().NotThrow();
-    }
-
-    [Theory]
-    [InlineData("a=S", "")]
-    [InlineData("a=S", "&a[]=1")]
-    public void ShouldCountACommaGroupThatJoinsAnotherOnce(string repeated, string after)
-    {
-        Action act = () => Qs.Decode(Query(95, _ => repeated) + after, Returning(Items(1000), comma: true));
-        act.Should().NotThrow();
-        act = () => Qs.Decode(Query(102, _ => repeated) + after, Returning(Items(1000), comma: true));
         act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
     }
 
     [Fact]
-    public void ShouldAllowForKeysThatHoldAnEqualsSignWhileTheQueryIsRead()
+    public void ShouldTakeBackOnlyWhatWasCounted()
     {
-        var name = $"[={new string('k', 200)}]";
-        var result = Qs.Decode(Query(101, i => $"p{i}{name}=S&p{i}{name}=x"), Returning(Items(1000)));
-        result.Should().HaveCount(101);
+        var budget = new MergeBudget();
+        budget.Spend(60_000); // before anything is held twice
+        budget.Shared = true;
+        budget.Spend(60_000);
+        budget.Refund(0, 60_000); // was never counted
+        budget.Refund(60_000, 10_000);
+        budget.Spend(50_000); // 100,000 are counted now
+
+        Action act = () => budget.Spend(1);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldTakeBackWhatWasCountedBeforeTheRepeatWasSeen()
+    {
+        var budget = new MergeBudget();
+        var list = new List<object?>();
+        budget.Returned(list);
+        budget.Returned(list);
+        budget.Spend(50_000);
+        budget.Refund(0, 50_000);
+        budget.Spend(100_000);
+
+        Action act = () => budget.Spend(1);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldTakeBackThePartOfAStepThatCounted()
+    {
+        var budget = new MergeBudget();
+        budget.Spend(60_000);
+        budget.Shared = true;
+        budget.Spend(40_000);
+        budget.Refund(50_000, 30_000); // 20,000 of these came after the repeat
+        budget.Spend(80_000); // 100,000 are counted now
+
+        Action act = () => budget.Spend(1);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
     }
 
     [Theory]
@@ -999,5 +1069,104 @@ public class DecodeMergeLimitTests
 
         map.Should().NotThrow();
         text.Should().NotThrow();
+    }
+
+    // A list that its own type enumerates, once.
+    private sealed class ReadOnce : List<object?>, IEnumerable<object?>
+    {
+        public int Reads { get; private set; }
+
+        IEnumerator<object?> IEnumerable<object?>.GetEnumerator()
+        {
+            object?[] items = Reads++ == 0 ? [.. this] : [];
+            return ((IEnumerable<object?>)items).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() =>
+            ((IEnumerable<object?>)this).GetEnumerator();
+    }
+
+    [Fact]
+    public void ShouldNotReadACallersOwnCollectionToMeasureIt()
+    {
+        // The count passes 100,000 while the query is read, within the limit the long part gives: what the decoder
+        // returned is looked through then.
+        var once = new ReadOnce { "x", "y" };
+        var items = Items(1000);
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) => kind != DecodeKind.Value ? s : s == "O" ? once : s == "S" ? items : s
+        };
+        var query = "z=O&" + new string('k', 30_000) + "&" + Query(100, i => $"p{i}=S&p{i}=x");
+
+        var result = Qs.Decode(query, options);
+
+        result["z"].Should().BeEquivalentTo(new object?[] { "x", "y" });
+        once.Reads.Should().Be(1);
+    }
+
+    [Fact]
+    public void ShouldAllowForPartsWithoutAnEqualsSignWhileTheQueryIsRead()
+    {
+        var result = Qs.Decode(
+            new string('k', 20_000) + "&" + Query(101, i => $"p{i}=S&p{i}=x"), Returning(Items(1000)));
+
+        result.Should().HaveCount(102);
+    }
+
+    // A value that is not spread is one entry of the list or map it joins, however much it holds.
+    [Theory]
+    [InlineData("a=S", 20)]
+    [InlineData("a=S", int.MaxValue)]
+    [InlineData("a[]=S", int.MaxValue)]
+    public void ShouldCountAMapThatJoinsAListAsOneEntry(string pair, int listLimit)
+    {
+        var map = Enumerable.Range(0, 1000).ToDictionary(i => $"k{i}", _ => (object?)"v");
+        foreach (var before in new[] { "", "a=1&", "a[]=1&" })
+        {
+            Action act = () => Qs.Decode(before + Query(150, _ => pair), Returning(map, listLimit: listLimit));
+            act.Should().NotThrow();
+        }
+    }
+
+    [Fact]
+    public void ShouldCountByteArraysAndSetsOfNumbersThatJoinAListAsOneEntry()
+    {
+        var shared = new List<object?> { "v" };
+        var numbers = new SortedSet<int>(Enumerable.Range(0, 10_000));
+        var pairs = new List<KeyValuePair<string?, object?>> { new("x", shared), new("y", shared) };
+        for (var i = 0; i < 12; i++)
+            pairs.Add(new KeyValuePair<string?, object?>("file", new byte[10_000]));
+
+        Action bytes = () => Qs.Decode(pairs);
+        bytes.Should().NotThrow();
+        Action sets = () => Qs.Decode(Query(12, _ => "a=S"), Returning(numbers));
+        sets.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldNotCountACombinedListAgainForABracketSegment()
+    {
+        Action act = () => Qs.Decode(Query(50, _ => "a[]y=S"), Returning(Items(1000), listLimit: int.MaxValue));
+        act.Should().NotThrow();
+    }
+
+    [Theory]
+    [InlineData("a=S", "")]
+    [InlineData("a=S", "&a[]=1")]
+    public void ShouldCountACommaGroupThatJoinsAnotherOnce(string repeated, string after)
+    {
+        Action act = () => Qs.Decode(Query(95, _ => repeated) + after, Returning(Items(1000), comma: true));
+        act.Should().NotThrow();
+        act = () => Qs.Decode(Query(102, _ => repeated) + after, Returning(Items(1000), comma: true));
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldAllowForKeysThatHoldAnEqualsSignWhileTheQueryIsRead()
+    {
+        var name = $"[={new string('k', 200)}]";
+        var result = Qs.Decode(Query(101, i => $"p{i}{name}=S&p{i}{name}=x"), Returning(Items(1000)));
+        result.Should().HaveCount(101);
     }
 }

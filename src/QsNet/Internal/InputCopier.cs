@@ -96,12 +96,9 @@ internal sealed class InputCopier(
         // and IEnumerable<int>, or expose a different non-generic IEnumerable view) are always copied.
         if (decoderResults && IsTrustedPrimitiveSequence(value))
         {
-            // Kept or copied, a container that occurs twice starts the merge limit.
-            if (budget is not null)
-            {
-                _copies[value] = value;
-                Size(value, KeptCount(value));
-            }
+            // One that occurs twice is found among the returned containers. A standard one is measured there too.
+            if (budget is not null && !Decoder.IsStandardCollection(value))
+                Size(value, MergeBudget.SizeOf(value));
 
             return value;
         }
@@ -141,17 +138,31 @@ internal sealed class InputCopier(
         {
             var (source, target) = _pending.Dequeue();
             var setMembers = 0;
+            // For decoder results, only a custom or lazy container is measured here, and what it holds is noted
+            // down once: the standard ones are looked through with what the decoder returned.
+            var ownRead = decoderResults && budget is not null && !Decoder.IsStandardCollection(source);
+            var note = ownRead && !budget!.IsSized(source);
             switch (target)
             {
                 case Dictionary<object, object?> targetMap when source is IDictionary map:
                     foreach (DictionaryEntry entry in map)
+                    {
+                        if (note)
+                            budget!.Held(entry.Value);
                         targetMap[KeyOf(entry.Key)] = CopyShallow(entry.Value);
+                    }
+
                     break;
                 case HashSet<object?> targetSet when source is IEnumerable items:
                     {
                         var members = new List<object?>();
                         foreach (var item in items)
+                        {
+                            if (note)
+                                budget!.Held(item);
                             members.Add(CopyShallow(item));
+                        }
+
                         _setFills.Add((targetSet, members));
                         // The set itself is filled after the walk, so count its members here.
                         setMembers = members.Count;
@@ -159,12 +170,17 @@ internal sealed class InputCopier(
                     }
                 case List<object?> targetList when source is IEnumerable items:
                     foreach (var item in items)
+                    {
+                        if (note)
+                            budget!.Held(item);
                         targetList.Add(CopyShallow(item));
+                    }
+
                     break;
             }
 
             // Counted from the copy, so a source that does not know its length counts too.
-            if (budget is not null)
+            if (budget is not null && (!decoderResults || ownRead))
                 Size(source, setMembers + MergeBudget.SizeOf(target));
         }
 
@@ -173,8 +189,7 @@ internal sealed class InputCopier(
         _created.Clear();
     }
 
-    // Adds a container of the input to the size. A decoder result can be there already: the parser measures what it
-    // returns, and marks what it builds itself.
+    // Adds a container of the input to the size.
     private void Size(object source, long entries)
     {
         if (budget is null || ReferenceEquals(source, _root))
@@ -184,20 +199,6 @@ internal sealed class InputCopier(
             budget.Size(source, entries);
         else
             budget.Entries += entries;
-    }
-
-    // The entries of a sequence that is kept as it is. A standard collection is counted without running caller code;
-    // a lazy sequence could run it, so it is left out of the size.
-    private static long KeptCount(object value)
-    {
-        if (value is ICollection collection)
-            return collection.Count;
-
-        var count = 0L;
-        if (value.GetType() is { IsGenericType: true } type && type.GetGenericTypeDefinition() == typeof(HashSet<>))
-            foreach (var _ in (IEnumerable)value)
-                count++;
-        return count;
     }
 
     private static bool IsTrustedPrimitiveSequence(object value)
