@@ -623,7 +623,8 @@ internal static class Decoder
 
     private static object? MaterializeUntrustedCollection(object? value, MergeBudget? budget)
     {
-        if (value is null || Utils.IsOverflow(value) || IsTrustedCountCollection(value))
+        // A string is kept as it is; it is the usual value, so it skips the checks below.
+        if (value is null or string || Utils.IsOverflow(value) || IsTrustedCountCollection(value))
             return value;
 
         if (value is IEnumerable<object?> items)

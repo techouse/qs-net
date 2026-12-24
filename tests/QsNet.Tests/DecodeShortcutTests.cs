@@ -87,6 +87,33 @@ public class DecodeShortcutTests
 
     #endregion
 
+    #region a repeated key whose values are not all strings
+
+    [Fact]
+    public void ShouldSpreadASequenceRepeatedBetweenStrings()
+    {
+        var reads = 0;
+        var options = new DecodeOptions
+        {
+            Decoder = (value, _) => value == "seq" ? Once() : value
+        };
+
+        var result = Qs.Decode("a=x&a=seq&a=y", options);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("x", "1", "2", "y");
+        reads.Should().Be(1);
+        return;
+
+        IEnumerable<object?> Once()
+        {
+            reads++;
+            yield return "1";
+            yield return "2";
+        }
+    }
+
+    #endregion
+
     private sealed class FixedParts(params string[] parts) : IDelimiter
     {
         public IEnumerable<string> Split(string input) => parts;
