@@ -30,8 +30,8 @@ public static class Qs
     ///     When the input holds one container in several places, such as a list a custom decoder returns for several
     ///     values, the entries decode reads, copies and scans are counted, and decoding stops past 100,000 or, for a
     ///     large input, ten times its size. The size is the length of the top-level keys plus the entries of each
-    ///     container the caller or the decoder gave, counted once, plus the items that comma values of object or pair
-    ///     input split into.
+    ///     container the caller or the decoder gave, counted once, plus each value of a query string, or the items that
+    ///     comma values of object or pair input split into.
     /// </remarks>
     /// <exception cref="ArgumentException">If the input is not a string, dictionary, or key-value sequence</exception>
     /// <exception cref="InvalidOperationException">

@@ -492,7 +492,9 @@ internal static class Decoder
                     // A list is copied here, however long merging has made it.
                     if (budget is not null && Utils.IsListLike(leaf))
                     {
-                        budget.Spend(obj is List<object?> copy ? Utils.CountElements(copy) : MergeBudget.SizeOf(obj));
+                        var elements = obj is List<object?> copy ? Utils.CountElements(copy) : MergeBudget.SizeOf(obj);
+                        budget.Spend(elements);
+                        budget.Holes(leaf!, MergeBudget.SizeOf(leaf) - elements);
                         // The next `[]` segment can take this copy as it is.
                         if (i > 0 && chain[i - 1] == "[]")
                             budget.Combined(obj);

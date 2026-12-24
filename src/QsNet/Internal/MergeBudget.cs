@@ -17,16 +17,15 @@ namespace QsNet.Internal;
 ///         Nothing is counted until a container is met a second time, by identity, in the input or among the values a
 ///         custom decoder returned. Counted are the entries each merge walks, the entries of each list or map that
 ///         merging copies or scans, and what combining a repeated key or turning a comma group past the list limit
-///         into a map copies, and the entries of each container that a set with a comparer of the caller is given, as that
-///         comparer may read them. A hole of a list built from index keys is not an entry, except where a merge walks a list
-///         with holes as its source once more. Numeric entity conversion and
-///         compaction are not counted.
+///         into a map copies, and the entries of each container that a set with a comparer of the caller is given, as
+///         that comparer may read them. A hole of a list built from index keys is not an entry, except where decode
+///         walks or copies that list as a source once more. Numeric entity conversion and compaction are not counted.
 ///     </para>
 ///     <para>
 ///         The limit follows the size of the input: the length of its top-level keys, the entries of each container the
-///         caller or the decoder gave, counted once, and the items that comma values of object or pair input split
-///         into. What decode builds itself is never part of it. Past the limit, decoding stops with
-///         <see cref="InvalidOperationException" />.
+///         caller or the decoder gave, counted once, each value of a query string, and the items that comma values of
+///         object or pair input split into. What decode builds itself is never part of it. Past the limit, decoding
+///         stops with <see cref="InvalidOperationException" />.
 ///     </para>
 ///     <para>
 ///         The containers a decoder returns are only noted when they arrive. They are looked through once the count
@@ -56,8 +55,8 @@ internal sealed class MergeBudget
     // The lists that combining built, and their copies. Nothing else holds them.
     private HashSet<object>? _combined;
 
-    // The lists with holes that a merge has walked as its source.
-    private HashSet<object>? _holed;
+    // The lists with holes that decode has walked or copied. Held weakly, as decode drops most of them after one walk.
+    private ConditionalWeakTable<object, object>? _holed;
 
     // The count when a container was first met a second time.
     private long _from = long.MaxValue;
@@ -124,14 +123,20 @@ internal sealed class MergeBudget
     public bool IsCombined(object list) => _combined?.Contains(list) == true;
 
     /// <summary>
-    ///     Counts the holes of a list that a merge walks as its source, from the second such walk on, as each walk
-    ///     may write them into another target. The first walk of a list that index keys made is not counted.
+    ///     Counts the holes of a list that decode walks or copies as a source, from the second time on, as each time
+    ///     may write them into another list. The first time of a list that index keys made is not counted.
     /// </summary>
     /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
     public void Holes(object source, long holes)
     {
-        if (holes > 0 && !(_holed ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(source))
+        if (holes <= 0)
+            return;
+
+        _holed ??= new ConditionalWeakTable<object, object>();
+        if (_holed.TryGetValue(source, out _))
             Spend(holes);
+        else
+            _holed.Add(source, Marked);
     }
 
     /// <summary>

@@ -5,9 +5,11 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using FluentAssertions;
 using QsNet.Enums;
+using QsNet.Internal;
 using QsNet.Models;
 using Xunit;
 
@@ -1152,5 +1154,54 @@ public class DecodeMergeLimitTests
         var empty = Array.Empty<object?>();
 
         Decoding("x=L&y=L&" + query, Decoding(() => empty, listLimit: 200_000)).Should().NotThrow();
+    }
+
+    // One list gets holes from an index key and is then copied by each of the other keys.
+    [Theory]
+    [InlineData("p{0}[]", false)]
+    [InlineData("[p{0}]", true)]
+    public void ShouldCountTheHolesOfASharedListThatIsCopiedAgain(string key, bool afterAValue)
+    {
+        var shared = Items(1);
+        var input = new Dictionary<string, object?> { ["a"] = shared, ["a[998]"] = "x" };
+        for (var i = 0; i < 200; i++)
+        {
+            if (afterAValue)
+                input[$"p{i}"] = "y";
+            input[string.Format(key, i)] = shared;
+        }
+
+        Decoding(input, new DecodeOptions { ListLimit = 1000 })
+            .Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
+
+    [Fact]
+    public void ShouldNotCountTheHolesOfASourceThatJoinsAValueOnce()
+    {
+        var empty = Array.Empty<object?>();
+
+        Decoding("x=L&y=L&a=y&a[150000]=x", Decoding(() => empty, listLimit: 200_000)).Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldNotKeepAListWithHolesAliveAfterItWasWalked()
+    {
+        var budget = new MergeBudget();
+        var list = Walk(budget);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        list.IsAlive.Should().BeFalse();
+        GC.KeepAlive(budget);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference Walk(MergeBudget budget)
+        {
+            var source = new List<object?> { Undefined.Instance, "x" };
+            budget.Holes(source, 1);
+            return new WeakReference(source);
+        }
     }
 }

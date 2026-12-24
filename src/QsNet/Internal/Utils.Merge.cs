@@ -796,7 +796,13 @@ internal static partial class Utils
         else
             combined.Add(source);
 
-        budget?.Spend(CountElements(combined));
+        if (budget is not null)
+        {
+            var elements = CountElements(combined);
+            budget.Spend(elements);
+            budget.Holes(source, combined.Count - elements);
+        }
+
         return EnforceListLimit(combined, options);
     }
 
