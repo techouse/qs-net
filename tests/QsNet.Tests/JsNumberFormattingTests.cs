@@ -12,7 +12,8 @@ namespace QsNet.Tests;
 
 /// <summary>
 ///     Floating-point values are written like JavaScript <c>String(x)</c>, whatever the current culture. Expected values
-///     come from Node (<c>String(x)</c> and qs 6.17.1 <c>stringify</c>).
+///     for <c>double</c> come from Node (<c>String(x)</c> and qs 6.17.2 <c>stringify</c>). <c>float</c> and
+///     <c>decimal</c> have no JavaScript counterpart.
 /// </summary>
 public class JsNumberFormattingTests
 {

@@ -13,8 +13,9 @@ using Xunit;
 namespace QsNet.Tests;
 
 /// <summary>
-///     Regressions found by the independent reviews of the qs 6.17.2 sync. Expected values are what Node
-///     <c>qs@6.17.2</c> returns, except where a test says otherwise.
+///     Regressions found by the independent reviews of the qs 6.17.2 sync. Where Node has the same input, expected
+///     values are what <c>qs@6.17.2</c> returns (a date has more fraction digits here), except where a test says
+///     otherwise. Cases with custom decoder containers, typed dictionaries or one-shot sequences pin QsNet behaviour.
 /// </summary>
 public class Qs6172RemediationTests
 {

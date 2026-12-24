@@ -13,8 +13,11 @@ using Xunit;
 namespace QsNet.Tests;
 
 /// <summary>
-///     Behaviors introduced by Node qs 6.17.2. Expected values come from the qs 6.17.2 reference implementation,
-///     except where a test names a documented cross-port decision (A, B, D9, D10).
+///     Behaviors introduced by Node qs 6.17.2. Where a test passes only values and options that both libraries have,
+///     the expected values are what qs 6.17.2 returns, apart from the seven fraction digits of a date, the order of
+///     plain and <c>[]</c> values under one key (Node qs <c>main</c>, <c>0ca5fa89</c>, not in 6.17.2),
+///     <c>SkipNulls</c> also omitting an empty string, and documented cross-port decisions (A, B, D9, D10). Cases with
+///     a custom encoder, decoder or date serializer, or a .NET-only type or option, pin QsNet behaviour.
 /// </summary>
 public class Qs6172CompatibilityTests
 {

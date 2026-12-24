@@ -12,8 +12,9 @@ using Xunit;
 namespace QsNet.Tests;
 
 /// <summary>
-///     Decoding behaviors introduced by Node qs 6.16.1 through 6.17.1. Expected values come from the qs 6.17.1 reference
-///     implementation, except where a test names a documented cross-port decision (D4, D6, D9, D10).
+///     Decoding behaviors introduced by Node qs 6.16.1 through 6.17.1. The expected values of <c>Qs.Decode</c> calls
+///     are what qs 6.17.2 returns (some changed after 6.17.1), except where a test names a documented cross-port
+///     decision (D4, D6, D9, D10).
 /// </summary>
 public class Qs6171CompatibilityTests
 {
