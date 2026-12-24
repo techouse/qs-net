@@ -71,10 +71,24 @@ public class DecodeShortcutTests
         result["a"].Should().BeOfType<List<object?>>().Which.Should().Equal("1", "2", "3");
     }
 
+    #endregion
+
+    #region a key repeated past the list limit
+
+    [Fact]
+    public void ShouldKeepEveryValueOfAKeyThatGrowsFromAListIntoAMap()
+    {
+        var result = Qs.Decode("a=0&a=1&a=2&a=3&a=4&a=5", new DecodeOptions { ListLimit = 3 });
+
+        var map = result["a"].Should().BeOfType<Dictionary<string, object?>>().Which;
+        map.Keys.Should().Equal("0", "1", "2", "3", "4", "5");
+        map.Values.Should().Equal("0", "1", "2", "3", "4", "5");
+    }
+
+    #endregion
+
     private sealed class FixedParts(params string[] parts) : IDelimiter
     {
         public IEnumerable<string> Split(string input) => parts;
     }
-
-    #endregion
 }

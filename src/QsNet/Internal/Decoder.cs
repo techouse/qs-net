@@ -962,6 +962,9 @@ internal static class Decoder
                   && ReferenceEquals(owned, existing);
 
         var combined = CombineDuplicateValue(existing, value, own, options, ref lazySnapshots, budget);
+        // Grown in place, so the key owns it already.
+        if (own && ReferenceEquals(combined, existing))
+            return combined;
         if (combined is List<object?> || Utils.IsOverflow(combined))
             (ownedContainers ??= new Dictionary<string, object>(StringComparer.Ordinal))[key] = combined;
         else
