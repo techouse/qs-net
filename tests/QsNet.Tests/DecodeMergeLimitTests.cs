@@ -1056,13 +1056,29 @@ public class DecodeMergeLimitTests
         (comparer.Read - 100_000L * given).Should().BeLessThan(2_000_000);
     }
 
-    [Fact]
-    public void ShouldNotCountASharedMemberForASetThatHashesItByReference()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldNotCountASharedMemberForASetThatHashesItByReference(bool reference)
     {
         var large = Items(100_000);
-        var options = Decoding(() => new HashSet<object?> { large });
+        var comparer = reference ? System.Collections.Generic.ReferenceEqualityComparer.Instance : null;
+        var options = Decoding(() => new HashSet<object?>(comparer) { large });
 
         Decoding(Query(500, i => $"p{i}=L&p{i}[0]=x"), options).Should().NotThrow();
+    }
+
+    // The one list of the decoder grows by index keys after the sets that hold it have been filled.
+    [Fact]
+    public void ShouldCountWhatTheComparerOfASetReadsWhenTheResultIsBuilt()
+    {
+        var shared = new List<object?> { "v" };
+        var comparer = new Contents();
+        var options = Decoding(
+            () => new HashSet<object?>(comparer) { shared }, () => shared, listLimit: 1000);
+        var query = Query(200, i => $"p{i}=L") + "&a=S&" + Query(700, i => $"a[{i + 1}]=v");
+
+        Decoding(query, options).Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
     }
 
     [Fact]
