@@ -668,11 +668,15 @@ internal static class Decoder
             ? existing
             : MaterializeUntrustedCollection(SnapshotLazyEnumerable(existing, ref lazySnapshots, budget), budget);
         var right = MaterializeUntrustedCollection(SnapshotLazyEnumerable(value, ref lazySnapshots, budget), budget);
-        if (own && left is List<object?> list && TryAppend(list, right, options.ListLimit))
+        if (own && left is List<object?> list)
         {
-            // Appending in place counts the entries of the value, not those of the list it joins.
-            budget?.Spend(JoinedEntries(right));
-            return list;
+            var before = list.Count;
+            if (TryAppend(list, right, options.ListLimit))
+            {
+                // Appending in place counts the entries of the value, not those of the list it joins.
+                budget?.Spend(list.Count - before);
+                return list;
+            }
         }
 
         // `CombineWithLimit` mutates a mutable overflow target in place, so copy one that was not created here.
@@ -1023,7 +1027,17 @@ internal static class Decoder
             return true;
         }
 
-        if (value is IEnumerable<object?> || value is IList and not byte[])
+        if (value is IEnumerable<object?> sequence)
+        {
+            // Such as an ArraySegment<T> or an ImmutableHashSet<T>, which are trusted but no IList.
+            if (!IsTrustedCountCollection(value) || list.Count > limit - MergeBudget.SizeOf(value))
+                return false;
+            foreach (var item in sequence)
+                list.Add(item);
+            return true;
+        }
+
+        if (value is IList and not byte[])
             return false;
 
         if (list.Count >= limit || Utils.IsOverflow(value))

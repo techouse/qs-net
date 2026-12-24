@@ -34,7 +34,8 @@ public static class Qs
     /// <remarks>
     ///     A custom decoder can return one list, map or set for several values, and object input can hold one in
     ///     several places. For such input, decode counts the entries it reads, copies or scans while it combines
-    ///     repeated keys and merges values, and stops past 100,000, or ten times the size of the input if that is more.
+    ///     repeated keys and merges values, and those that the own comparer of a set may read, and stops past 100,000,
+    ///     or ten times the size of the input if that is more.
     ///     The size is the length of the top-level keys, plus the entries of each container the caller or the decoder
     ///     gave, counted once, plus each value of a query string, or the items that comma values of object or pair
     ///     input split into.

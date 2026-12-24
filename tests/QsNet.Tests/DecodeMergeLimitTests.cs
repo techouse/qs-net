@@ -1485,4 +1485,101 @@ public class DecodeMergeLimitTests
 
         act.Should().NotThrow();
     }
+
+    // Trusted collections that are no IList, and a list to compare them with.
+    private static readonly Dictionary<string, Func<int, object>> OtherCollections = new()
+    {
+        ["List<object>"] = Items,
+        ["ArraySegment<object>"] = count => new ArraySegment<object?>(Items(count).ToArray()),
+        ["ArraySegment<string>"] = count => new ArraySegment<string>(Texts(count)),
+        ["ImmutableHashSet<string>"] = count => Texts(count).ToImmutableHashSet(),
+        ["SortedList<int, string>.Values"] = count =>
+            new SortedList<int, string>(Enumerable.Range(0, count).ToDictionary(i => i, i => $"v{i}")).Values
+    };
+
+    public static TheoryData<string> OtherCollectionNames => [.. OtherCollections.Keys];
+
+    private static string[] Texts(int count) => Enumerable.Range(0, count).Select(i => $"v{i}").ToArray();
+
+    [Theory]
+    [MemberData(nameof(OtherCollectionNames))]
+    public void ShouldAppendANewCollectionForEachValueInPlace(string kind)
+    {
+        // The empty list occurs twice, and every other container is a new one.
+        var options = new DecodeOptions
+        {
+            ListLimit = 10_000_000,
+            DecoderWithKind = (s, _, part) => part != DecodeKind.Value ? s
+                : s == "E" ? Array.Empty<object?>()
+                : s == "S" ? OtherCollections[kind](1000)
+                : s
+        };
+
+        var result = Qs.Decode("x=E&y=E&" + Query(200, _ => "a=S"), options);
+
+        result["a"].Should().BeOfType<List<object?>>().Which.Should().HaveCount(200_000);
+    }
+
+    [Theory]
+    [MemberData(nameof(OtherCollectionNames))]
+    public void ShouldCountOneCollectionThatJoinsAKeyOften(string kind)
+    {
+        foreach (var listLimit in new[] { 20, 10_000_000 })
+        {
+            var act = () => Qs.Decode(
+                Query(500, _ => "a=S"),
+                Returning(OtherCollections[kind](1000), listLimit: listLimit)
+            );
+
+            act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(OtherCollectionNames))]
+    public void ShouldKeepTheListLimitForEveryCollection(string kind)
+    {
+        // Three values of two items: six fit a limit of six, and not one of five.
+        var fits = Qs.Decode("a=S&a=S&a=S", Returning(OtherCollections[kind](2), listLimit: 6));
+        var over = Qs.Decode("a=S&a=S&a=S", Returning(OtherCollections[kind](2), listLimit: 5));
+
+        fits["a"].Should().BeOfType<List<object?>>().Which.Should().HaveCount(6);
+        over["a"].Should().BeAssignableTo<System.Collections.IDictionary>().Which.Count.Should().Be(6);
+    }
+
+    [Fact]
+    public void ShouldCountWhatTheComparerOfASetMayReadOfNumbers()
+    {
+        foreach (var numbers in new object[]
+                 {
+                     new HashSet<int>(Enumerable.Range(0, 100_000)),
+                     new ArraySegment<int>(new int[100_000])
+                 })
+        {
+            var options = new DecodeOptions
+            {
+                DecoderWithKind = (s, _, kind) =>
+                    kind == DecodeKind.Value && s == "S" ? new HashSet<object?>(new Contents()) { numbers } : s
+            };
+
+            var act = () => Qs.Decode(Query(100, i => $"p{i}=S"), options);
+
+            act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+        }
+    }
+
+    [Fact]
+    public void ShouldAllowForAnEmptySegmentWithoutAnArrayInASetWithAComparer()
+    {
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) => kind == DecodeKind.Value && s == "S"
+                ? new HashSet<object?>(new Contents()) { default(ArraySegment<int>) }
+                : s
+        };
+
+        var act = () => Qs.Decode("a=S&b=S", options);
+
+        act.Should().NotThrow();
+    }
 }

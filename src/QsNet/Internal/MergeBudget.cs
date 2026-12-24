@@ -174,8 +174,32 @@ internal sealed class MergeBudget
 
         var entries = 0L;
         foreach (var member in members)
-            entries += SizeOf(member);
+            entries += EntriesOf(member);
         Spend(entries);
+    }
+
+    // As SizeOf, and also for a standard collection of numbers that does not say its count without its type, such as a
+    // HashSet<int>. Counting one reads no more than the comparer may.
+    private static long EntriesOf(object? member)
+    {
+        if (member is string || member is not IEnumerable items)
+            return 0;
+
+        try
+        {
+            var entries = SizeOf(member);
+            if (entries > 0 || member is ICollection || !Decoder.IsStandardCollection(member))
+                return entries;
+
+            foreach (var _ in items)
+                entries++;
+            return entries;
+        }
+        catch (InvalidOperationException)
+        {
+            // The default value of a list struct, such as ImmutableArray<T>, holds nothing.
+            return 0;
+        }
     }
 
     /// <summary>Counts <paramref name="entries" />.</summary>
@@ -292,6 +316,8 @@ internal sealed class MergeBudget
             SparseList sparse => sparse.ElementCount,
             ICollection collection => collection.Count,
             ICollection<object?> set => set.Count,
+            // Such as an ArraySegment<string>. A type of the caller is not asked, as that runs its code.
+            IReadOnlyCollection<object?> items when Decoder.IsStandardCollection(container) => items.Count,
             _ => 0
         };
 }

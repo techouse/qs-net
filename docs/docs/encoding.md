@@ -87,8 +87,8 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 **Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,`, so with encoding on `["c,d", "e"]` is `a=c%2Cd,e` (older QsNet versions wrote `%2C` between items); with `Encode = false`, as in the examples above, it is `a=c,d,e`. You can also set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
 
 A comma list is one value, so a container inside it gets no keys of its own. A nested list, set or lazy sequence is
-joined into one item, and with encoding on its commas are written as `%2C`. A dictionary (`IDictionary`) inside a
-comma list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
+joined into one item, and with encoding on its commas are written as `%2C`. A dictionary of any kind inside a comma
+list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
 written as a list. A custom encoder is given a nested list or array without `DateTime`, `DateTimeOffset`, `DateOnly` or
 `TimeOnly` values, lazy sequences or cycles as it is, and may be given a `List<object?>` copy otherwise.
 

@@ -656,8 +656,8 @@ the comma format when you'd like to drop `null` entries instead of keeping empty
 `["one", null, "two"]` becomes `one,two`).
 
 A comma list is one value, so a container inside it gets no keys of its own. A nested list, set or lazy sequence is
-joined into one item, and with encoding on its commas are written as `%2C`. A dictionary (`IDictionary`) inside a
-comma list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
+joined into one item, and with encoding on its commas are written as `%2C`. A dictionary of any kind inside a comma
+list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
 written as a list. A custom encoder is given a nested list or array without `DateTime`, `DateTimeOffset`, `DateOnly` or
 `TimeOnly` values, lazy sequences or cycles as it is, and may be given a `List<object?>` copy otherwise.
 

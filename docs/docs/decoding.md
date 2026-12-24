@@ -85,7 +85,8 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
   - Counted are the entries each merge walks, the entries of each list or map that merging copies or scans, and what
     is copied or appended while a repeated key is combined, `a` is folded with `a[]`, or a comma group past the list
     limit is turned into a map. A value that joins a list as one element, such as a map or a `byte[]`, counts as one
-    entry, however much it holds.
+    entry, however much it holds. For a set with its own comparer, the entries of each container in it are counted too,
+    as the comparer may read them.
   - The size of the input is the length of its top-level keys, plus the entries of each list, map or set that the
     caller or the decoder gave, counted once however often it is used, plus each value of a query string, or the items
     that comma values of object or pair input split into.
