@@ -78,9 +78,9 @@ Package reference:
 The core package targets `net10.0` and `netstandard2.0`, so it can be consumed
 by modern .NET and compatible .NET Standard projects. `QsNet.AspNetCore`
 targets `net10.0`; `QsNet.Flurl`, `QsNet.Refit`, and `QsNet.RestSharp` also
-target `netstandard2.0`. For older TFMs that need Latin1/code-page encodings,
-remind users to register the code pages provider before using
-`Encoding.GetEncoding("iso-8859-1")`.
+target `netstandard2.0`. `iso-8859-1` is built into .NET, so no code pages
+provider is needed: use `Encoding.GetEncoding("iso-8859-1")` where
+`Encoding.Latin1` is unavailable.
 
 ## Public API
 
@@ -193,11 +193,17 @@ with QsNet first, then attach the already encoded query to the target URL or
 request surface. This is intentional: do not pass complete qs-style query
 strings back through framework helpers that would double-encode `%5B` and `%5D`.
 
-Most adapter encoding methods accept dictionaries, non-generic dictionaries,
-`IEnumerable<KeyValuePair<string, object?>>`, enumerables, arrays, and anonymous
-or DTO objects with public readable instance properties. They normalize object
-graphs before calling `Qs.Encode`; cyclic object graphs throw
-`InvalidOperationException`.
+The Flurl, Refit, and RestSharp adapters accept dictionaries, non-generic
+dictionaries, `IEnumerable<KeyValuePair<string, object?>>`, enumerables, arrays,
+and anonymous or DTO objects with public readable instance properties. They
+normalize object graphs before calling `Qs.Encode`.
+
+`QsNet.AspNetCore` passes the data to `Qs.Encode` as it is, so use dictionaries,
+lists, or arrays there. It does not read object properties (an anonymous object
+or DTO adds nothing to the URL), and it writes a list of `KeyValuePair` as a
+list of items.
+
+A cyclic graph that an adapter walks throws `InvalidOperationException`.
 
 Adapter methods ignore `EncodeOptions.AddQueryPrefix` by forcing no leading `?`;
 the URL/request integration owns the separator.
@@ -210,11 +216,13 @@ or URL types:
 ```csharp
 using QsNet.AspNetCore;
 
-var url = "/api/search#results".AddQueryString(new
+var url = "/api/search#results".AddQueryString(new Dictionary<string, object?>
 {
-    filter = new { name = "Alice" },
-    tags = new[] { "one", "two" },
+    ["filter"] = new Dictionary<string, object?> { ["name"] = "Alice" },
+    ["tags"] = new List<object?> { "one", "two" },
 });
+
+// /api/search?filter%5Bname%5D=Alice&tags%5B0%5D=one&tags%5B1%5D=two#results
 ```
 
 `AddQueryString` works on `string` and `Uri`, preserves fragments, chooses `?`
@@ -261,8 +269,9 @@ returns an empty string, `SetQsQueryParams` clears the query. The `Url` overload
 mutate and return the same `Url` instance. String and `Uri` overloads create a
 Flurl `Url`.
 
-For Flurl.Http chains, append QsNet query parameters before sending, then call
-the usual Flurl.Http method such as `GetJsonAsync<T>()`.
+For Flurl.Http chains, append QsNet query parameters to the string, `Uri`, or
+`Url` first, then call the usual Flurl.Http method such as `GetJsonAsync<T>()`.
+The helpers do not extend `IFlurlRequest`.
 
 ### Refit
 
@@ -387,7 +396,7 @@ Use these options with `Qs.Decode(query, new DecodeOptions { ... })`:
 - List limits: default `ListLimit` is `20`; explicit numeric indices at or above
   the limit become dictionary keys. Implicit, comma, duplicate, and mixed list
   growth that exceeds the limit becomes a numeric-keyed dictionary preserving
-  every value, or throws when `ThrowOnLimitExceeded = true`.
+  every value. With `ThrowOnLimitExceeded = true` both cases throw instead.
 - List parsing is disabled only by `ParseLists = false`; the number of top-level
   parameters does not change list parsing.
 - Comma-separated values such as `a=b,c`: `Comma = true`.
@@ -447,7 +456,7 @@ Use these options with `Qs.Encode(data, new EncodeOptions { ... })`:
 - Disable percent encoding entirely for debugging or documented examples:
   `Encode = false`.
 - Emit `null` without `=`: `StrictNullHandling = true`.
-- Omit `null` keys: `SkipNulls = true`.
+- Omit `null` values and empty strings: `SkipNulls = true`.
 - Emit empty lists as `foo[]`: `AllowEmptyLists = true`.
 - Legacy form spaces as `+`: `Format = Format.Rfc1738`; the default is
   `Format.Rfc3986`, which emits spaces as `%20`.
@@ -490,8 +499,9 @@ or `"null"` into numbers, booleans, or nulls unless the user supplies a custom
 decoder or post-processes the result.
 
 Use `Dictionary<string, object?>` for object-like values and `List<object?>` for
-list-like values in examples. Avoid anonymous objects when callers need exact
-dictionary/list query semantics.
+list-like values in examples. `Qs.Encode` does not read object properties: an
+anonymous object or DTO gives an empty string as the root and its `ToString()`
+text as a value.
 
 Root scalar values, `null`, empty dictionaries, and empty containers generally
 encode to an empty string. Empty lists only render when `AllowEmptyLists = true`
@@ -514,15 +524,19 @@ Warn or adjust before giving code for these cases:
   list overflow becomes a numeric-keyed dictionary that preserves every value.
 - `StrictDepth = true` throws on well-formed depth overflow; with the default
   `false`, the remainder beyond `Depth` is kept as a trailing key segment.
-- Built-in charset handling supports UTF-8 and ISO-8859-1/Latin1; other
-  encodings require a custom `Encoder` or `Decoder`.
+- `Charset` accepts only UTF-8 and ISO-8859-1/Latin1; anything else throws
+  `ArgumentException`, also with a custom `Encoder` or `Decoder`. For another
+  encoding, keep the default `Charset` and convert in the custom `Encoder` or
+  `DecoderWithKind`, which are given the value before any conversion.
 - `EncodeOptions.Encoder` is ignored when `Encode = false`.
-- Combining `EncodeValuesOnly = true` and `EncodeDotInKeys = true` encodes only
-  dots in keys; values remain otherwise unchanged.
+- With `EncodeValuesOnly = true` and `EncodeDotInKeys = true`, values are
+  percent-encoded as usual and keys are left as they are, except that literal
+  dots in them become `%2E`.
 - `DecodeOptions.Comma` parses simple comma-separated values, but does not
   decode nested dictionary syntax such as `a={b:1},{c:d}`.
-- `ListFormat.Comma` changes how lists are represented and can be ambiguous for
-  scalar values that themselves contain commas.
+- With `ListFormat.Comma`, a comma inside a list element is written as `%2C` and
+  the separator as `,`. With `Encode = false`, or a server that percent-decodes
+  before it splits, the two cannot be told apart.
 - Web framework query abstractions may flatten, group, sort, or pre-decode
   values. Prefer `Qs.Decode` on the raw query string when qs-style nested or
   repeated values matter.
