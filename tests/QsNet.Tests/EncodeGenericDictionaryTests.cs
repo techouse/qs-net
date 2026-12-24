@@ -274,6 +274,24 @@ public class EncodeGenericDictionaryTests
             .Should().Be("a=x,y");
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Encode_WritesTheTextOfABytesInANestedCommaList(bool encode, bool latin1)
+    {
+        var charset = latin1 ? Encoding.Latin1 : Encoding.UTF8;
+        var options = new EncodeOptions { ListFormat = ListFormat.Comma, Encode = encode, Charset = charset };
+        var bytes = charset.GetBytes("é b");
+        var nested = new List<object?> { new List<object?> { bytes, "c" }, new object?[] { new List<object?> { bytes } } };
+        var text = new List<object?> { new List<object?> { "é b", "c" }, new object?[] { new List<object?> { "é b" } } };
+
+        Qs.Encode(new Dictionary<string, object?> { ["a"] = nested }, options)
+            .Should().Be(Qs.Encode(new Dictionary<string, object?> { ["a"] = text }, options))
+            .And.NotContain("Byte");
+    }
+
     private static void Set(object map, string key, object? value)
     {
         switch (map)

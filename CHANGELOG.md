@@ -29,6 +29,7 @@ Aligns `QsNet` (and integration packages `QsNet.AspNetCore`, `QsNet.Flurl`, `QsN
 * [PERF] a key repeated with values that a custom decoder returns as typed lists or maps appends in place too, instead of copying the list for every repeat
 * [FIX] decoding stops with `InvalidOperationException` when merging repeated references to one container visits too many entries (more than 100,000, or ten times the size of the input if that is more, with each container counted once in that size), whatever `ThrowOnLimitExceeded` says. It applies only when a custom decoder returns one list, map or set for several values, or object input holds one in several places
 * [FIX] `Qs.Encode` writes a dictionary that has only generic interfaces (such as `ExpandoObject`, `JsonObject`, or an own `IDictionary<TKey, TValue>` or `IReadOnlyDictionary<TKey, TValue>`) like any other dictionary wherever it is. Nested in a value it used to be dropped or written as `[key, value]` pairs, and one other than an `IDictionary<string, object?>` was written that way at the top level too
+* [FIX] with `ListFormat.Comma`, a `byte[]` in a list nested in the list is written as its text in the charset, not as `System.Byte[]`
 * [CHORE] pin the Node `qs` comparison fixture to `6.17.2` and expand alias, cycle, scaling, and custom-decoder isolation test suites
 
 ### Migration Guide (`1.x` → `2.0.0`)
@@ -54,6 +55,7 @@ Aligns `QsNet` (and integration packages `QsNet.AspNetCore`, `QsNet.Flurl`, `QsN
 * [FIX] write `double` and `float` values like JavaScript `String(x)`: `1e20` as `100000000000000000000`, `1e21` as `1e+21`, `1e-6` as `0.000001`, `1e-7` as `1e-7`, `-0.0` as `0`, and `NaN`/`Infinity` as in JavaScript; a `float` uses its own shortest digits
 * [FIX] format numbers with the invariant culture when encoding values and keys, so a culture such as `de-DE` no longer writes `0.1` as `0,1`
 * [FIX] treat a typed list a custom decoder returns (`int[]`, `List<int>`) like any list: it counts towards `ListLimit` and spreads when combined, as JavaScript `[].concat` does, and one shared between keys stays shared; read every pair of a key/value-pair sequence before copying, so a container it yields more than once has its final contents everywhere
+* [FIX] write a `byte[]` in a `ListFormat.Comma` list as text in the configured charset, not as `System.Byte[]`
 * [FIX] recognize ISO-8859-1 by its code page on every target, so `InterpretNumericEntities` also applies to a Latin-1 `Encoding` created with custom fallbacks on `net10.0`
 * [CHORE] update the comparison baseline to `qs` 6.17.1 and add 6.17.1 parity regression coverage
 * [CHORE] build with the .NET 11 SDK and C# 15 (`global.json`, `LangVersion` 15 in `Directory.Build.props`); the package targets are unchanged (`net10.0` and `netstandard2.0`; `QsNet.AspNetCore` `net10.0` only)

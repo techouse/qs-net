@@ -1252,7 +1252,7 @@ internal static class Encoder
     /// <param name="bytes">The bytes to decode.</param>
     /// <param name="charset">Preferred character set.</param>
     /// <returns>A decoded string representation.</returns>
-    private static string BytesToString(byte[] bytes, Encoding charset)
+    internal static string BytesToString(byte[] bytes, Encoding charset)
     {
         try
         {

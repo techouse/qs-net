@@ -384,8 +384,8 @@ internal static partial class Utils
     ///     sequences are joined with commas (a sequence that contains itself contributes an empty string).
     /// </summary>
     /// <remarks>
-    ///     The encoder passes its charset, and a dictionary with only generic interfaces then reads as a map.
-    ///     Decoding passes none.
+    ///     The encoder passes its charset: a byte array then reads as text in it, and a dictionary with only generic
+    ///     interfaces as a map. Decoding passes none.
     /// </remarks>
     internal static string ToJsString(object? value, Encoding? charset = null)
     {
@@ -455,6 +455,7 @@ internal static partial class Utils
             double d => JsNumber.Format(d),
             float f => JsNumber.Format(f),
             IDictionary => "[object Object]",
+            byte[] bytes when charset is not null => Encoder.BytesToString(bytes, charset),
             _ when charset is not null && GenericDictionary.Of(value) is not null => "[object Object]",
             IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
             _ => value.ToString() ?? string.Empty
