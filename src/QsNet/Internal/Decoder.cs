@@ -607,6 +607,10 @@ internal static class Decoder
         MergeBudget? budget
     )
     {
+        // A string is never lazy.
+        if (value is string)
+            return value;
+
         if (value is not null && lazySnapshots is not null && lazySnapshots.TryGetValue(value, out var cached))
             return cached;
 
