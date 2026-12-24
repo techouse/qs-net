@@ -450,22 +450,18 @@ internal static partial class Utils
 
     /// <summary>
     ///     Whether <see cref="CountElements" /> is more than <paramref name="limit" />, found by reading the list from
-    ///     its end only as far as it takes; <paramref name="read" /> is how far that was.
+    ///     its end only as far as it takes.
     /// </summary>
-    internal static bool HasMoreElementsThan(List<object?> list, long limit, out int read)
+    internal static bool HasMoreElementsThan(List<object?> list, long limit)
     {
-        read = 0;
         // The elements are within the limit once as many holes are found as the list is longer than it.
         var holesNeeded = list.Count - limit;
         if (holesNeeded <= 0)
             return false;
 
         for (var i = list.Count - 1; i >= 0; i--)
-        {
-            read++;
             if (list[i] is Undefined && --holesNeeded == 0)
                 return false;
-        }
 
         return true;
     }
@@ -752,10 +748,11 @@ internal static partial class Utils
             case not null when IsListLike(target):
                 {
                     var targetList = AsMutableList(target);
-                    var full = HasMoreElementsThan(targetList, options.ListLimit - 1L, out var read);
-                    // The scan for the limit stops once the answer is known. A list that had to be copied, or that
-                    // becomes a map, is read as a whole.
-                    budget?.Spend(full || !ReferenceEquals(targetList, target) ? targetList.Count : read);
+                    var full = HasMoreElementsThan(targetList, options.ListLimit - 1L);
+                    // A list that had to be copied, or that becomes a map, is read as a whole. The scan of any other
+                    // one stops at its last holes, which only index keys make, so it is not counted.
+                    if (full || !ReferenceEquals(targetList, target))
+                        budget?.Spend(targetList.Count);
                     if (full)
                     {
                         if (options.ThrowOnLimitExceeded)

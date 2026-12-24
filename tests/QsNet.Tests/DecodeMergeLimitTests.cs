@@ -953,4 +953,18 @@ public class DecodeMergeLimitTests
         Decoding(Query(100, i => $"p{i}=L&p{i}=L&p{i}[0][k]=x"), Decoding(wrap))
             .Should().Throw<InvalidOperationException>().WithMessage(Refusal);
     }
+
+    // An empty list occurs twice, and a list of index keys stays within its limit.
+    [Theory]
+    [InlineData("a[899]=x&a=y", "a[{0}]=v", true)]
+    [InlineData("a[899]=x&a[]=y", "a[0][k{0}]=v", false)]
+    public void ShouldNotCountTheSearchForTheHolesOfAListOfIndexKeys(string first, string rest, bool descending)
+    {
+        var indices = Enumerable.Range(1, 898);
+        if (descending)
+            indices = indices.Reverse();
+        var query = "x=L&y=L&" + first + "&" + string.Join("&", indices.Select(i => string.Format(rest, i)));
+
+        Decoding(query, Decoding(() => Array.Empty<object?>(), listLimit: 900)).Should().NotThrow();
+    }
 }

@@ -106,11 +106,11 @@ internal static partial class Utils
                 return ToSet(targetList);
             }
 
-            var tooLong = HasMoreElementsThan(targetList, options.ListLimit, out var read);
-            // The scan for the limit stops once the answer is known; a map built from the list reads all of it.
-            budget?.Spend(tooLong ? targetList.Count : read);
-            if (!tooLong)
+            if (!HasMoreElementsThan(targetList, options.ListLimit))
                 return targetList;
+
+            // A map built from the list reads all of it.
+            budget?.Spend(targetList.Count);
 
             if (options.ThrowOnLimitExceeded)
                 throw CreateListLimitExceededException(options.ListLimit);
