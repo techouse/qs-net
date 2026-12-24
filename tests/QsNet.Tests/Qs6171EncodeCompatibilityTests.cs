@@ -11,8 +11,8 @@ namespace QsNet.Tests;
 
 /// <summary>
 ///     Encoding behaviors introduced by Node qs 6.16.1 through 6.17.1. Expected values come from the qs 6.17.1
-///     reference implementation, except for the comma format, which follows qs 6.17.2 (each element is encoded on its own), and
-///     where a test names a documented cross-port decision (D4, D6, D9, D10). Node qs has no counterpart to
+///     reference implementation, except for the comma format, which follows qs 6.17.2 (each element is encoded on its
+///     own), and where a test names a documented cross-port decision (D4, D6, D9, D10). Node qs has no counterpart to
 ///     <c>Format.Whatwg</c>.
 /// </summary>
 public class Qs6171EncodeCompatibilityTests
