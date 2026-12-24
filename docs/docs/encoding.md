@@ -86,6 +86,12 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 
 **Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,`, so with encoding on `["c,d", "e"]` is `a=c%2Cd,e` (older QsNet versions wrote `%2C` between items); with `Encode = false`, as in the examples above, it is `a=c,d,e`. You can also set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
 
+A comma list is one value, so a container inside it gets no keys of its own. A nested list, set or lazy sequence is
+joined into one item, and with encoding on its commas are written as `%2C`. A dictionary (`IDictionary`) inside a
+comma list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
+written as a list. A custom encoder is given a nested list or array without dates, lazy sequences or cycles as it is,
+and may be given a `List<object?>` copy otherwise.
+
 ### Compatibility notes
 
 - Deep/nested object encoding is iterative (stack-safe), so very deep graphs do not recurse the call stack.
@@ -201,7 +207,7 @@ Qs.Encode(
 
 ### Dates
 
-By default, `DateTime` is serialized using `ToString()` in ISO 8601 format.
+By default, a `DateTime` is written in ISO 8601 format (`ToString("O")`).
 
 ```csharp
 var date = new DateTime(1970, 1, 1, 0, 0, 0, 7, DateTimeKind.Utc);
@@ -222,6 +228,13 @@ Qs.Encode(
 );
 // => "a=7"
 ```
+
+`DateSerializer` is called for `DateTime` values only, and a `null` result falls back to the `"O"` format. A
+`DateTimeOffset` is not passed to it. As an item of a comma list it is written in the `"O"` format, and elsewhere as
+its invariant text (`01/02/2020 03:04:05 +01:00`, without fractions of a second).
+
+Neither `DateSerializer` nor a custom `Encoder` should change the value being encoded. QsNet does not guard against
+it: depending on the list format, a change can be ignored, reach the output or throw `InvalidOperationException`.
 
 ### Sorting & filtering
 
