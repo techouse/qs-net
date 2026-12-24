@@ -184,7 +184,7 @@ internal sealed class InputCopier(
                 Size(source, setMembers + MergeBudget.SizeOf(target));
         }
 
-        SetFiller.Fill(_setFills, _created.Contains);
+        SetFiller.Fill(_setFills, _created.Contains, budget);
         // Copies from this drain are complete and hold no set a later drain fills, so later fills skip them.
         _created.Clear();
     }

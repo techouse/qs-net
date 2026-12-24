@@ -1345,4 +1345,81 @@ public class DecodeMergeLimitTests
 
         result.Should().ContainKey("a");
     }
+
+    // A set with a comparer that reads the entries of a member, as the decoder may return it.
+    private sealed class Contents : IEqualityComparer<object?>
+    {
+        public long Read;
+
+        public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
+
+        public int GetHashCode(object? value)
+        {
+            if (value is not System.Collections.ICollection entries)
+                return value?.GetHashCode() ?? 0;
+
+            Read += entries.Count;
+            return entries.Count;
+        }
+    }
+
+    [Theory]
+    [InlineData("map", "p{0}=S")]
+    [InlineData("map", "p{0}=S&p{0}[0]=x")]
+    [InlineData("list", "p{0}=S&p{0}[0][k]=x")]
+    public void ShouldCountWhatTheComparerOfASetMayReadOfASharedMember(string kind, string shape)
+    {
+        object large = kind == "map"
+            ? Enumerable.Range(0, 100_000).ToDictionary(i => $"k{i}", i => (object?)"v")
+            : Items(100_000);
+        var comparer = new Contents();
+        var given = 0;
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) =>
+            {
+                if (kind != DecodeKind.Value || s != "S")
+                    return s;
+
+                given++;
+                return new HashSet<object?>(comparer) { large };
+            }
+        };
+        var query = Query(500, i => string.Format(shape, i));
+
+        var act = () => Qs.Decode(query, options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+        // Making each set reads the member once. Decode stops after reading it about ten times more.
+        (comparer.Read - 100_000L * given).Should().BeLessThan(2_000_000);
+    }
+
+    [Fact]
+    public void ShouldNotCountASharedMemberForASetThatHashesItByReference()
+    {
+        var large = Items(100_000);
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) =>
+                kind == DecodeKind.Value && s == "S" ? new HashSet<object?> { large } : s
+        };
+
+        var act = () => Qs.Decode(Query(500, i => $"p{i}=S&p{i}[0]=x"), options);
+
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldNotCountWhatAComparerReadsOfMembersThatNoOtherSetHolds()
+    {
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) =>
+                kind == DecodeKind.Value && s == "S" ? new HashSet<object?>(new Contents()) { Items(1000) } : s
+        };
+
+        var act = () => Qs.Decode(Query(500, i => $"p{i}=S"), options);
+
+        act.Should().NotThrow();
+    }
 }

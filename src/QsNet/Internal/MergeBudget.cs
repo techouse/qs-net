@@ -17,7 +17,8 @@ namespace QsNet.Internal;
 ///     <para>
 ///         Counted are the entries each merge walks, the entries of each list or map that merging copies or scans, and
 ///         what the parser copies or appends while it combines a repeated key, folds a plain key with its <c>[]</c>
-///         spelling, or converts a comma group past the list limit. Turning a list into text for numeric entities,
+///         spelling, or converts a comma group past the list limit, and the entries of each container that a set with a
+///         comparer of the caller is given, as that comparer may read them. Turning a list into text for numeric entities,
 ///         and compacting the result, are linear and not counted.
 ///     </para>
 ///     <para>
@@ -159,6 +160,23 @@ internal sealed class MergeBudget
 
     /// <summary>Whether combining made <paramref name="container" />.</summary>
     public bool IsCombined(object container) => _combined?.Contains(container) == true;
+
+    /// <summary>
+    ///     Counts what a comparer of the caller may read to add <paramref name="members" /> to a set: the entries of
+    ///     each container among them. The default comparer and a reference comparer read none.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
+    public void Hashing(IEqualityComparer<object?> comparer, List<object?> members)
+    {
+        if (ReferenceEquals(comparer, EqualityComparer<object?>.Default)
+            || comparer.GetType().FullName == "System.Collections.Generic.ReferenceEqualityComparer")
+            return;
+
+        var entries = 0L;
+        foreach (var member in members)
+            entries += SizeOf(member);
+        Spend(entries);
+    }
 
     /// <summary>Counts <paramref name="entries" />.</summary>
     /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
