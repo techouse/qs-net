@@ -1072,4 +1072,37 @@ public class DecodeMergeLimitTests
 
         Decoding(Query(500, i => $"p{i}=L"), options).Should().NotThrow();
     }
+
+    // Each value is a new collection of another type, and each holds the one map of the decoder.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(20)]
+    [InlineData(10_000_000)]
+    public void ShouldNoticeOneMapInsideANewCollectionForEachValue(int listLimit)
+    {
+        var map = SmallMap();
+        Func<object>[] wraps =
+        [
+            () => new Collection<object?> { map },
+            () => ImmutableList.Create<object?>(map),
+            () => ImmutableHashSet.Create<object?>(map),
+            () => new object?[] { map }.Select(item => item)
+        ];
+
+        foreach (var wrap in wraps)
+            Decoding(Query(30, _ => "a=L") + "&" + Query(30, _ => "[a]=L"), Decoding(wrap, listLimit: listLimit))
+                .Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(20)]
+    [InlineData(10_000_000)]
+    public void ShouldNoticeOneMapThatACommaValueHoldsOften(int listLimit)
+    {
+        var maps = Enumerable.Repeat<object?>(SmallMap(), 30).ToList();
+        var options = Decoding(() => new Collection<object?>(maps), listLimit: listLimit, comma: true);
+
+        Decoding("a=L&[a]=L", options).Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
 }
