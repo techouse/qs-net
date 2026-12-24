@@ -982,4 +982,35 @@ public class DecodeMergeLimitTests
 
         Decoding("x=L&y=L&" + values, options).Should().NotThrow();
     }
+
+    [Fact]
+    public void ShouldStopPastTenTimesTheSizeOfALargeInput()
+    {
+        var list = Items(20_000);
+        var options = Decoding(() => list, listLimit: int.MaxValue);
+
+        // Ten uses combine 200,000 entries, and eleven 220,000.
+        Decoding(Query(10, _ => "a=L"), options).Should().NotThrow();
+        Decoding(Query(11, _ => "a=L"), options)
+            .Should().Throw<InvalidOperationException>().WithMessage(Refusal);
+    }
+
+    [Fact]
+    public void ShouldNotTakeOneContainerForARepeatedOneHoweverOftenTheLimitIsChecked()
+    {
+        // Every key copies the set, which passes 100,000 entries many times over, and nothing occurs twice.
+        var options = Decoding(
+            () => new HashSet<object?>(Enumerable.Range(0, 900).Select(i => (object?)$"s{i}")), listLimit: 1000);
+
+        Decoding("a=L&" + Query(500, i => $"a[{i}]=v{i}"), options).Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldCountTheCopyOfASharedSetOfNumbersThatGetsAValue()
+    {
+        var set = new HashSet<int>(Enumerable.Range(0, 5000));
+
+        Decoding(Query(100, i => $"p{i}=L&[p{i}]=x"), Decoding(() => set, listLimit: 1_000_000))
+            .Should().Throw<InvalidOperationException>().WithMessage(Refusal);
+    }
 }
