@@ -406,17 +406,17 @@ public class EncodeGenericDictionaryTests
     }
 
     // A list through the generic interface only.
-    private sealed class GenericListAndDictionary : IReadOnlyList<string>, IReadOnlyDictionary<string, int>
+    private sealed class GenericListAndDictionary : IReadOnlyList<string>, IReadOnlyDictionary<string, object?>
     {
         public string this[int index] => index == 0 ? "x" : "y";
-        public int this[string key] => 1;
+        public object this[string key] => 1;
         public IEnumerable<string> Keys => ["k"];
-        public IEnumerable<int> Values => [1];
+        public IEnumerable<object?> Values => [1];
         int IReadOnlyCollection<string>.Count => 2;
-        int IReadOnlyCollection<KeyValuePair<string, int>>.Count => 1;
+        int IReadOnlyCollection<KeyValuePair<string, object?>>.Count => 1;
         public bool ContainsKey(string key) => true;
 
-        public bool TryGetValue(string key, out int value)
+        public bool TryGetValue(string key, out object? value)
         {
             value = 1;
             return true;
@@ -425,7 +425,7 @@ public class EncodeGenericDictionaryTests
         public IEnumerator<string> GetEnumerator() => new List<string> { "x", "y" }.GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-        IEnumerator<KeyValuePair<string, int>> IEnumerable<KeyValuePair<string, int>>.GetEnumerator() =>
-            new List<KeyValuePair<string, int>> { new("k", 1) }.GetEnumerator();
+        IEnumerator<KeyValuePair<string, object?>> IEnumerable<KeyValuePair<string, object?>>.GetEnumerator() =>
+            new List<KeyValuePair<string, object?>> { new("k", 1) }.GetEnumerator();
     }
 }
