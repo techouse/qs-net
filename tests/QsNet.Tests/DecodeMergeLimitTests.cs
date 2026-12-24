@@ -1105,4 +1105,36 @@ public class DecodeMergeLimitTests
 
         Decoding("a=L&[a]=L", options).Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
     }
+
+    // Every level of the deep value is merged with a list that has holes, which the merge writes into that level.
+    [Fact]
+    public void ShouldCountTheHolesOfASourceThatAMergeWalksAgain()
+    {
+        var shared = new List<object?> { new List<object?>() };
+        object deep = "z";
+        for (var i = 0; i < 2000; i++)
+            deep = new List<object?> { 0, new List<object?> { deep } };
+
+        var input = new Dictionary<string, object?>
+        {
+            ["a"] = shared,
+            ["a[1][999]"] = "x",
+            ["a[1][0]"] = shared,
+            ["c"] = deep,
+            ["[c]"] = shared
+        };
+
+        Decoding(input, new DecodeOptions { ListLimit = 1000 })
+            .Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
+
+    [Theory]
+    [InlineData("a[150000]=x&a[]=y")]
+    [InlineData("a[]=y&a[150000]=x")]
+    public void ShouldNotCountTheHolesOfASourceThatIsWalkedOnce(string query)
+    {
+        var empty = Array.Empty<object?>();
+
+        Decoding("x=L&y=L&" + query, Decoding(() => empty, listLimit: 200_000)).Should().NotThrow();
+    }
 }

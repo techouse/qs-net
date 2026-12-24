@@ -18,7 +18,8 @@ namespace QsNet.Internal;
 ///         custom decoder returned. Counted are the entries each merge walks, the entries of each list or map that
 ///         merging copies or scans, and what combining a repeated key or turning a comma group past the list limit
 ///         into a map copies, and the entries of each container that a set with a comparer of the caller is given, as that
-///         comparer may read them. A hole of a list built from index keys is not an entry. Numeric entity conversion and
+///         comparer may read them. A hole of a list built from index keys is not an entry, except where a merge walks a list
+///         with holes as its source once more. Numeric entity conversion and
 ///         compaction are not counted.
 ///     </para>
 ///     <para>
@@ -54,6 +55,9 @@ internal sealed class MergeBudget
 
     // The lists that combining built, and their copies. Nothing else holds them.
     private HashSet<object>? _combined;
+
+    // The lists with holes that a merge has walked as its source.
+    private HashSet<object>? _holed;
 
     // The count when a container was first met a second time.
     private long _from = long.MaxValue;
@@ -118,6 +122,17 @@ internal sealed class MergeBudget
 
     /// <summary>Whether combining built <paramref name="list" />, or what it is a copy of.</summary>
     public bool IsCombined(object list) => _combined?.Contains(list) == true;
+
+    /// <summary>
+    ///     Counts the holes of a list that a merge walks as its source, from the second such walk on, as each walk
+    ///     may write them into another target. The first walk of a list that index keys made is not counted.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The count is past the limit.</exception>
+    public void Holes(object source, long holes)
+    {
+        if (holes > 0 && !(_holed ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(source))
+            Spend(holes);
+    }
 
     /// <summary>
     ///     Counts what a comparer of the caller may read to add <paramref name="members" /> to a set: the entries of

@@ -272,7 +272,10 @@ internal static partial class Utils
                 return;
             }
 
-            budget!.Spend(1 + frame.WalkLength);
+            var walked = frame.WalkLength;
+            budget!.Spend(1 + walked);
+            if (frame.SourceList is { } list)
+                budget.Holes(list, list.Count - walked);
             var copy = (object?)frame.TargetList ?? frame.Accumulator!;
             if (!ReferenceEquals(copy, target))
                 budget.Spend(MergeBudget.SizeOf(copy));
