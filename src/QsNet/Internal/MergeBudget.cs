@@ -222,11 +222,19 @@ internal sealed class MergeBudget
                 else if (Decoder.IsStandardCollection(container))
                 {
                     var entries = 0L;
-                    foreach (var item in container is IDictionary map ? map.Values : (IEnumerable)container)
+                    try
                     {
-                        entries++;
-                        if (item is IDictionary || Utils.IsListLike(item))
-                            (pending ??= new Stack<object>()).Push(item!);
+                        foreach (var item in container is IDictionary map ? map.Values : (IEnumerable)container)
+                        {
+                            entries++;
+                            if (item is IDictionary || Utils.IsListLike(item))
+                                (pending ??= new Stack<object>()).Push(item!);
+                        }
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The default value of a list struct, such as ImmutableArray<T>, cannot be read. Decode may
+                        // have dropped it unread; where it does need it, reading it fails there.
                     }
 
                     Size(container, entries);

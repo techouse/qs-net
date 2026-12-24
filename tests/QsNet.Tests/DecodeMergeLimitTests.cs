@@ -1287,4 +1287,29 @@ public class DecodeMergeLimitTests
             _ => items.Select(item => item)
         };
     }
+
+    // Decode never reads the first value, so measuring must not fail on it either.
+    [Theory]
+    [InlineData(true, Duplicates.Last)]
+    [InlineData(false, Duplicates.Last)]
+    [InlineData(true, Duplicates.First)]
+    [InlineData(false, Duplicates.First)]
+    public void ShouldNotFailOnADroppedValueThatCannotBeRead(bool immutable, Duplicates duplicates)
+    {
+        var options = new DecodeOptions
+        {
+            ListLimit = int.MaxValue,
+            Duplicates = duplicates,
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s
+                : s == "D" ? immutable ? default(ImmutableArray<object?>) : default(ArraySegment<object?>)
+                : s == "S" ? Items(60_000)
+                : s
+        };
+        var dropped = duplicates == Duplicates.Last ? "a=D&a=1" : "a=1&a=D";
+
+        var result = Qs.Decode(dropped + "&b=S&b[x]=1&c=S&c[x]=1", options);
+
+        result["a"].Should().Be("1");
+    }
 }
