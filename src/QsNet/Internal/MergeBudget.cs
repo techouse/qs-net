@@ -24,7 +24,8 @@ namespace QsNet.Internal;
 ///     <para>
 ///         The limit follows the size of the input: the length of its top-level keys, the entries of each container the
 ///         caller or the decoder gave, counted once, the values of a query string, and the items that comma values of
-///         object or pair input split into. What decode builds itself is never part of it.
+///         object or pair input split into. A sequence that is no collection adds its entries when a merge reads it.
+///         What decode builds itself is never part of it.
 ///     </para>
 ///     <para>
 ///         Most decodes stay far below the limit, so what a decoder returns is only noted down, and read for repeats
@@ -150,6 +151,16 @@ internal sealed class MergeBudget
 
         Entries += entries;
         return true;
+    }
+
+    /// <summary>
+    ///     Adds what a merge has just read of a sequence that is no collection to the size of the input, once. Its count
+    ///     is known only from that read.
+    /// </summary>
+    public void SizeSequence(object source, long entries)
+    {
+        if (source is not (ICollection or ICollection<object?>))
+            Size(source, entries);
     }
 
     /// <summary>Whether the entries of <paramref name="container" /> are in the size.</summary>

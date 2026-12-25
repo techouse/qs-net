@@ -109,8 +109,16 @@ internal static partial class Utils
         // A merge that builds a list or map from another one copies its entries, however small the source is.
         private void CountCopy(object? result, object? from)
         {
-            if (budget is not null && !ReferenceEquals(result, from) && IsContainer(result))
-                budget.Spend(MergeBudget.SizeOf(result));
+            if (budget is null || ReferenceEquals(result, from) || !IsContainer(result))
+                return;
+
+            var entries = MergeBudget.SizeOf(result);
+            if (IsContainer(from))
+                budget.SizeSequence(from!, entries);
+            // A set holds once what the default comparer takes for equal, so the set it was made from can have more.
+            if (from is ISet<object?>)
+                entries = Math.Max(entries, MergeBudget.SizeOf(from));
+            budget.Spend(entries);
         }
 
         // A nested merge can promote a list that an outer frame walks. That frame takes the sparse list when it
@@ -423,10 +431,16 @@ internal static partial class Utils
             }
 
             var frame = CreateFrame(target!, source!, canonicalTarget, canonicalSource, parent, slot, out value);
+            // The size takes what was read here before anything is counted against it.
+            if (frame is not null)
+            {
+                if (frame.SourceList is { } read)
+                    budget?.SizeSequence(source!, read.Count);
+                CountCopy((object?)frame.Accumulator ?? frame.TargetList, target);
+            }
+
             // One for the merge itself, and the entries it walks. A set union has no walk: count the new set.
             budget?.Spend(1 + (frame?.WalkLength ?? MergeBudget.SizeOf(value)));
-            if (frame is not null)
-                CountCopy((object?)frame.Accumulator ?? frame.TargetList, target);
 
             if (frame is null)
             {
@@ -535,10 +549,13 @@ internal static partial class Utils
             }
 
             // The union can be much smaller than the source it walks, so count that here.
+            budget?.SizeSequence(source, sourceItems.Count);
             budget?.Spend(MergeBudget.SizeOf(sourceItems));
             var union = ToSet(MaterializeList(targetSet), ref _promoted, trackPromotions);
             foreach (var i in PresentIndices(sourceItems))
                 union.Add(AsSetMember(Resolve(GetListItem(sourceItems, i)), ref _promoted, trackPromotions));
+            // It can be smaller than the target too, as it holds once what the default comparer takes for equal.
+            budget?.Spend(Math.Max(0, targetSet.Count - union.Count));
             RecordConversion(union, canonicalTarget);
             value = union;
             return null;

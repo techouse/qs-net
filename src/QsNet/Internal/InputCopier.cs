@@ -96,9 +96,10 @@ internal sealed class InputCopier(
         // and IEnumerable<int>, or expose a different non-generic IEnumerable view) are always copied.
         if (decoderResults && IsTrustedPrimitiveSequence(value))
         {
-            // One that occurs twice is found among the returned containers. A standard one is measured there too.
-            if (budget is not null && !Decoder.IsStandardCollection(value))
-                Size(value, MergeBudget.SizeOf(value));
+            // One that occurs twice is found among the returned containers. A standard one is measured there too, and
+            // a lazy one where a merge reads it, as it has no count before that.
+            if (budget is not null && value is ICollection counted && !Decoder.IsStandardCollection(value))
+                Size(value, counted.Count);
 
             return value;
         }

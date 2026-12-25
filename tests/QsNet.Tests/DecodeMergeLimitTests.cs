@@ -1228,6 +1228,78 @@ public class DecodeMergeLimitTests
         result.Should().ContainKey(key);
     }
 
+    // "S" is a sequence of numbers, "T" a new set, and "E" one empty list.
+    private static DecodeOptions Sequences(Func<IEnumerable<int>> sequence)
+    {
+        var empty = new List<object?>();
+        return new DecodeOptions
+        {
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s
+                : s == "S" ? sequence()
+                : s == "T" ? new HashSet<object?> { "x" }
+                : s == "E" ? empty
+                : s
+        };
+    }
+
+    private static string Keys(int count, string first, string second) =>
+        Query(count, i => $"{first}&{second}".Replace("#", $"{i}"));
+
+    [Theory]
+    [InlineData("p#=T", "[p#]=S")]
+    [InlineData("p#=S", "[p#]=x")]
+    [InlineData("p#=x", "[p#]=S")]
+    [InlineData("p#[0]=x", "[p#]=S")]
+    [InlineData("p#=S", "[p#][0]=y")]
+    [InlineData("p#[k]=x", "[p#]=S")]
+    [InlineData("p#=S", "[p#][k]=y")]
+    public void ShouldCountASequenceAsPartOfTheSizeOnceWhereverAMergeReadsIt(string first, string second)
+    {
+        // Thirty new sequences of 5,000 are input, so the limit allows for reading each of them.
+        var fresh = () => Qs.Decode(
+            "e=E&f=E&" + Keys(30, first, second),
+            Sequences(() => Enumerable.Range(0, 5000))
+        );
+        fresh.Should().NotThrow();
+
+        // One sequence read for 500 keys is input once.
+        var shared = Enumerable.Range(0, 1000);
+        var again = () => Qs.Decode(Keys(500, first, second), Sequences(() => shared));
+        again.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldReadASequenceOnceForEachMergeThatReadsIt()
+    {
+        var read = 0;
+        var sequence = Enumerable.Range(0, 10).Select(item =>
+        {
+            read++;
+            return item;
+        });
+
+        Qs.Decode("p=T&[p]=S&q=S&[q]=x", Sequences(() => sequence));
+
+        read.Should().Be(20);
+    }
+
+    [Theory]
+    [InlineData("p#=S", "[p#][]=x")]
+    [InlineData("p#=S", "[p#]=x")]
+    public void ShouldCountWhatAMergeReadsOfASetsMembersThatItHoldsOnce(string first, string second)
+    {
+        // A thousand equal texts, which only a set that compares references holds apart.
+        var set = new HashSet<object?>(
+            Enumerable.Range(0, 1000).Select(_ => (object?)new string('v', 1)),
+            System.Collections.Generic.ReferenceEqualityComparer.Instance
+        );
+
+        var act = () => Qs.Decode(Keys(500, first, second), Returning(set));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
     // Every kind that combining spreads adds its entries to what is counted, so each must add them to the size of the
     // input too. Here 120,000 entries are counted and the input holds as many.
     [Theory]
