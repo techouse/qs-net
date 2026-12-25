@@ -152,16 +152,10 @@ public static class Qs
         budget.KeysRead(keyLength);
 
         // A string value of object or pair input is split at its commas into items, which are part of its size.
-        if (!decodeFromString && options.Comma)
+        budget.CommaItems = 0;
+        if (!decodeFromString && options.Comma && budget.MayCount)
             foreach (var value in tempObj.Values)
-                if (value is string text)
-                {
-                    var commas = 0L;
-                    for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
-                        commas++;
-                    if (commas > 0)
-                        budget.Entries += commas + 1;
-                }
+                budget.CommaItems += ItemsOf(value);
 
         budget.Check();
     }
@@ -318,21 +312,30 @@ public static class Qs
         // Decoded key token -> representative raw key stored in `result`.
         // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
         var decodedKeyBuckets = new Dictionary<string, string>();
-        // Every pair is part of the size of the input.
+        // Every pair is part of the size of the input. Until the keys are known, the merge limit allows for all of
+        // them.
         budget.Entries += pairs.Count;
-        // One copier for every pair, so values shared between pairs stay shared in the copy. All are copied before
-        // any are combined, so the combining knows what the input holds and how large it is.
+        foreach (var (rawKey, _, _) in pairs)
+            budget.KeyLength += rawKey.Length;
+        // One copier for every pair, so values shared between pairs stay shared in the copy. Each value is copied when
+        // its turn comes, so that a pair past the list limit stops the reading there. Only if the merge limit is about
+        // to stop it are the others copied first, to know how large the input is.
         var copier = new InputCopier(budget: budget);
+        var copied = 0;
+        budget.ReadRest = () =>
+        {
+            CopyPairs(pairs.Count);
+            if (!options.Comma)
+                return;
+
+            foreach (var (_, _, value) in pairs)
+                budget.CommaItems += ItemsOf(value);
+        };
+
         for (var i = 0; i < pairs.Count; i++)
         {
-            var (rawKey, decodedKey, rawValue) = pairs[i];
-            pairs[i] = (rawKey, decodedKey, copier.Copy(rawValue));
-            // Until the keys are known, the merge limit allows for all of them.
-            budget.KeyLength += rawKey.Length;
-        }
-
-        foreach (var (rawKey, decodedKey, value) in pairs)
-        {
+            CopyPairs(i + 1);
+            var (rawKey, decodedKey, value) = pairs[i];
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
             {
                 decodedKeyBuckets[decodedKey] = rawKey;
@@ -358,7 +361,26 @@ public static class Qs
             }
         }
 
+        budget.ReadRest = null;
         return result;
+
+        void CopyPairs(int count)
+        {
+            for (; copied < count; copied++)
+                pairs[copied] = pairs[copied] with { Value = copier.Copy(pairs[copied].Value) };
+        }
+    }
+
+    // How many items a string value of object or pair input is split into at its commas, or 0 if it has none.
+    private static long ItemsOf(object? value)
+    {
+        if (value is not string text)
+            return 0;
+
+        var commas = 0L;
+        for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
+            commas++;
+        return commas > 0 ? commas + 1 : 0;
     }
 
     /// <summary>

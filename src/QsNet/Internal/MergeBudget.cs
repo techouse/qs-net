@@ -75,6 +75,14 @@ internal sealed class MergeBudget
     /// <summary>The length of the top-level keys of the input.</summary>
     public long KeyLength { get; set; }
 
+    /// <summary>The items that comma values of object or pair input split into.</summary>
+    public long CommaItems { get; set; }
+
+    /// <summary>
+    ///     Reads the rest of the input, to complete its size. Called once, only when the count is about to pass the limit.
+    /// </summary>
+    public Action? ReadRest { get; set; }
+
     /// <summary>Whether the input can hold a container in several places.</summary>
     public bool MayCount => _from != long.MaxValue || _met is not null || _returned is { Count: > 0 };
 
@@ -209,12 +217,22 @@ internal sealed class MergeBudget
             for (; _partsSized < _partCount; _partsSized++)
                 KeyLength += LongestKey(_parts[_partsSized]);
 
-        var limit = Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + KeyLength));
+        var limit = Limit;
+        if (_spent - _from > limit && ReadRest is { } readRest)
+        {
+            ReadRest = null;
+            readRest();
+            limit = Limit;
+        }
+
         if (_spent - _from > limit)
             throw new InvalidOperationException(
                 $"Merge limit exceeded. Only {limit} entries may be merged when the input holds a container in several places."
             );
     }
+
+    private long Limit =>
+        Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + KeyLength + CommaItems));
 
     // The longest the key of a part can be. It ends at an `=`, at the latest the last one.
     private static int LongestKey(string part)

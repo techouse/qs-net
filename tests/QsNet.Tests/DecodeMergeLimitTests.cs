@@ -1494,4 +1494,63 @@ public class DecodeMergeLimitTests
 
         act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldAllowForCommaItemsInAnyPairOfASequence(bool first)
+    {
+        var items = Items(1000);
+        List<KeyValuePair<string?, object?>> Pairs(int uses)
+        {
+            var pairs = Enumerable.Repeat(new KeyValuePair<string?, object?>("a", items), uses).ToList();
+            pairs.Insert(first ? 0 : pairs.Count, new("c", new string(',', 29_999)));
+            return pairs;
+        }
+
+        var options = new DecodeOptions { Comma = true, ListLimit = int.MaxValue };
+        var allowed = () => Qs.Decode(Pairs(300), options);
+        var refused = () => Qs.Decode(Pairs(320), options);
+
+        // The size is a little more than the 31,000 items.
+        allowed.Should().NotThrow();
+        refused.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
+    }
+
+    [Fact]
+    public void ShouldCountCommaItemsOfACombinedKeyOnlyUntilItIsKnownThatTheyAreNotSplit()
+    {
+        // The text is joined to a list, so it stays one entry.
+        var items = Items(1000);
+        var pairs = Enumerable.Repeat(new KeyValuePair<string?, object?>("a", items), 150)
+            .Append(new KeyValuePair<string?, object?>("a", new string(',', 29_999)))
+            .ToList();
+
+        var act = () => Qs.Decode(pairs, new DecodeOptions { Comma = true, ListLimit = int.MaxValue });
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded. Only 100000 entries*");
+    }
+
+    [Fact]
+    public void ShouldNotReadThePairsAfterOneThatIsPastTheListLimit()
+    {
+        var read = false;
+        IEnumerable<object?> Later()
+        {
+            read = true;
+            yield return "x";
+        }
+
+        var pairs = new List<KeyValuePair<string?, object?>>
+        {
+            new("a", Items(2)),
+            new("a", Items(2)),
+            new("b", Later())
+        };
+
+        var act = () => Qs.Decode(pairs, new DecodeOptions { ListLimit = 3, ThrowOnLimitExceeded = true });
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("List limit exceeded.*");
+        read.Should().BeFalse();
+    }
 }
