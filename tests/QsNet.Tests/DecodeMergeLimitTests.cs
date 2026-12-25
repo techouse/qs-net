@@ -427,6 +427,29 @@ public class DecodeMergeLimitTests
         Decoding(Query(101, i => $"p{i}{key}=L&p{i}{key}=x"), Decoding(() => list)).Should().NotThrow();
     }
 
+    [Fact]
+    public void ShouldNotAllowForALongPartPastTheParameterLimit()
+    {
+        var list = Enumerable.Range(0, 1000).Select(i => (object?)i).ToList();
+        var values = 0;
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (token, _, kind) =>
+            {
+                if (kind == DecodeKind.Value)
+                    values++;
+                return kind == DecodeKind.Value && token == "L" ? list : token;
+            }
+        };
+        var query = string.Join("&", Enumerable.Range(0, 500).Select(i => $"p{i}=L&p{i}=x"));
+
+        // The last part is not read, so it is no key of the input.
+        var act = () => Qs.Decode($"{query}&{new string('k', 100_000)}=v", options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded. Only 100000 *");
+        values.Should().BeLessThan(300);
+    }
+
     [Theory]
     [InlineData("utf8=%E2%9C%93")]
     [InlineData("z=1")]

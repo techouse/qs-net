@@ -67,6 +67,7 @@ internal sealed class MergeBudget
     // The query parts whose keys are not known yet.
     private List<string>? _parts;
     private int _partCount;
+    private int _partsSized;
 
     /// <summary>The size of the input apart from its top-level keys.</summary>
     public long Entries { get; set; }
@@ -85,6 +86,13 @@ internal sealed class MergeBudget
     {
         _parts = parts;
         _partCount = count;
+    }
+
+    /// <summary>Says that a part is no parameter, so that the parameter limit lets one more through.</summary>
+    public void Skipped()
+    {
+        if (_parts is not null && _partCount < _parts.Count)
+            _partCount++;
     }
 
     /// <summary>Sets the length of the top-level keys, once all of them are known.</summary>
@@ -192,10 +200,8 @@ internal sealed class MergeBudget
             return;
 
         if (_parts is not null)
-        {
-            KeyLength += LongestKeys(_parts, _partCount);
-            _parts = null;
-        }
+            for (; _partsSized < _partCount; _partsSized++)
+                KeyLength += LongestKey(_parts[_partsSized]);
 
         var limit = Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + KeyLength));
         if (_spent - _from > limit)
@@ -204,25 +210,11 @@ internal sealed class MergeBudget
             );
     }
 
-    // The most the keys of `count` of the parts can come to. Which parts are parameters is not known before they are
-    // read, as a charset sentinel and an empty key are none, so these are the longest.
-    private static long LongestKeys(List<string> parts, int count)
+    // The longest the key of a part can be. It ends at an `=`, at the latest the last one.
+    private static int LongestKey(string part)
     {
-        var lengths = new int[parts.Count];
-        for (var i = 0; i < lengths.Length; i++)
-        {
-            // The key ends at one of the '=' of its part, so none is longer than the last one says.
-            var end = parts[i].LastIndexOf('=');
-            lengths[i] = end < 0 ? parts[i].Length : end;
-        }
-
-        if (count < lengths.Length)
-            Array.Sort(lengths);
-
-        var length = 0L;
-        for (var i = lengths.Length - count; i < lengths.Length; i++)
-            length += lengths[i];
-        return length;
+        var end = part.LastIndexOf('=');
+        return end < 0 ? part.Length : end;
     }
 
     // Looks through the containers noted since the last time: one met twice starts the counting at the count of the

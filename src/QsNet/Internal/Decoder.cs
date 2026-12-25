@@ -150,6 +150,9 @@ internal static class Decoder
                     break;
                 }
 
+        if (skipIndex >= 0)
+            budget?.Skipped();
+
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
         var decodedContainer = false;
@@ -174,7 +177,10 @@ internal static class Decoder
             {
                 key = options.DecodeKey(part, charset) ?? string.Empty;
                 if (key.Length == 0)
+                {
+                    budget?.Skipped();
                     continue;
+                }
             }
             else
             {
@@ -186,7 +192,10 @@ internal static class Decoder
                 key = options.DecodeKey(rawKey, charset) ?? string.Empty;
 #endif
                 if (key.Length == 0)
+                {
+                    budget?.Skipped();
                     continue;
+                }
             }
 
             accepted++;
