@@ -1167,6 +1167,17 @@ public class DecodeMergeLimitTests
         (comparer.Read - 100_000L * given).Should().BeLessThan(2_000_000);
     }
 
+    [Fact]
+    public void ShouldCountWhatTheComparerOfASetMayReadOfASharedSetOfNumbers()
+    {
+        var large = new HashSet<int>(Enumerable.Range(0, 100_000));
+        var comparer = new Contents();
+
+        // A HashSet of numbers says its count only with its type.
+        Decoding(Query(500, i => $"p{i}=L"), Decoding(() => new HashSet<object?>(comparer) { large }))
+            .Should().Throw<InvalidOperationException>().WithMessage(Refusal);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

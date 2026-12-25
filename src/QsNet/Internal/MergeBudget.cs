@@ -149,8 +149,22 @@ internal sealed class MergeBudget
 
         var entries = 0L;
         foreach (var member in members)
-            entries += SizeOf(member);
+            entries += EntriesOf(member);
         Spend(entries);
+    }
+
+    // As SizeOf, and also for a HashSet of numbers, which says its count only with its type. It is counted by reading
+    // it, no more than the comparer may; only a standard one is read, so no caller code runs.
+    private static long EntriesOf(object? member)
+    {
+        var entries = SizeOf(member);
+        if (entries > 0 || member is string or ICollection || member is not IEnumerable items
+            || !IsStandardCollection(member))
+            return entries;
+
+        foreach (var _ in items)
+            entries++;
+        return entries;
     }
 
     /// <summary>Counts <paramref name="entries" />.</summary>
