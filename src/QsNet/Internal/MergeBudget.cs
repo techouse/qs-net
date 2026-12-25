@@ -110,8 +110,8 @@ internal sealed class MergeBudget
     }
 
     /// <summary>
-    ///     Says which parts of a query string are about to be read. Until their keys are known, the limit allows for the
-    ///     longest they can be.
+    ///     Says which parts of a query string are about to be read, at most <paramref name="count" /> of them as
+    ///     parameters. Until their keys are known, the limit allows for the longest they can be.
     /// </summary>
     public void Reading(IReadOnlyList<string> parts, int count)
     {
@@ -294,16 +294,24 @@ internal sealed class MergeBudget
         _returned.Clear();
     }
 
+    // The most the keys of `count` of the parts can come to. Which parts are parameters is not known before they are
+    // read, as a charset sentinel and an empty key are none, so these are the longest.
     private static long LongestKeys(IReadOnlyList<string> parts, int count)
     {
-        var length = 0L;
-        for (var i = 0; i < count; i++)
+        var lengths = new int[parts.Count];
+        for (var i = 0; i < lengths.Length; i++)
         {
             // A key ends at an `=`, at the latest the last one.
             var equals = parts[i].LastIndexOf('=');
-            length += equals < 0 ? parts[i].Length : equals;
+            lengths[i] = equals < 0 ? parts[i].Length : equals;
         }
 
+        if (count < lengths.Length)
+            Array.Sort(lengths);
+
+        var length = 0L;
+        for (var i = lengths.Length - count; i < lengths.Length; i++)
+            length += lengths[i];
         return length;
     }
 

@@ -1203,6 +1203,31 @@ public class DecodeMergeLimitTests
         result.Should().HaveCount(101);
     }
 
+    [Theory]
+    [InlineData("utf8=%E2%9C%93")]
+    [InlineData("z=1")]
+    public void ShouldAllowForTheKeysAfterAPartThatTheParameterLimitLeavesOut(string skipped)
+    {
+        var list = Items(1000);
+        // Neither the charset sentinel nor a part whose key is decoded to nothing is a parameter.
+        var options = new DecodeOptions
+        {
+            CharsetSentinel = true,
+            ListLimit = int.MaxValue,
+            ParameterLimit = 102,
+            DecoderWithKind = (s, _, kind) =>
+                kind == DecodeKind.Key && s == "z" ? string.Empty
+                : kind == DecodeKind.Value && s == "S" ? list
+                : s
+        };
+        var key = new string('k', 20_000);
+
+        // More is combined than 100,000 before the last key is read; its length allows for it.
+        var result = Qs.Decode($"{skipped}&{Query(101, _ => "a=S")}&{key}=v", options);
+
+        result.Should().ContainKey(key);
+    }
+
     // Every kind that combining spreads adds its entries to what is counted, so each must add them to the size of the
     // input too. Here 120,000 entries are counted and the input holds as many.
     [Theory]
