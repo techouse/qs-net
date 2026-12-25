@@ -318,18 +318,21 @@ public static class Qs
         // Decoded key token -> representative raw key stored in `result`.
         // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
         var decodedKeyBuckets = new Dictionary<string, string>();
-        // Every pair is part of the size of the input. Until the keys are known, the merge limit allows for all of
-        // them.
+        // Every pair is part of the size of the input.
         budget.Entries += pairs.Count;
-        foreach (var (rawKey, _, _) in pairs)
-            budget.KeyLength += rawKey.Length;
-        // One copier for every pair, so values shared between pairs stay shared in the copy.
+        // One copier for every pair, so values shared between pairs stay shared in the copy. All are copied before
+        // any are combined, so the combining knows what the input holds and how large it is.
         var copier = new InputCopier(budget: budget);
-
-        foreach (var (rawKey, decodedKey, rawValue) in pairs)
+        for (var i = 0; i < pairs.Count; i++)
         {
-            var value = copier.Copy(rawValue);
+            var (rawKey, decodedKey, rawValue) = pairs[i];
+            pairs[i] = (rawKey, decodedKey, copier.Copy(rawValue));
+            // Until the keys are known, the merge limit allows for all of them.
+            budget.KeyLength += rawKey.Length;
+        }
 
+        foreach (var (rawKey, decodedKey, value) in pairs)
+        {
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
             {
                 decodedKeyBuckets[decodedKey] = rawKey;

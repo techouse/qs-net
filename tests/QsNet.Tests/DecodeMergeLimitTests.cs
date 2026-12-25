@@ -1442,4 +1442,56 @@ public class DecodeMergeLimitTests
         var act = () => budget.Spend(1);
         act.Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldAllowForAListInAnyPairOfASequence(bool first)
+    {
+        var items = Items(1000);
+        var large = new KeyValuePair<string?, object?>("b", Items(20_000));
+        var pairs = Enumerable.Repeat(new KeyValuePair<string?, object?>("a", items), 101).ToList();
+        pairs.Insert(first ? 0 : pairs.Count, large);
+
+        var act = () => Qs.Decode(pairs, new DecodeOptions { ListLimit = int.MaxValue });
+
+        act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void ShouldMeetWhatTheDecoderAddsToAContainerThatWasLookedThrough()
+    {
+        var items = Items(1000);
+        var kept = new List<object?>();
+        var others = Enumerable.Range(0, 200).Select(_ => (object?)new Dictionary<string, object?> { ["z"] = "y" })
+            .ToList();
+        var options = new DecodeOptions
+        {
+            Duplicates = Duplicates.First,
+            ListLimit = int.MaxValue,
+            DecoderWithKind = (token, _, kind) =>
+            {
+                if (kind != DecodeKind.Value)
+                    return token;
+                switch (token)
+                {
+                    case "K":
+                        return kept;
+                    case "O":
+                        return others;
+                    case "M":
+                        for (var i = 0; i < 200; i++)
+                            kept.Add(items);
+                        return token;
+                    default:
+                        return new List<object?> { token };
+                }
+            }
+        };
+
+        // The second "z" is dropped, which looks through "K" before "M" fills it.
+        var act = () => Qs.Decode("p=K&z=1&z=2&b=M&[p]=O", options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
+    }
 }
