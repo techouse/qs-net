@@ -24,8 +24,9 @@ namespace QsNet.Internal;
 ///     <para>
 ///         The limit follows the size of the input: the length of its top-level keys, the entries of each container the
 ///         caller or the decoder gave, counted once, each value of a query string, and the items that comma values of
-///         object or pair input split into. What decode builds itself is never part of it. Past the limit, decoding
-///         stops with <see cref="InvalidOperationException" />.
+///         object or pair input split into. A sequence that is no collection adds its entries when a merge reads it.
+///         What decode builds itself is never part of it. Past the limit, decoding stops with
+///         <see cref="InvalidOperationException" />.
 ///     </para>
 ///     <para>
 ///         The containers a decoder returns are only noted when they arrive. They are looked through once the count

@@ -452,6 +452,90 @@ public class DecodeMergeLimitTests
         result.Should().ContainKey(key);
     }
 
+    private static IEnumerable<int> Zeros(int count)
+    {
+        for (var i = 0; i < count; i++)
+            yield return 0;
+    }
+
+    // "S" is a sequence of numbers, "T" a new set, and "E" one empty list.
+    private static DecodeOptions Sequences(Func<IEnumerable<int>> sequence)
+    {
+        var empty = new List<object?>();
+        return new DecodeOptions
+        {
+            DecoderWithKind = (token, _, kind) =>
+                kind != DecodeKind.Value ? token
+                : token == "S" ? sequence()
+                : token == "T" ? new HashSet<object?> { "x" }
+                : token == "E" ? empty
+                : token
+        };
+    }
+
+    private static string Keys(int count, string first, string second) =>
+        Query(count, i => $"{first}&{second}".Replace("#", $"{i}"));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShouldCountWhatASetUnionReadsOfASequenceThatDoesNotSayItsLength(bool iterator)
+    {
+        var sequence = iterator ? Zeros(1000) : Enumerable.Repeat(0, 1000);
+
+        // Each union reads 1,000 entries and holds two.
+        Decoding(Keys(500, "p#=T", "[p#]=S"), Sequences(() => sequence))
+            .Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
+
+    [Theory]
+    [InlineData("p#=T", "[p#]=S")]
+    [InlineData("p#=S", "[p#]=x")]
+    [InlineData("p#=x", "[p#]=S")]
+    [InlineData("p#[0]=x", "[p#]=S")]
+    [InlineData("p#=S", "[p#][0]=y")]
+    [InlineData("p#[k]=x", "[p#]=S")]
+    [InlineData("p#=S", "[p#][k]=y")]
+    public void ShouldCountASequenceAsPartOfTheSizeOnceWhereverAMergeReadsIt(string first, string second)
+    {
+        // Thirty new sequences of 5,000 are input, so the limit allows for reading each of them.
+        Decoding("e=E&f=E&" + Keys(30, first, second), Sequences(() => Enumerable.Range(0, 5000)))
+            .Should().NotThrow();
+
+        // One sequence read for 500 keys is input once.
+        var shared = Enumerable.Range(0, 1000);
+        Decoding(Keys(500, first, second), Sequences(() => shared))
+            .Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
+
+    [Fact]
+    public void ShouldReadASequenceOnceForEachMergeThatReadsIt()
+    {
+        var read = 0;
+        var sequence = Enumerable.Range(0, 10).Select(item =>
+        {
+            read++;
+            return item;
+        });
+
+        Qs.Decode("p=T&[p]=S&q=S&[q]=x", Sequences(() => sequence));
+
+        read.Should().Be(20);
+    }
+
+    [Fact]
+    public void ShouldCountWhatASetUnionReadsOfMembersThatItHoldsOnce()
+    {
+        // A thousand equal texts, which only a set that compares references holds apart.
+        var set = new HashSet<object?>(
+            Enumerable.Range(0, 1000).Select(_ => (object?)new string('v', 1)),
+            System.Collections.Generic.ReferenceEqualityComparer.Instance
+        );
+
+        Decoding(Keys(500, "p#=L", "[p#][]=x"), Decoding(() => set))
+            .Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
+
     [Fact]
     public void ShouldCountFromTheFirstTimeAContainerIsMetAgain()
     {

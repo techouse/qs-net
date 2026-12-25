@@ -748,6 +748,8 @@ internal static partial class Utils
             case not null when IsListLike(target):
                 {
                     var targetList = AsMutableList(target);
+                    if (!ReferenceEquals(targetList, target))
+                        budget?.SizeRead(target, targetList.Count);
                     var full = HasMoreElementsThan(targetList, options.ListLimit - 1L);
                     // A list that had to be copied, or that becomes a map, is read as a whole. The scan of any other
                     // one stops at its last holes, which only index keys make, so it is not counted.
@@ -798,6 +800,9 @@ internal static partial class Utils
 
         if (budget is not null)
         {
+            // The entries read of a source that is no collection are part of the size.
+            if (IsListLike(source))
+                budget.SizeRead(source, combined.Count - 1);
             var elements = CountElements(combined);
             budget.Spend(elements);
             budget.Holes(source, combined.Count - elements);

@@ -247,9 +247,9 @@ internal static partial class Utils
                 return false;
             }
 
-            var frame = CreateFrame(target!, source!, parent, slot, out value);
+            var frame = CreateFrame(target!, source!, parent, slot, out value, out var unionRead);
             if (budget is not null)
-                CountMerge(target!, source!, frame, value);
+                CountMerge(target!, source!, frame, value, unionRead);
 
             if (frame is null)
             {
@@ -263,20 +263,28 @@ internal static partial class Utils
         }
 
         // One for the merge and the entries it walks, and a target it had to copy. A set union has no walk: count
-        // the sets it read and built.
-        private void CountMerge(object target, object source, MergeFrame? frame, object? union)
+        // the entries it read of the source, and the larger of its target and itself, as it holds once what the
+        // default comparer takes for equal. A sequence that is no collection says its length only once it is read,
+        // so what was read of one here is added to the size.
+        private void CountMerge(object target, object source, MergeFrame? frame, object? union, int unionRead)
         {
             if (frame is null)
             {
-                budget!.Spend(1 + MergeBudget.SizeOf(source) + MergeBudget.SizeOf(union));
+                budget!.SizeRead(source, unionRead);
+                budget.Spend(1 + unionRead + Math.Max(MergeBudget.SizeOf(target), MergeBudget.SizeOf(union)));
                 return;
             }
+
+            var copy = (object?)frame.TargetList ?? frame.Accumulator!;
+            if (frame.SourceList is { } read)
+                budget!.SizeRead(source, read.Count);
+            if (!ReferenceEquals(copy, target))
+                budget!.SizeRead(target, MergeBudget.SizeOf(copy));
 
             var walked = frame.WalkLength;
             budget!.Spend(1 + walked);
             if (frame.SourceList is { } list)
                 budget.Holes(list, list.Count - walked);
-            var copy = (object?)frame.TargetList ?? frame.Accumulator!;
             if (!ReferenceEquals(copy, target))
                 budget.Spend(MergeBudget.SizeOf(copy));
         }
@@ -286,12 +294,14 @@ internal static partial class Utils
             object source,
             MergeFrame? parent,
             object? slot,
-            out object? value
+            out object? value,
+            out int unionRead
         )
         {
             value = null;
+            unionRead = 0;
             if (target is ISet<object?> targetSet && IsListLike(source))
-                return CreateSetFrame(targetSet, source, parent, slot, out value);
+                return CreateSetFrame(targetSet, source, parent, slot, out value, out unionRead);
 
             if (!IsListLike(target))
                 return CreateMapFrame(target, AsMutableMap((IDictionary)target), source, parent, slot);
@@ -313,10 +323,12 @@ internal static partial class Utils
             object source,
             MergeFrame? parent,
             object? slot,
-            out object? value
+            out object? value,
+            out int unionRead
         )
         {
             var sourceItems = AsReadOnlyList(source);
+            unionRead = 0;
             if (AllMapsOrUndefined(targetSet) && AllMapsOrUndefined(sourceItems))
             {
                 value = null;
@@ -333,6 +345,7 @@ internal static partial class Utils
             }
 
             var union = ToSet(MaterializeList(targetSet));
+            unionRead = sourceItems.Count;
             foreach (var item in sourceItems)
                 if (item is not Undefined)
                     union.Add(item);
