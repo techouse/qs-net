@@ -452,6 +452,15 @@ public class DecodeMergeLimitTests
         result.Should().ContainKey(key);
     }
 
+    [Fact]
+    public void ShouldCountASequenceThatABracketSegmentKeepsAsOneElement()
+    {
+        var queue = new Queue<int>(Enumerable.Range(0, 1000));
+
+        // The queue is not spread into the list, so none of its entries is read.
+        Decoding(Query(500, i => $"p{i}[]x=L"), Decoding(() => queue)).Should().NotThrow();
+    }
+
     private static IEnumerable<int> Zeros(int count)
     {
         for (var i = 0; i < count; i++)

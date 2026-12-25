@@ -494,7 +494,9 @@ internal static class Decoder
                     {
                         var elements = obj is List<object?> copy ? Utils.CountElements(copy) : MergeBudget.SizeOf(obj);
                         budget.Spend(elements);
-                        budget.Holes(leaf!, MergeBudget.SizeOf(leaf) - elements);
+                        // Only what was spread has holes: anything else is one element, and is not read.
+                        if (leaf is IEnumerable<object?>)
+                            budget.Holes(leaf, MergeBudget.SizeOf(leaf) - elements);
                         // The next `[]` segment can take this copy as it is.
                         if (i > 0 && chain[i - 1] == "[]")
                             budget.Combined(obj);
