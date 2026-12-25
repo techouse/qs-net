@@ -1,7 +1,7 @@
 #if NETSTANDARD2_0
-using System;
 using System.Collections.Generic;
 #endif
+using System;
 using System.Collections;
 using System.Runtime.CompilerServices;
 using QsNet.Models;
@@ -66,6 +66,7 @@ internal sealed class MergeBudget
 
     // The query parts whose keys are not known yet.
     private List<string>? _parts;
+    private int _partCount;
 
     /// <summary>The size of the input apart from its top-level keys.</summary>
     public long Entries { get; set; }
@@ -77,10 +78,14 @@ internal sealed class MergeBudget
     public bool MayCount => _from != long.MaxValue || _returned is { Count: > 0 };
 
     /// <summary>
-    ///     Gives the query parts to be read. Until the keys are known, the limit allows for the longest they can be in
-    ///     any of the parts: which of them the parameter limit leaves out is not known before they are read.
+    ///     Gives the query parts to be read, at most <paramref name="count" /> of which are parameters. Until the keys
+    ///     are known, the limit allows for the longest they can be.
     /// </summary>
-    public void Reading(List<string> parts) => _parts = parts;
+    public void Reading(List<string> parts, int count)
+    {
+        _parts = parts;
+        _partCount = count;
+    }
 
     /// <summary>Sets the length of the top-level keys, once all of them are known.</summary>
     public void KeysRead(long length)
@@ -188,13 +193,7 @@ internal sealed class MergeBudget
 
         if (_parts is not null)
         {
-            // The key ends at one of the '=' of its part, so none is longer than the last one says.
-            foreach (var part in _parts)
-            {
-                var end = part.LastIndexOf('=');
-                KeyLength += end < 0 ? part.Length : end;
-            }
-
+            KeyLength += LongestKeys(_parts, _partCount);
             _parts = null;
         }
 
@@ -203,6 +202,27 @@ internal sealed class MergeBudget
             throw new InvalidOperationException(
                 $"Merge limit exceeded. Only {limit} entries may be merged when the input holds a container in several places."
             );
+    }
+
+    // The most the keys of `count` of the parts can come to. Which parts are parameters is not known before they are
+    // read, as a charset sentinel and an empty key are none, so these are the longest.
+    private static long LongestKeys(List<string> parts, int count)
+    {
+        var lengths = new int[parts.Count];
+        for (var i = 0; i < lengths.Length; i++)
+        {
+            // The key ends at one of the '=' of its part, so none is longer than the last one says.
+            var end = parts[i].LastIndexOf('=');
+            lengths[i] = end < 0 ? parts[i].Length : end;
+        }
+
+        if (count < lengths.Length)
+            Array.Sort(lengths);
+
+        var length = 0L;
+        for (var i = lengths.Length - count; i < lengths.Length; i++)
+            length += lengths[i];
+        return length;
     }
 
     // Looks through the containers noted since the last time: one met twice starts the counting at the count of the

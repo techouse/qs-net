@@ -461,6 +461,27 @@ public class DecodeMergeLimitTests
         Decoding(Query(500, i => $"p{i}[]x=L"), Decoding(() => queue)).Should().NotThrow();
     }
 
+    [Fact]
+    public void ShouldNotAllowForMoreKeysThanTheParameterLimitLetsThrough()
+    {
+        var list = Items(1000);
+        var values = 0;
+        var options = new DecodeOptions
+        {
+            DecoderWithKind = (token, _, kind) =>
+            {
+                if (kind == DecodeKind.Value)
+                    values++;
+                return token == "L" ? list : token;
+            }
+        };
+        var query = Query(500, i => $"p{i}=L&p{i}=x") + "&" + Query(100_000, _ => "ignored");
+
+        // The reading stops long before the last parameter that is read.
+        Decoding(query, options).Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+        values.Should().BeLessThan(300);
+    }
+
     private static IEnumerable<int> Zeros(int count)
     {
         for (var i = 0; i < count; i++)
