@@ -30,7 +30,7 @@ namespace QsNet.Internal;
 ///     </para>
 ///     <para>
 ///         The containers a decoder returns are only noted when they arrive. They are looked through once the count
-///         passes what any input may use, so an ordinary decode does not pay for it.
+///         passes what any input may use, or decode drops a value, so an ordinary decode does not pay for it.
 ///     </para>
 /// </remarks>
 internal sealed class MergeBudget
@@ -76,7 +76,7 @@ internal sealed class MergeBudget
     public long KeyLength { get; set; }
 
     /// <summary>Whether the input can hold a container in several places.</summary>
-    public bool MayCount => _from != long.MaxValue || _returned is { Count: > 0 };
+    public bool MayCount => _from != long.MaxValue || _met is not null || _returned is { Count: > 0 };
 
     /// <summary>
     ///     Gives the query parts to be read, at most <paramref name="count" /> of which are parameters. Until the keys
@@ -104,6 +104,12 @@ internal sealed class MergeBudget
 
     /// <summary>Notes a container a custom decoder returned, or one held by a container of its own type.</summary>
     public void Returned(object container) => (_returned ??= []).Add((container, _spent));
+
+    /// <summary>
+    ///     Says that decode dropped a value. What was noted is looked through now, as noting holds it: a dropped
+    ///     container would otherwise stay in memory until decode ends.
+    /// </summary>
+    public void Dropped() => LookThrough();
 
     /// <summary>Records that a container was met a second time.</summary>
     public void MetTwice() => _from = Math.Min(_from, _spent);

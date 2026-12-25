@@ -274,10 +274,12 @@ internal static class Decoder
                         break;
                     case Duplicates.Last:
                         obj[key] = value;
+                        budget?.Dropped();
                         break;
                     case Duplicates.First:
                     default:
-                        // keep the first value; do nothing
+                        // keep the first value
+                        budget?.Dropped();
                         break;
                 }
             else

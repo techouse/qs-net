@@ -1377,4 +1377,69 @@ public class DecodeMergeLimitTests
             return new WeakReference(source);
         }
     }
+
+    [Theory]
+    [InlineData(Duplicates.Last)]
+    [InlineData(Duplicates.First)]
+    public void ShouldNotKeepTheListsThatDuplicatesDrops(Duplicates duplicates)
+    {
+        const int count = 50;
+        var returned = new List<WeakReference>();
+        var alive = 0;
+        var options = new DecodeOptions
+        {
+            Duplicates = duplicates,
+            DecoderWithKind = (token, _, kind) =>
+            {
+                if (kind != DecodeKind.Value)
+                    return token;
+                if (returned.Count == count - 1)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    alive = returned.Count(list => list.IsAlive);
+                }
+
+                var fresh = new List<object?> { new Dictionary<string, object?> { ["k"] = token } };
+                returned.Add(new WeakReference(fresh));
+                return fresh;
+            }
+        };
+
+        Qs.Decode(Query(count, _ => "a=x"), options);
+
+        // The one that is kept, and at most the last one dropped.
+        alive.Should().BeInRange(1, 2);
+    }
+
+    [Theory]
+    [InlineData(Duplicates.Last)]
+    [InlineData(Duplicates.First)]
+    public void ShouldStillStopWhenTheSharedListComesAfterADroppedValue(Duplicates duplicates)
+    {
+        var items = Items(1000);
+
+        Decoding("z=S&z=S&" + Query(102, i => $"p{i}[]y=L"), Decoding(() => items, SmallMap, duplicates: duplicates))
+            .Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
+
+    [Fact]
+    public void ShouldMeetADroppedContainerAgainAndMeasureItOnce()
+    {
+        var items = Items(3);
+        var budget = new MergeBudget();
+
+        budget.Returned(items);
+        budget.Dropped();
+        budget.Entries.Should().Be(3);
+        budget.MayCount.Should().BeTrue();
+
+        budget.Returned(items);
+        budget.Dropped();
+        budget.Entries.Should().Be(3);
+        budget.Spend(100_000);
+        var act = () => budget.Spend(1);
+        act.Should().Throw<InvalidOperationException>().WithMessage(DefaultRefusal);
+    }
 }
