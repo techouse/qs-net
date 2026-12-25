@@ -150,6 +150,20 @@ internal sealed class MergeBudget
         Entries += entries;
     }
 
+    /// <summary>
+    ///     Takes in a container that decode has just copied to <paramref name="items" />: its size, and what it holds,
+    ///     as the copy no longer tells where that came from.
+    /// </summary>
+    public void Read(object container, IEnumerable<object?> items)
+    {
+        if (IsStandardCollection(container) || IsSized(container))
+            return;
+
+        foreach (var item in items)
+            Held(item);
+        SizeRead(container, SizeOf(items));
+    }
+
     /// <summary>Records a list that combining built, or a copy of one.</summary>
     public void Combined(object list) =>
         (_combined ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(list);
@@ -339,12 +353,7 @@ internal sealed class MergeBudget
             items = new List<object?>(collection);
         }
 
-        if (IsSized(value))
-            return items;
-
-        foreach (var item in items)
-            Held(item);
-        SizeRead(value, SizeOf(items));
+        Read(value, items);
         return items;
     }
 

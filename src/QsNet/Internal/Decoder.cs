@@ -257,9 +257,10 @@ internal static class Decoder
             // overflow map (or throws), like qs `combine([], val)`, which copies the elements.
             if (options.Comma && value is IList { Count: var count } longList and not byte[] && count > options.ListLimit)
             {
-                budget?.SizeRead(longList, count);
+                var items = ToObjectList(longList);
+                budget?.Read(longList, items);
                 budget?.Spend(count);
-                value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
+                value = Utils.CombineWithLimit(new List<object?>(), items, options);
             }
 
             if (hadExisting)

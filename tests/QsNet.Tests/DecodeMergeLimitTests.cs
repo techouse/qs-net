@@ -1656,4 +1656,24 @@ public class DecodeMergeLimitTests
 
         act.Should().NotThrow();
     }
+
+    [Fact]
+    public void ShouldAllowForContainersInsideACustomListThatIsLongerThanTheLimitInCommaMode()
+    {
+        var empty = Array.Empty<object?>();
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            ListLimit = 1,
+            DecoderWithKind = (value, _, kind) =>
+                kind != DecodeKind.Value ? value
+                : value == "E" ? empty
+                : value != "L" ? value
+                : new System.Collections.ObjectModel.Collection<object?> { Items(60_000), Items(60_000) }
+        };
+
+        var act = () => Qs.Decode("x=E&y=E&p0=L&p0[0][k]=x&p1=L&p1[0][k]=x", options);
+
+        act.Should().NotThrow();
+    }
 }
