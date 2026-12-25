@@ -75,9 +75,10 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
   values of object or pair input split into. `ThrowOnLimitExceeded` does not change this. It does not apply when every
   container, and every container inside it, is a new object. `Array.Empty<T>()` always returns the same one.
   A container counts with the entries it has when decoding first measures it, a sequence that is no collection only
-  once a merge reads it, and until a query string is parsed each key is taken to be no longer than it is in the query.
-  So decoding can stop below ten times the size when a custom decoder adds to a container it has returned, or returns a
-  key longer than it was given.
+  once a merge reads it, and until a query string is parsed each key is taken to be no longer than it is in the query,
+  and the values further on in it are not counted yet.
+  So decoding can stop below ten times the size when a custom decoder returns another large container later in the
+  query, adds to a container it has returned, or returns a key longer than it was given.
 - Comma-list limit behavior is deterministic:
   - `ThrowOnLimitExceeded = true` throws on overflow.
   - `ThrowOnLimitExceeded = false` preserves every value in a numeric-keyed overflow dictionary.

@@ -33,8 +33,9 @@ public static class Qs
     ///     container the caller or the decoder gave, counted once, plus each value of a query string, or the items that
     ///     comma values of object or pair input split into. A container counts with the entries it has when it is first
     ///     measured, a sequence that is no collection once a merge reads it, and until a query string is parsed each key
-    ///     is taken to be no longer than it is there, so a custom decoder that adds to a container it has returned, or
-    ///     returns longer keys, can be stopped below ten times the size.
+    ///     is taken to be no longer than it is there and later values are not counted, so a custom decoder that returns
+    ///     another large container late, adds to one it has returned, or returns longer keys, can be stopped below ten
+    ///     times the size.
     /// </remarks>
     /// <exception cref="ArgumentException">If the input is not a string, dictionary, or key-value sequence</exception>
     /// <exception cref="InvalidOperationException">
