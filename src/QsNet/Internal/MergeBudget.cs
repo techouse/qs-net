@@ -98,6 +98,12 @@ internal sealed class MergeBudget
     /// <summary>The items that comma values of object or pair input split into.</summary>
     public long CommaItems { get; set; }
 
+    /// <summary>
+    ///     Says how many items comma values may split into while that is not known. Asked once, only when the count is
+    ///     about to pass the limit.
+    /// </summary>
+    public Func<long>? MayCommaItems { get; set; }
+
     /// <summary>The length of the top-level keys of the input.</summary>
     public long KeyLength
     {
@@ -264,6 +270,13 @@ internal sealed class MergeBudget
             return;
 
         var limit = Limit;
+        if (Spent - _from - _refunded > limit && MayCommaItems is { } items)
+        {
+            MayCommaItems = null;
+            CommaItems = items();
+            limit = Limit;
+        }
+
         if (Spent - _from - _refunded > limit)
             throw new InvalidOperationException(
                 $"Merge limit exceeded. Only {limit} entries may be merged when the input holds a container in several places."

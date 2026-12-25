@@ -279,6 +279,24 @@ public static class Qs
         budget.Check();
     }
 
+    // As ItemsOf for all pairs. Pairs that share one string each add its items, but it is read once.
+    private static long ItemsOfAll(List<(string RawKey, string DecodedKey, object? Value)> pairs)
+    {
+        var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
+        var all = 0L;
+        foreach (var (_, _, value) in pairs)
+        {
+            if (value is not string text)
+                continue;
+
+            if (!known.TryGetValue(text, out var items))
+                known[text] = items = ItemsOf(text);
+            all += items;
+        }
+
+        return all;
+    }
+
     // How many items a string value of object or pair input is split into at its commas, or 0 if it has none.
     private static long ItemsOf(object? value)
     {
@@ -336,9 +354,8 @@ public static class Qs
         }
 
         // Until the values that combining leaves are known, the merge limit allows for the items of all of them.
-        if (options.Comma && budget.Shared)
-            foreach (var (_, _, value) in pairs)
-                budget.CommaItems += ItemsOf(value);
+        if (options.Comma)
+            budget.MayCommaItems = () => ItemsOfAll(pairs);
 
         // Containers a repeated key's combine created, so the next repeat appends instead of copying.
         Dictionary<string, object>? ownedContainers = null;
@@ -371,6 +388,7 @@ public static class Qs
             }
         }
 
+        budget.MayCommaItems = null;
         return result;
     }
 
