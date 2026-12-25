@@ -91,9 +91,10 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
     caller or the decoder gave, counted once however often it is used, plus each value of a query string, or the items
     that comma values of object or pair input split into.
   - A container counts with the entries it has when decoding first measures it, a sequence that is no collection only
-    once a merge reads it, and until a query string is parsed each key is taken to be no longer than it is in the query.
-    So decoding can stop below ten times the size when a custom decoder adds to a container it has returned, or returns a
-    key longer than it was given.
+    once a merge reads it, and until a query string is parsed each key is taken to be no longer than it is in the query,
+    and the values further on in it are not counted yet.
+    So decoding can stop below ten times the size when a custom decoder returns another large container later in the
+    query, adds to a container it has returned, or returns a key longer than it was given.
 - Dots are converted before `Depth` applies (`Depth = 0` turns `a.b` into the single key `a[b]`), and a dot directly
   before `[` stays part of the key (`a.[b]` decodes to `{ "a.": { "b": ... } }`).
 - Some JavaScript `qs` edge-case limitations are intentionally fixed rather than mirrored.

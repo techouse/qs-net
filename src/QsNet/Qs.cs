@@ -40,8 +40,8 @@ public static class Qs
     ///     gave, counted once, plus each value of a query string, or the items that comma values of object or pair
     ///     input split into. A container counts with the entries it has when it is first measured, a sequence that is
     ///     no collection once a merge reads it, and until a query string is parsed each key is taken to be no longer than
-    ///     it is there, so a custom decoder that adds to a container it has returned, or returns longer keys, can be
-    ///     stopped below ten times the size.
+    ///     it is there and later values are not counted, so a custom decoder that returns another large container late,
+    ///     adds to one it has returned, or returns longer keys, can be stopped below ten times the size.
     /// </remarks>
     public static Dictionary<string, object?> Decode(object? input, DecodeOptions? options = null)
     {
