@@ -194,6 +194,9 @@ internal static class Decoder
                 else if (parts[i][0] != '=' || SplitPosition(i) != 0)
                     preceding++;
 
+        if (skipIndex >= 0)
+            budget?.Skipped();
+
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
         var decodedContainer = false;
@@ -225,7 +228,10 @@ internal static class Decoder
 
             // An empty key is skipped before the decoder runs.
             if (pos == 0)
+            {
+                budget?.Skipped();
                 continue;
+            }
 
             string key;
             object? value;
@@ -246,7 +252,10 @@ internal static class Decoder
             }
 
             if (key.Length == 0)
+            {
+                budget?.Skipped();
                 continue;
+            }
 
             // The decoder cannot tell `%2e` from `%2E`, and ParseObject decodes both, so give each one spelling
             // for `Duplicates` (qs does the same for decodeDotInKeys).

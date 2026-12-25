@@ -62,7 +62,7 @@ internal sealed class MergeBudget
     // The parts of a query string while their keys are not known yet.
     private IReadOnlyList<string>? _parts;
     private int _partCount;
-    private long? _partKeys;
+    private int _partsSized;
     private long _keyLength;
 
     /// <summary>Whether the input holds a container in more than one place.</summary>
@@ -105,8 +105,10 @@ internal sealed class MergeBudget
     {
         get
         {
-            var keys = _parts is null ? _keyLength : _partKeys ??= LongestKeys(_parts, _partCount);
-            return Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + QueryValues + keys));
+            if (_parts is not null)
+                for (; _partsSized < _partCount; _partsSized++)
+                    _keyLength += LongestKey(_parts[_partsSized]);
+            return Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + QueryValues + _keyLength));
         }
     }
 
@@ -118,7 +120,13 @@ internal sealed class MergeBudget
     {
         _parts = parts;
         _partCount = count;
-        _partKeys = null;
+    }
+
+    /// <summary>Says that a part is no parameter, so that the parameter limit lets one more through.</summary>
+    public void Skipped()
+    {
+        if (_parts is not null && _partCount < _parts.Count)
+            _partCount++;
     }
 
     /// <summary>Notes down a container a custom decoder returned, to be looked through if it comes to that.</summary>
@@ -305,25 +313,11 @@ internal sealed class MergeBudget
         _returned.Clear();
     }
 
-    // The most the keys of `count` of the parts can come to. Which parts are parameters is not known before they are
-    // read, as a charset sentinel and an empty key are none, so these are the longest.
-    private static long LongestKeys(IReadOnlyList<string> parts, int count)
+    // The longest the key of a part can be. It ends at an `=`, at the latest the last one.
+    private static int LongestKey(string part)
     {
-        var lengths = new int[parts.Count];
-        for (var i = 0; i < lengths.Length; i++)
-        {
-            // A key ends at an `=`, at the latest the last one.
-            var equals = parts[i].LastIndexOf('=');
-            lengths[i] = equals < 0 ? parts[i].Length : equals;
-        }
-
-        if (count < lengths.Length)
-            Array.Sort(lengths);
-
-        var length = 0L;
-        for (var i = lengths.Length - count; i < lengths.Length; i++)
-            length += lengths[i];
-        return length;
+        var end = part.LastIndexOf('=');
+        return end < 0 ? part.Length : end;
     }
 
     private static HashSet<object> NewSet() => new(ReferenceEqualityComparer.Instance);
