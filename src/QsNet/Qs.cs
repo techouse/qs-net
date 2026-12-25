@@ -271,18 +271,24 @@ public static class Qs
         budget.KeyLength = keyLength;
 
         // A string value of object or pair input is split at its commas into items, which are part of its size.
-        if (!decodeFromString && options.Comma)
+        budget.CommaItems = 0;
+        if (!decodeFromString && options.Comma && budget.Shared)
             foreach (var value in tempObj.Values)
-                if (value is string text)
-                {
-                    var commas = 0L;
-                    for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
-                        commas++;
-                    if (commas > 0)
-                        budget.Entries += commas + 1;
-                }
+                budget.CommaItems += ItemsOf(value);
 
         budget.Check();
+    }
+
+    // How many items a string value of object or pair input is split into at its commas, or 0 if it has none.
+    private static long ItemsOf(object? value)
+    {
+        if (value is not string text)
+            return 0;
+
+        var commas = 0L;
+        for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
+            commas++;
+        return commas > 0 ? commas + 1 : 0;
     }
 
     /// <summary>
@@ -328,6 +334,11 @@ public static class Qs
             // Until the keys are known, the merge limit allows for all of them, as for a query.
             budget.KeyLength += rawKey.Length;
         }
+
+        // Until the values that combining leaves are known, the merge limit allows for the items of all of them.
+        if (options.Comma && budget.Shared)
+            foreach (var (_, _, value) in pairs)
+                budget.CommaItems += ItemsOf(value);
 
         // Containers a repeated key's combine created, so the next repeat appends instead of copying.
         Dictionary<string, object>? ownedContainers = null;

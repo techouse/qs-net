@@ -95,6 +95,9 @@ internal sealed class MergeBudget
     /// <summary>The values of a query string, each item of a comma value included.</summary>
     public long QueryValues { get; set; }
 
+    /// <summary>The items that comma values of object or pair input split into.</summary>
+    public long CommaItems { get; set; }
+
     /// <summary>The length of the top-level keys of the input.</summary>
     public long KeyLength
     {
@@ -116,7 +119,7 @@ internal sealed class MergeBudget
             if (_parts is not null)
                 for (; _partsSized < _partCount; _partsSized++)
                     _keyLength += LongestKey(_parts[_partsSized]);
-            return Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + QueryValues + _keyLength));
+            return Math.Max(MaxMergedEntries, MaxMergedEntriesFactor * (Entries + QueryValues + CommaItems + _keyLength));
         }
     }
 
