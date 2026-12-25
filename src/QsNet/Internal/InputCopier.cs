@@ -64,7 +64,7 @@ internal sealed class InputCopier(bool decoderResults = false, MergeBudget? budg
         if (_copies.TryGetValue(value, out var existing))
         {
             // A container in two places starts the merge limit.
-            budget?.MetTwice();
+            budget?.MetTwice(!decoderResults);
             return existing;
         }
 

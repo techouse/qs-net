@@ -79,7 +79,8 @@ internal sealed class MergeBudget
     public long CommaItems { get; set; }
 
     /// <summary>
-    ///     Reads the rest of the input, to complete its size. Called once, only when the count is about to pass the limit.
+    ///     Reads more of the input, to complete its size. Called once, only when the count is about to pass the limit;
+    ///     it may set the next step.
     /// </summary>
     public Action? ReadRest { get; set; }
 
@@ -119,8 +120,11 @@ internal sealed class MergeBudget
     /// </summary>
     public void Dropped() => LookThrough();
 
-    /// <summary>Records that a container was met a second time.</summary>
-    public void MetTwice() => _from = Math.Min(_from, _spent);
+    /// <summary>
+    ///     Records that a container was met a second time: now, or, in input that was all there
+    ///     <paramref name="fromStart" />, before anything was counted.
+    /// </summary>
+    public void MetTwice(bool fromStart) => _from = fromStart ? 0 : Math.Min(_from, _spent);
 
     /// <summary>
     ///     Adds the entries decode read from a container to the size, once. A standard collection is measured where it is
@@ -218,7 +222,7 @@ internal sealed class MergeBudget
                 KeyLength += LongestKey(_parts[_partsSized]);
 
         var limit = Limit;
-        if (_spent - _from > limit && ReadRest is { } readRest)
+        while (_spent - _from > limit && ReadRest is { } readRest)
         {
             ReadRest = null;
             readRest();

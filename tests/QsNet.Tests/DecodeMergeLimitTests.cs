@@ -1553,4 +1553,46 @@ public class DecodeMergeLimitTests
         act.Should().Throw<InvalidOperationException>().WithMessage("List limit exceeded.*");
         read.Should().BeFalse();
     }
+
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(10, true)]
+    public void ShouldCountPairsOfASequenceAlikeInAnyOrder(int uses, bool refused)
+    {
+        KeyValuePair<string?, object?> Pair(string key, object? value) => new(key, value);
+        var shared = Items(100_000);
+        var other = Items(1);
+        var repeated = Enumerable.Repeat(Pair("k", shared), uses).ToList();
+
+        foreach (var start in new[]
+                 {
+                     new[] { Pair("k", shared), Pair("k", other), Pair("j", shared) },
+                     new[] { Pair("j", shared), Pair("k", shared), Pair("k", other) }
+                 })
+        {
+            var act = () => Qs.Decode(start.Concat(repeated).ToList(), new DecodeOptions { ListLimit = int.MaxValue });
+
+            if (refused)
+                act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
+            else
+                act.Should().NotThrow();
+        }
+    }
+
+    [Fact]
+    public void ShouldAllowForTheCommaItemsOfEachPairThatSharesAString()
+    {
+        var items = Items(1000);
+        var text = new string(',', 9_999);
+        var pairs = Enumerable.Repeat(new KeyValuePair<string?, object?>("a", items), 300)
+            .Concat(new[] { "c", "d", "e" }.Select(key => new KeyValuePair<string?, object?>(key, text)))
+            .ToList();
+        var options = new DecodeOptions { Comma = true, ListLimit = int.MaxValue };
+
+        var allowed = () => Qs.Decode(pairs, options);
+        var refused = () => Qs.Decode(pairs.Take(302).ToList(), options);
+
+        allowed.Should().NotThrow();
+        refused.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
+    }
 }

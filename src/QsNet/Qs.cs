@@ -325,11 +325,9 @@ public static class Qs
         budget.ReadRest = () =>
         {
             CopyPairs(pairs.Count);
-            if (!options.Comma)
-                return;
-
-            foreach (var (_, _, value) in pairs)
-                budget.CommaItems += ItemsOf(value);
+            // Which strings are split is not known yet, so all are read, and only if the limit is still too low.
+            if (options.Comma)
+                budget.ReadRest = () => budget.CommaItems = ItemsOfAll(pairs);
         };
 
         for (var i = 0; i < pairs.Count; i++)
@@ -369,6 +367,24 @@ public static class Qs
             for (; copied < count; copied++)
                 pairs[copied] = pairs[copied] with { Value = copier.Copy(pairs[copied].Value) };
         }
+    }
+
+    // As ItemsOf for all pairs. Pairs that share one string each add its items, but it is read once.
+    private static long ItemsOfAll(List<(string RawKey, string DecodedKey, object? Value)> pairs)
+    {
+        var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
+        var all = 0L;
+        foreach (var (_, _, value) in pairs)
+        {
+            if (value is not string text)
+                continue;
+
+            if (!known.TryGetValue(text, out var items))
+                known[text] = items = ItemsOf(text);
+            all += items;
+        }
+
+        return all;
     }
 
     // How many items a string value of object or pair input is split into at its commas, or 0 if it has none.
