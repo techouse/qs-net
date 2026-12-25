@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using QsNet.Internal;
@@ -101,7 +100,8 @@ internal static class QsQueryEncoder
     {
         var result = new Dictionary<string, object?>(dictionary.Count);
         foreach (var pair in dictionary)
-            result[pair.Key] = NormalizeValue(pair.Value, activePath);
+            if (pair.Key is not null)
+                result[pair.Key] = NormalizeValue(pair.Value, activePath);
 
         return result;
     }
@@ -118,20 +118,18 @@ internal static class QsQueryEncoder
         return result;
     }
 
-    private static Dictionary<string, object?> ConvertDictionary(
+    private static IDictionary ConvertDictionary(
         IDictionary dictionary,
         HashSet<object> activePath
     )
     {
-        var result = new Dictionary<string, object?>(dictionary.Count);
-        foreach (DictionaryEntry entry in dictionary)
-        {
-            var key = Convert.ToString(entry.Key, CultureInfo.InvariantCulture);
-            if (key is null)
-                continue;
+        if (dictionary is IDictionary<string, object?> stringDictionary)
+            return ConvertStringDictionary(stringDictionary, activePath);
 
-            result[key] = NormalizeValue(entry.Value, activePath);
-        }
+        var result = new Dictionary<object, object?>(dictionary.Count);
+        foreach (DictionaryEntry entry in dictionary)
+            if (entry.Key is not null)
+                result[entry.Key] = NormalizeValue(entry.Value, activePath);
 
         return result;
     }

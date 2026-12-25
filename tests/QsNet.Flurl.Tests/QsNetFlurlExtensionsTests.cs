@@ -383,4 +383,69 @@ public class QsNetFlurlExtensionsTests
         public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() => entries.GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
+
+    [Fact]
+    public void AppendQsQueryParams_ShouldFormatNonStringAndNullKeysLikeTheEncoder()
+    {
+        var raw = new EncodeOptions { Encode = false };
+        var boolDict = new OnlyReadOnly<bool, string>(new() { [true] = "a", [false] = "b" });
+        var doubleDict = new OnlyReadOnly<double, string>(new() { [-0.0] = "z", [1e21] = "b", [0.00001] = "s" });
+        var nullTextKeyDict = new OnlyReadOnly<object, string>(new() { [new NullToStringKey()] = "v", ["a"] = "1" });
+        var collidingDict = new OnlyReadOnly<object, string>(new() { [1] = "int", ["1"] = "str" });
+        var intDict = new OnlyReadOnly<int, string>(new() { [10] = "ten", [2] = "two" });
+        var nestedNullKey = new Dictionary<string, object?>
+        {
+            ["in"] = new GenericOnlyNullKeyDict([new(null!, "skip"), new("a", "1")])
+        };
+
+        foreach (var dict in new object[] { boolDict, doubleDict, nullTextKeyDict, collidingDict })
+        {
+            var nested = new Dictionary<string, object?> { ["in"] = dict };
+            "https://example.com/search".AppendQsQueryParams(dict, raw).Query.Should().Be(Qs.Encode(dict, raw));
+            "https://example.com/search".AppendQsQueryParams(nested, raw).Query.Should().Be(Qs.Encode(nested, raw));
+        }
+
+        var sortOpts = new EncodeOptions
+        {
+            Encode = false,
+            Sort = (a, b) => a is int ai && b is int bi
+                ? ai.CompareTo(bi)
+                : string.CompareOrdinal(a?.ToString(), b?.ToString())
+        };
+        var nestedInt = new Dictionary<string, object?> { ["in"] = intDict };
+        "https://example.com/search".AppendQsQueryParams(nestedInt, sortOpts).Query
+            .Should().Be(Qs.Encode(nestedInt, sortOpts));
+
+        var strFilter = new EncodeOptions { Encode = false, Filter = new IterableFilter(new object[] { "in", "10" }) };
+        "https://example.com/search".AppendQsQueryParams(nestedInt, strFilter).Query
+            .Should().Be(Qs.Encode(nestedInt, strFilter));
+
+        "https://example.com/search".AppendQsQueryParams(nestedNullKey, raw).Query
+            .Should().Be(Qs.Encode(nestedNullKey, raw));
+    }
+
+    private sealed class NullToStringKey
+    {
+        public override string? ToString() => null;
+    }
+
+    private sealed class GenericOnlyNullKeyDict(List<KeyValuePair<string, object?>> entries) : IDictionary<string, object?>
+    {
+        public object? this[string key] { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public ICollection<string> Keys => throw new NotSupportedException();
+        public ICollection<object?> Values => throw new NotSupportedException();
+        public int Count => entries.Count;
+        public bool IsReadOnly => true;
+        public void Add(string key, object? value) => throw new NotSupportedException();
+        public void Add(KeyValuePair<string, object?> item) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(KeyValuePair<string, object?> item) => false;
+        public bool ContainsKey(string key) => false;
+        public void CopyTo(KeyValuePair<string, object?>[] array, int arrayIndex) => throw new NotSupportedException();
+        public bool Remove(string key) => throw new NotSupportedException();
+        public bool Remove(KeyValuePair<string, object?> item) => throw new NotSupportedException();
+        public bool TryGetValue(string key, out object? value) { value = null; return false; }
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => entries.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 }
