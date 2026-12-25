@@ -114,6 +114,13 @@ internal sealed class MergeBudget
     /// <summary>Notes a container a custom decoder returned, or one held by a container of its own type.</summary>
     public void Returned(object container) => (_returned ??= []).Add((container, _spent));
 
+    /// <summary>Notes <paramref name="item" />, held by a container that only decode reads, if it is one, too.</summary>
+    public void Held(object? item)
+    {
+        if (item is IDictionary || Utils.IsListLike(item))
+            Returned(item!);
+    }
+
     /// <summary>
     ///     Says that decode dropped a value. What was noted is looked through now, as noting holds it: a dropped
     ///     container would otherwise stay in memory until decode ends.
@@ -304,42 +311,59 @@ internal sealed class MergeBudget
 
         // Only a map grows in place here, and then only the value is read.
         var count = existing is Dictionary<object, object?> map ? map.Count : 0;
-        var combined = Utils.CombineWithLimit(Measured(existing), Measured(value), options);
+        // Combining walks a value that joins an overflow map, and copies one that joins a list.
+        var combined = Utils.CombineWithLimit(
+            Measured(existing),
+            Measured(value, Utils.IsOverflow(existing)),
+            options
+        );
         Spend(ReferenceEquals(combined, existing) ? SizeOf(combined) - count : SizeOf(combined));
         if (combined is List<object?>)
             Combined(combined);
         return combined;
     }
 
-    // What combining spreads, with the size of one that is not looked through taken as it is read.
-    private object? Measured(object? value)
+    // What combining spreads. One that is not looked through is measured as it is read, and what it holds is noted:
+    // the combined list no longer tells where that came from.
+    private object? Measured(object? value, bool walked = false)
     {
         var spread = Utils.AsSpreadable(value);
         if (value is null || spread is not IEnumerable<object?> items || IsStandardCollection(value))
             return spread;
 
-        // A typed list has been copied to be spread.
-        if (!ReferenceEquals(spread, value))
-            SizeRead(value, SizeOf(spread));
-        else if (value is ICollection<object?> collection)
-            SizeRead(value, collection.Count);
-        else
-            return MeasuredAsRead(value, items);
+        // A typed list has been copied to be spread. Another collection is copied here, in the way a list adds it.
+        if (ReferenceEquals(spread, value))
+        {
+            if (walked || value is not ICollection<object?> collection)
+                return MeasuredAsRead(value, items);
+            items = new List<object?>(collection);
+        }
 
-        return spread;
+        if (IsSized(value))
+            return items;
+
+        foreach (var item in items)
+            Held(item);
+        SizeRead(value, SizeOf(items));
+        return items;
     }
 
     private IEnumerable<object?> MeasuredAsRead(object source, IEnumerable<object?> items)
     {
+        var first = !IsSized(source);
         var entries = 0L;
         foreach (var item in items)
         {
             entries++;
+            if (first)
+                Held(item);
             yield return item;
         }
 
         SizeRead(source, entries);
     }
+
+    private bool IsSized(object container) => _sized is not null && _sized.TryGetValue(container, out _);
 
     /// <summary>The number of entries of a list, map or set, or 0 if it does not say.</summary>
     internal static long SizeOf(object? container) =>

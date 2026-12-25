@@ -151,11 +151,16 @@ public static class Qs
             keyLength += key.Length;
         budget.KeysRead(keyLength);
 
-        // A string value of object or pair input is split at its commas into items, which are part of its size.
+        // A string value of object or pair input is split at its commas into items, which are part of its size. The
+        // value of an empty key is dropped instead.
         budget.CommaItems = 0;
         if (!decodeFromString && options.Comma && budget.MayCount)
-            foreach (var value in tempObj.Values)
-                budget.CommaItems += ItemsOf(value);
+        {
+            var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
+            foreach (var kv in tempObj)
+                if (kv.Key.Length > 0)
+                    budget.CommaItems += ItemsOf(kv.Value, known);
+        }
 
         budget.Check();
     }
@@ -369,34 +374,30 @@ public static class Qs
         }
     }
 
-    // As ItemsOf for all pairs. Pairs that share one string each add its items, but it is read once.
     private static long ItemsOfAll(List<(string RawKey, string DecodedKey, object? Value)> pairs)
     {
         var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
         var all = 0L;
         foreach (var (_, _, value) in pairs)
-        {
-            if (value is not string text)
-                continue;
-
-            if (!known.TryGetValue(text, out var items))
-                known[text] = items = ItemsOf(text);
-            all += items;
-        }
-
+            all += ItemsOf(value, known);
         return all;
     }
 
-    // How many items a string value of object or pair input is split into at its commas, or 0 if it has none.
-    private static long ItemsOf(object? value)
+    // How many items a string value of object or pair input is split into at its commas, or 0 if it has none. A string
+    // that several keys share counts for each of them, but is read once: `known` holds what was read.
+    private static long ItemsOf(object? value, Dictionary<string, long> known)
     {
         if (value is not string text)
             return 0;
+        if (known.TryGetValue(text, out var items))
+            return items;
 
-        var commas = 0L;
         for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
-            commas++;
-        return commas > 0 ? commas + 1 : 0;
+            items++;
+        if (items > 0)
+            items++;
+        known[text] = items;
+        return items;
     }
 
     /// <summary>

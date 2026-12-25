@@ -144,8 +144,8 @@ internal sealed class InputCopier(bool decoderResults = false, MergeBudget? budg
 
     private object? CopyItem(object? item, bool note)
     {
-        if (note && (item is IDictionary || Utils.IsListLike(item)))
-            budget!.Returned(item!);
+        if (note)
+            budget!.Held(item);
         return CopyShallow(item);
     }
 

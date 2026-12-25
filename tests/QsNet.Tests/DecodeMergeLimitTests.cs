@@ -1595,4 +1595,65 @@ public class DecodeMergeLimitTests
         allowed.Should().NotThrow();
         refused.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldAllowForTheCommaItemsOfEachKeyOfADictionaryThatSharesAString(bool stringKeys)
+    {
+        var items = Items(1000);
+        var text = new string(',', 9_999);
+        object Input(params string[] keys)
+        {
+            // Only one with string keys is also a sequence of pairs, which decode reads in another way.
+            IDictionary input = stringKeys ? new Dictionary<string, object?>() : new Dictionary<object, object?>();
+            for (var i = 0; i < 300; i++)
+                input[$"p{i}[]"] = items;
+            foreach (var key in keys)
+                input[key] = text;
+            return input;
+        }
+
+        var options = new DecodeOptions { Comma = true, ListLimit = int.MaxValue };
+        var allowed = () => Qs.Decode(Input("c", "d", "e"), options);
+        var refused = () => Qs.Decode(Input("c", "d"), options);
+        // The value of an empty key is not split.
+        var dropped = () => Qs.Decode(Input("c", "d", ""), options);
+
+        allowed.Should().NotThrow();
+        refused.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
+        dropped.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded.*");
+    }
+
+    [Theory]
+    [InlineData(true, int.MaxValue)]
+    [InlineData(true, 1)]
+    [InlineData(false, int.MaxValue)]
+    [InlineData(false, 1)]
+    public void ShouldAllowForContainersInsideACustomOneThatIsCombined(bool collection, int listLimit)
+    {
+        static IEnumerable<object?> Sequence(object? item)
+        {
+            yield return item;
+        }
+
+        var empty = Array.Empty<object?>();
+        var options = new DecodeOptions
+        {
+            ListLimit = listLimit,
+            DecoderWithKind = (value, _, kind) =>
+                kind != DecodeKind.Value ? value
+                : value == "E" ? empty
+                : value != "L" ? value
+                : collection ? new System.Collections.ObjectModel.Collection<object?> { Items(60_000) }
+                : Sequence(Items(60_000))
+        };
+
+        var act = () => Qs.Decode(
+            "x=E&y=E&p0=L&p0=L&p0=L&p0[0][k]=x&p1=L&p1=L&p1=L&p1[2][k]=x&p2=L&p2=L&p2=L&p2[1][k]=x",
+            options
+        );
+
+        act.Should().NotThrow();
+    }
 }
