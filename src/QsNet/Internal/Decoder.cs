@@ -394,10 +394,12 @@ internal static class Decoder
                     case Duplicates.Last:
                         obj[key] = value;
                         ownedContainers?.Remove(key);
+                        budget?.Dropped();
                         break;
                     case Duplicates.First:
                     default:
-                        // keep the first value; do nothing
+                        // keep the first value
+                        budget?.Dropped();
                         break;
                 }
             else

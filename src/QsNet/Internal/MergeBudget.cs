@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace QsNet.Internal;
 
@@ -29,7 +30,7 @@ namespace QsNet.Internal;
 ///     </para>
 ///     <para>
 ///         Most decodes stay far below the limit, so what a decoder returns is only noted down, and read for repeats
-///         and size once the count has passed <see cref="MaxMergedEntries" />.
+///         and size once the count has passed <see cref="MaxMergedEntries" /> or decode drops a value.
 ///     </para>
 /// </remarks>
 internal sealed class MergeBudget
@@ -40,6 +41,9 @@ internal sealed class MergeBudget
     /// <summary>One decode may merge this many times the size of its input.</summary>
     internal const long MaxMergedEntriesFactor = 10;
 
+    private static readonly object InSize = new();
+    private static readonly object NotInSize = new();
+
     // The containers the decoder returned that are not yet read, each with what had been counted when it came.
     private List<(object Container, long At)>? _returned;
 
@@ -48,6 +52,10 @@ internal sealed class MergeBudget
 
     // The containers whose entries are in the size.
     private HashSet<object>? _sized;
+
+    // The containers looked through because decode dropped a value, and whether their entries are in the size. Held
+    // weakly: one that nothing else holds cannot be met again.
+    private ConditionalWeakTable<object, object>? _dropped;
 
     // The lists and maps that combining built, which nothing else holds.
     private HashSet<object>? _combined;
@@ -132,6 +140,12 @@ internal sealed class MergeBudget
     /// <summary>Notes down a container a custom decoder returned, to be looked through if it comes to that.</summary>
     public void Returned(object container) => (_returned ??= []).Add((container, Spent));
 
+    /// <summary>
+    ///     Says that decode dropped a value. What was noted down is looked through now, as noting holds it: a dropped
+    ///     container would otherwise stay in memory until decode ends.
+    /// </summary>
+    public void Dropped() => LookThroughReturned(dropped: true);
+
     /// <summary>Notes down <paramref name="item" />, found in a container only decode reads, if it is one too.</summary>
     public void Held(object? item)
     {
@@ -154,7 +168,7 @@ internal sealed class MergeBudget
     /// <returns><see langword="false" /> if they were there already.</returns>
     public bool Size(object container, long entries)
     {
-        if (!(_sized ??= NewSet()).Add(container))
+        if (IsSizedAsDropped(container) || !(_sized ??= NewSet()).Add(container))
             return false;
 
         Entries += entries;
@@ -172,7 +186,10 @@ internal sealed class MergeBudget
     }
 
     /// <summary>Whether the entries of <paramref name="container" /> are in the size.</summary>
-    public bool IsSized(object container) => _sized?.Contains(container) == true;
+    public bool IsSized(object container) => _sized?.Contains(container) == true || IsSizedAsDropped(container);
+
+    private bool IsSizedAsDropped(object container) =>
+        _dropped is not null && _dropped.TryGetValue(container, out var state) && ReferenceEquals(state, InSize);
 
     /// <summary>Records a container that combining the values of a key made.</summary>
     public void Combined(object container) => (_combined ??= NewSet()).Add(container);
@@ -268,12 +285,11 @@ internal sealed class MergeBudget
     // Reads the containers noted down since the last time, and those inside them: one met twice starts the merge
     // limit, and each adds its entries to the size of the input once. Only standard collections are read here, so no
     // caller code runs; others are measured when decode reads them.
-    private void LookThroughReturned()
+    private void LookThroughReturned(bool dropped = false)
     {
         if (_returned is not { Count: > 0 })
             return;
 
-        var met = _met ??= NewSet();
         // Most containers hold none, so the stack is made only for one that does.
         Stack<object>? pending = null;
         foreach (var (returned, at) in _returned)
@@ -281,9 +297,10 @@ internal sealed class MergeBudget
             var container = returned;
             while (true)
             {
-                if (!met.Add(container))
+                var standard = Decoder.IsStandardCollection(container);
+                if (!Meet(container, dropped, standard))
                     MetTwice(at);
-                else if (Decoder.IsStandardCollection(container))
+                else if (standard)
                 {
                     var entries = 0L;
                     try
@@ -301,7 +318,10 @@ internal sealed class MergeBudget
                         // have dropped it unread; where it does need it, reading it fails there.
                     }
 
-                    Size(container, entries);
+                    if (!dropped)
+                        Size(container, entries);
+                    else if (_sized?.Contains(container) != true)
+                        Entries += entries;
                 }
 
                 if (pending is not { Count: > 0 })
@@ -311,6 +331,22 @@ internal sealed class MergeBudget
         }
 
         _returned.Clear();
+    }
+
+    // Records a container that is looked through, and says whether it is the first time.
+    private bool Meet(object container, bool dropped, bool standard)
+    {
+        if (_dropped is not null && _dropped.TryGetValue(container, out _))
+            return false;
+
+        if (!dropped)
+            return (_met ??= NewSet()).Add(container);
+
+        if (_met?.Contains(container) == true)
+            return false;
+
+        (_dropped ??= new ConditionalWeakTable<object, object>()).Add(container, standard ? InSize : NotInSize);
+        return true;
     }
 
     // The longest the key of a part can be. It ends at an `=`, at the latest the last one.

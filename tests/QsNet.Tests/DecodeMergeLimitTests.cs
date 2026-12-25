@@ -1702,4 +1702,118 @@ public class DecodeMergeLimitTests
 
         act.Should().NotThrow();
     }
+
+    [Theory]
+    [InlineData(Duplicates.Last)]
+    [InlineData(Duplicates.First)]
+    public void ShouldNotKeepTheListsThatDuplicatesDrops(Duplicates duplicates)
+    {
+        const int count = 50;
+        var returned = new List<WeakReference>();
+        var alive = 0;
+        var options = new DecodeOptions
+        {
+            Duplicates = duplicates,
+            DecoderWithKind = (token, _, kind) =>
+            {
+                if (kind != DecodeKind.Value)
+                    return token;
+                if (returned.Count == count - 1)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    alive = returned.Count(list => list.IsAlive);
+                }
+
+                var fresh = new List<object?> { new Dictionary<string, object?> { ["k"] = token } };
+                returned.Add(new WeakReference(fresh));
+                return fresh;
+            }
+        };
+
+        Qs.Decode(Query(count, _ => "a=x"), options);
+
+        // The one that is kept, and at most the last one dropped.
+        alive.Should().BeInRange(1, 2);
+    }
+
+    [Theory]
+    [InlineData(Duplicates.Last)]
+    [InlineData(Duplicates.First)]
+    public void ShouldStillStopWhenTheSharedListComesAfterADroppedValue(Duplicates duplicates)
+    {
+        var items = Items(1000);
+        var options = new DecodeOptions
+        {
+            Duplicates = duplicates,
+            DecoderWithKind = (s, _, kind) =>
+                kind != DecodeKind.Value ? s : s == "S" ? items : s == "T" ? new List<object?> { s } : s
+        };
+
+        var act = () => Qs.Decode("z=T&z=T&" + Query(102, i => $"p{i}[]y=S"), options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("Merge limit exceeded. Only 100000 entries*");
+    }
+
+    [Fact]
+    public void ShouldMeetADroppedContainerAgainAndMeasureItOnce()
+    {
+        var items = Items(3);
+        var budget = new MergeBudget();
+
+        budget.Returned(items);
+        budget.Dropped();
+        budget.Entries.Should().Be(3);
+        budget.IsSized(items).Should().BeTrue();
+        budget.Size(items, 3).Should().BeFalse();
+        budget.Shared.Should().BeFalse();
+
+        budget.Returned(items);
+        budget.Shared.Should().BeTrue();
+        budget.Entries.Should().Be(3);
+    }
+
+    [Fact]
+    public void ShouldMeetAContainerAgainThatIsDroppedAfterTheFirstLook()
+    {
+        var items = Items(3);
+        var budget = new MergeBudget();
+
+        budget.Returned(items);
+        budget.Shared.Should().BeFalse();
+        budget.Returned(items);
+        budget.Dropped();
+
+        budget.Shared.Should().BeTrue();
+        budget.Entries.Should().Be(3);
+    }
+
+    [Fact]
+    public void ShouldStillMeasureADroppedContainerOfAnotherTypeWhenItIsRead()
+    {
+        var items = new UntypedList(Items(3));
+        var budget = new MergeBudget();
+
+        budget.Returned(items);
+        budget.Dropped();
+        budget.Entries.Should().Be(0);
+        budget.IsSized(items).Should().BeFalse();
+
+        budget.Size(items, 3).Should().BeTrue();
+        budget.Entries.Should().Be(3);
+    }
+
+    [Fact]
+    public void ShouldNotMeasureTwiceWhatWasReadBeforeItWasDropped()
+    {
+        var items = Items(3);
+        var budget = new MergeBudget();
+
+        budget.Read(items, items);
+        budget.Returned(items);
+        budget.Dropped();
+
+        budget.Entries.Should().Be(3);
+    }
 }
