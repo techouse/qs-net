@@ -46,6 +46,11 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- The same rules as the encoder, compiled in, so that no internals of QsNet are part of its contract. -->
+        <Compile Include="..\QsNet\Internal\GenericDictionary.cs" Link="Internal\GenericDictionary.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="..\QsNet\QsNet.csproj" />
         <PackageReference Include="Flurl" Version="4.0.0" />
         <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.101" PrivateAssets="all" />

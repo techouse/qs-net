@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Collections;
 using System.Collections.Generic;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using QsNet.Enums;
 using QsNet.Models;
@@ -271,5 +272,64 @@ public class QsNetRestRequestExtensionsTests
         public string Name { get; init; } = string.Empty;
 
         public int Level { get; init; }
+    }
+
+    [Theory]
+    [MemberData(nameof(GenericDictionaries))]
+    public void AddQsQueryParameters_ShouldWriteADictionaryWithOnlyGenericInterfacesLikeTheEncoder(object dictionary)
+    {
+        var nested = new Dictionary<string, object?> { ["in"] = dictionary };
+
+        BuildUriString(new RestRequest("products").AddQsQueryParameters(dictionary)).Split('?')[1].Should().Be(Qs.Encode(dictionary));
+        BuildUriString(new RestRequest("products").AddQsQueryParameters(nested)).Split('?')[1].Should().Be(Qs.Encode(nested));
+        Qs.Encode(dictionary).Should().Be("1=x&2=y");
+    }
+
+    public static IEnumerable<object[]> GenericDictionaries() =>
+    [
+        [new OnlyReadOnly<string, string>(new() { ["1"] = "x", ["2"] = "y" })],
+        [new OnlyReadOnly<int, string>(new() { [1] = "x", [2] = "y" })],
+        [new OnlyReadOnly<string, object?>(new() { ["1"] = "x", ["2"] = "y" })],
+        [new JsonObject { ["1"] = "x", ["2"] = "y" }]
+    ];
+
+    [Fact]
+    public void AddQsQueryParameters_ShouldWriteAJsonObjectLikeTheEncoder()
+    {
+        var json = new JsonObject
+        {
+            ["n"] = 1.5,
+            ["t"] = true,
+            ["list"] = new JsonArray("x", 2),
+            ["in"] = new JsonObject { ["d"] = "z" }
+        };
+
+        BuildUriString(new RestRequest("products").AddQsQueryParameters(json)).Split('?')[1].Should().Be(Qs.Encode(json));
+        Qs.Encode(json, new EncodeOptions { Encode = false }).Should().Be("n=1.5&t=true&list[0]=x&list[1]=2&in[d]=z");
+    }
+
+    [Fact]
+    public void AddQsQueryParameters_ShouldThrowForACyclicDictionaryWithOnlyGenericInterfaces()
+    {
+        var entries = new Dictionary<string, object?>();
+        var cyclic = new OnlyReadOnly<string, object?>(entries);
+        entries["self"] = cyclic;
+
+        var act = () => BuildUriString(new RestRequest("products").AddQsQueryParameters(cyclic)).Split('?')[1];
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("Cyclic object value");
+    }
+
+    private sealed class OnlyReadOnly<TKey, TValue>(Dictionary<TKey, TValue> entries) : IReadOnlyDictionary<TKey, TValue>
+        where TKey : notnull
+    {
+        public TValue this[TKey key] => entries[key];
+        public IEnumerable<TKey> Keys => entries.Keys;
+        public IEnumerable<TValue> Values => entries.Values;
+        public int Count => entries.Count;
+        public bool ContainsKey(TKey key) => entries.ContainsKey(key);
+        public bool TryGetValue(TKey key, out TValue value) => entries.TryGetValue(key, out value!);
+        public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator() => entries.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

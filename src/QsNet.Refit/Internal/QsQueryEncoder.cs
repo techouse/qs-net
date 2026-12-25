@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using QsNet.Internal;
 using QsNet.Models;
 
 namespace QsNet.Refit.Internal;
@@ -81,6 +82,7 @@ internal static class QsQueryEncoder
             {
                 IDictionary<string, object?> stringDictionary => ConvertStringDictionary(stringDictionary, activePath),
                 IDictionary dictionary => ConvertDictionary(dictionary, activePath),
+                _ when GenericDictionary.Of(value) is { } generic => ConvertDictionary(generic.Copy(value), activePath),
                 IEnumerable<KeyValuePair<string, object?>> pairs => ConvertPairs(pairs, activePath),
                 IEnumerable enumerable and not string and not byte[] => ConvertEnumerable(enumerable, activePath),
                 _ => ConvertObject(value, activePath)
@@ -162,6 +164,16 @@ internal static class QsQueryEncoder
         return result;
     }
 
+    // The leaf of a JsonObject writes its own text. By name, as netstandard2.0 does not have the type.
+    private static bool IsJsonValue(Type type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+            if (current.FullName == "System.Text.Json.Nodes.JsonValue")
+                return true;
+
+        return false;
+    }
+
     private static bool IsScalar(object value)
     {
         if (value is string or byte[] or Uri)
@@ -176,7 +188,8 @@ internal static class QsQueryEncoder
                || type == typeof(DateTimeOffset)
                || type == typeof(Guid)
                // By name, as netstandard2.0 has neither type.
-               || type.FullName is "System.DateOnly" or "System.TimeOnly";
+               || type.FullName is "System.DateOnly" or "System.TimeOnly"
+               || IsJsonValue(type);
     }
 
     private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
