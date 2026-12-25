@@ -130,7 +130,7 @@ internal static class Decoder
         var limit = options.ParameterLimit == int.MaxValue ? (int?)null : options.ParameterLimit;
         var parts = CollectNonEmptyParts(cleanStr, options.Delimiter);
 
-        budget?.Reading(parts, limit is { } most && most < parts.Count ? most : parts.Count);
+        budget?.Reading(parts);
 
         var obj = new Dictionary<string, object?>(parts.Count);
         var skipIndex = -1; // Keep track of where the utf8 sentinel was found

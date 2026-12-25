@@ -427,6 +427,31 @@ public class DecodeMergeLimitTests
         Decoding(Query(101, i => $"p{i}{key}=L&p{i}{key}=x"), Decoding(() => list)).Should().NotThrow();
     }
 
+    [Theory]
+    [InlineData("utf8=%E2%9C%93")]
+    [InlineData("z=1")]
+    public void ShouldAllowForTheKeysAfterAPartThatTheParameterLimitLeavesOut(string skipped)
+    {
+        var list = Items(1000);
+        // Neither the charset sentinel nor a part whose key is decoded to nothing is a parameter.
+        var options = new DecodeOptions
+        {
+            CharsetSentinel = true,
+            ListLimit = int.MaxValue,
+            ParameterLimit = 102,
+            DecoderWithKind = (token, _, kind) =>
+                kind == DecodeKind.Key && token == "z" ? string.Empty
+                : kind == DecodeKind.Value && token == "L" ? list
+                : token
+        };
+        var key = new string('k', 20_000);
+
+        // More is combined than 100,000 before the last key is read; its length allows for it.
+        var result = Qs.Decode($"{skipped}&{Query(101, _ => "a=L")}&{key}=v", options);
+
+        result.Should().ContainKey(key);
+    }
+
     [Fact]
     public void ShouldCountFromTheFirstTimeAContainerIsMetAgain()
     {
