@@ -1360,6 +1360,8 @@ public class DecodeMergeLimitTests
     [InlineData("immutable queue")]
     [InlineData("immutable stack")]
     [InlineData("immutable dictionary values")]
+    [InlineData("string array segment")]
+    [InlineData("string immutable hash set builder")]
     [InlineData("lazy")]
     public void ShouldSizeEveryKindThatCombiningSpreads(string kind)
     {
@@ -1421,6 +1423,8 @@ public class DecodeMergeLimitTests
             "immutable queue" => ImmutableQueue.Create(items),
             "immutable stack" => ImmutableStack.Create(items),
             "immutable dictionary values" => pairs.ToImmutableDictionary().Values,
+            "string array segment" => new ArraySegment<string>(texts),
+            "string immutable hash set builder" => ImmutableHashSet.Create(texts).ToBuilder(),
             _ => items.Select(item => item)
         };
     }
@@ -2026,5 +2030,173 @@ public class DecodeMergeLimitTests
         var act = () => Qs.Decode("x=E&y=E&p0=L&p0[0][k]=x&p1=L&p1[0][k]=x", options);
 
         act.Should().NotThrow();
+    }
+
+    [Theory]
+    [InlineData("hash set")]
+    [InlineData("sorted set")]
+    [InlineData("queue")]
+    [InlineData("stack")]
+    [InlineData("linked list")]
+    [InlineData("range")]
+    public void ShouldMeetATrustedPrimitiveSequenceAddedAfterContainerWasLookedThrough(string kind)
+    {
+        object sequence = kind switch
+        {
+            "hash set" => new HashSet<int>(Enumerable.Range(0, 5_000)),
+            "sorted set" => new SortedSet<int>(Enumerable.Range(0, 5_000)),
+            "queue" => new Queue<int>(Enumerable.Range(0, 5_000)),
+            "stack" => new Stack<int>(Enumerable.Range(0, 5_000)),
+            "linked list" => new LinkedList<int>(Enumerable.Range(0, 5_000)),
+            _ => Enumerable.Range(0, 5_000)
+        };
+        var kept = new List<object?>();
+        var others = Enumerable.Range(0, 200)
+            .Select(_ => (object?)new Dictionary<string, object?> { ["z"] = "y" })
+            .ToList();
+        var options = new DecodeOptions
+        {
+            Duplicates = Duplicates.First,
+            ListLimit = int.MaxValue,
+            DecoderWithKind = (token, _, decodeKind) =>
+            {
+                if (decodeKind != DecodeKind.Value)
+                    return token;
+                switch (token)
+                {
+                    case "K":
+                        return kept;
+                    case "O":
+                        return others;
+                    case "M":
+                        for (var i = 0; i < 200; i++)
+                            kept.Add(sequence);
+                        return token;
+                    default:
+                        return new List<object?> { token };
+                }
+            }
+        };
+
+        // The second "z" is dropped, which looks through "K" before "M" fills it with a trusted primitive sequence.
+        var act = () => Qs.Decode("p=K&z=1&z=2&b=M&[p]=O", options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldMeetATrustedPrimitiveSequenceAddedAfterCountPassedThreshold()
+    {
+        var numbers = new HashSet<int>(Enumerable.Range(0, 5_000));
+        var kept = new List<object?>();
+        var others = Enumerable.Range(0, 300)
+            .Select(_ => (object?)new Dictionary<string, object?> { ["z"] = "y" })
+            .ToList();
+        var options = new DecodeOptions
+        {
+            ListLimit = int.MaxValue,
+            DecoderWithKind = (token, _, decodeKind) =>
+            {
+                if (decodeKind != DecodeKind.Value)
+                    return token;
+                return token switch
+                {
+                    "K" => kept,
+                    "N" => Items(1_000),
+                    "O" => others,
+                    "M" => Fill(),
+                    _ => token
+                };
+            }
+        };
+
+        // Combining 105 fresh 1,000-item lists crosses Spent > 100,000 and looks through "K" before "M" fills it.
+        var query = "p=K&" + Query(105, _ => "a=N") + "&b=M&[p]=O";
+        var act = () => Qs.Decode(query, options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+
+        object Fill()
+        {
+            for (var i = 0; i < 300; i++)
+                kept.Add(numbers);
+            return "M";
+        }
+    }
+
+    [Fact]
+    public void ShouldCountComparerReadsOfATrustedPrimitiveSequenceAddedAfterDropped()
+    {
+        var numbers = new HashSet<int>(Enumerable.Range(0, 100_000));
+        var sets = new List<HashSet<object?>>();
+        var comparer = new Contents();
+        var options = new DecodeOptions
+        {
+            Duplicates = Duplicates.First,
+            ListLimit = int.MaxValue,
+            DecoderWithKind = (token, _, decodeKind) =>
+            {
+                if (decodeKind != DecodeKind.Value)
+                    return token;
+                switch (token)
+                {
+                    case "S":
+                        var set = new HashSet<object?>(comparer);
+                        sets.Add(set);
+                        return set;
+                    case "M":
+                        foreach (var setToFill in sets)
+                            setToFill.Add(numbers);
+                        return token;
+                    default:
+                        return new List<object?> { token };
+                }
+            }
+        };
+
+        // The second "z" is dropped, which looks through each empty set before "M" adds the shared HashSet<int>.
+        var query = Query(200, i => $"p{i}=S") + "&z=1&z=2&b=M";
+        var act = () => Qs.Decode(query, options);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShouldSizeACustomListWhenInterpretingNumericEntities(bool selfShared)
+    {
+        var latin1 = System.Text.Encoding.GetEncoding("iso-8859-1");
+
+        if (selfShared)
+        {
+            var shared = new CustomList(Items(100_001));
+            var options = new DecodeOptions
+            {
+                Charset = latin1,
+                InterpretNumericEntities = true,
+                ListLimit = int.MaxValue,
+                DecoderWithKind = (token, _, decodeKind) =>
+                    decodeKind == DecodeKind.Value && token == "L" ? shared : token
+            };
+            var act = () => Qs.Decode("a=L&b=L&a[w]=x", options);
+            act.Should().NotThrow();
+            return;
+        }
+
+        var empty = Array.Empty<object?>();
+        var freshOptions = new DecodeOptions
+        {
+            Charset = latin1,
+            InterpretNumericEntities = true,
+            ListLimit = int.MaxValue,
+            DecoderWithKind = (token, _, decodeKind) =>
+                decodeKind != DecodeKind.Value ? token
+                : token == "E" ? empty
+                : token == "L" ? new CustomList(Items(60_000))
+                : token
+        };
+        var freshAct = () => Qs.Decode("x=E&y=E&p0=L&p0[w]=x&p1=L&p1[w]=x&p2=L&p2[w]=x", freshOptions);
+        freshAct.Should().NotThrow();
     }
 }

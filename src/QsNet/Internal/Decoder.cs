@@ -312,7 +312,7 @@ internal static class Decoder
             // qs `maybeMap` maps over any array, including one of another list type a custom decoder returned.
             // A byte[] is one scalar value, as in Utils.IsListLike.
             if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
-                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values)
+                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values, budget)
                     : InterpretNumericEntitiesIn(value);
 
             // Like qs `isArray(val) ? [val] : val`: a list (including one a custom decoder returned, of any list
@@ -1190,11 +1190,15 @@ internal static class Decoder
     ///     Interprets numeric entities in each element into a new list, like qs <c>utils.maybeMap</c>. A list a
     ///     custom decoder returned for several tokens is shared, so it must not be rewritten in place.
     /// </summary>
-    private static List<object?> InterpretNumericEntitiesInList(IList values)
+    private static List<object?> InterpretNumericEntitiesInList(IList values, MergeBudget? budget)
     {
         var interpreted = new List<object?>(values.Count);
         foreach (var value in values)
             interpreted.Add(InterpretNumericEntitiesIn(value));
+        // Standard collections (including decode-built comma lists) are skipped: returned standard ones are
+        // measured when looked through, and decode-built lists are never part of the input size.
+        if (budget is not null && !IsStandardCollection(values))
+            budget.Size(values, interpreted.Count);
         return interpreted;
     }
 
