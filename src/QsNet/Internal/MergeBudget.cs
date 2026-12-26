@@ -41,25 +41,17 @@ internal sealed class MergeBudget
     /// <summary>One decode may merge this many times the size of its input.</summary>
     internal const long MaxMergedEntriesFactor = 10;
 
-    private static readonly object InSize = new();
-    private static readonly object NotInSize = new();
+    private static readonly object Marked = new();
 
     // The containers the decoder returned that are not yet read, each with what had been counted when it came.
     private List<(object Container, long At)>? _returned;
 
-    // The containers already met among those.
-    private HashSet<object>? _met;
+    // The containers already met among those. Held weakly: one that nothing else holds cannot be met again.
+    private ConditionalWeakTable<object, object>? _met;
 
-    // The containers whose entries are in the size.
-    private HashSet<object>? _sized;
-
-    // The containers read and discarded before copying, whose entries are in the size. Held weakly so dropped ones
-    // can be collected.
-    private ConditionalWeakTable<object, object>? _sizedWeak;
-
-    // The containers looked through because decode dropped a value, and whether their entries are in the size. Held
-    // weakly: one that nothing else holds cannot be met again.
-    private ConditionalWeakTable<object, object>? _dropped;
+    // The containers whose entries are in the size. Held weakly, like the ones above, so dropped ones can be
+    // collected.
+    private ConditionalWeakTable<object, object>? _sized;
 
     // The lists and maps that combining built, which nothing else holds.
     private HashSet<object>? _combined;
@@ -157,7 +149,7 @@ internal sealed class MergeBudget
     ///     Says that decode dropped a value. What was noted down is looked through now, as noting holds it: a dropped
     ///     container would otherwise stay in memory until decode ends.
     /// </summary>
-    public void Dropped() => LookThroughReturned(dropped: true);
+    public void Dropped() => LookThroughReturned();
 
     /// <summary>Notes down <paramref name="item" />, found in a container only decode reads, if it is one too.</summary>
     public void Held(object? item)
@@ -181,28 +173,22 @@ internal sealed class MergeBudget
     /// <returns><see langword="false" /> if they were there already.</returns>
     public bool Size(object container, long entries)
     {
-        if (IsSizedWeakly(container) || IsSizedAsDropped(container) || !(_sized ??= NewSet()).Add(container))
+        _sized ??= new ConditionalWeakTable<object, object>();
+        if (_sized.TryGetValue(container, out _))
             return false;
 
+        _sized.Add(container, Marked);
         Entries += entries;
         return true;
     }
 
     /// <summary>
-    ///     Adds the entries decode read from a non-standard container that may be discarded to the size, once, holding
-    ///     the container weakly so a dropped one can be collected. A standard collection is measured where it is looked
-    ///     through instead.
+    ///     Adds the entries decode read from a non-standard container to the size, once. A standard collection is
+    ///     measured where it is looked through instead.
     /// </summary>
     /// <returns><see langword="false" /> if the container is standard or its entries were already in the size.</returns>
-    public bool SizeRead(object container, long entries)
-    {
-        if (Decoder.IsStandardCollection(container) || IsSized(container))
-            return false;
-
-        (_sizedWeak ??= new ConditionalWeakTable<object, object>()).Add(container, InSize);
-        Entries += entries;
-        return true;
-    }
+    public bool SizeRead(object container, long entries) =>
+        !Decoder.IsStandardCollection(container) && Size(container, entries);
 
     /// <summary>
     ///     Adds what a merge has just read of a sequence that is no collection to the size of the input, once. Its count
@@ -215,14 +201,7 @@ internal sealed class MergeBudget
     }
 
     /// <summary>Whether the entries of <paramref name="container" /> are in the size.</summary>
-    public bool IsSized(object container) =>
-        _sized?.Contains(container) == true || IsSizedWeakly(container) || IsSizedAsDropped(container);
-
-    private bool IsSizedWeakly(object container) =>
-        _sizedWeak is not null && _sizedWeak.TryGetValue(container, out _);
-
-    private bool IsSizedAsDropped(object container) =>
-        _dropped is not null && _dropped.TryGetValue(container, out var state) && ReferenceEquals(state, InSize);
+    public bool IsSized(object container) => _sized is not null && _sized.TryGetValue(container, out _);
 
     /// <summary>Records a container that combining the values of a key made.</summary>
     public void Combined(object container) => (_combined ??= NewSet()).Add(container);
@@ -325,11 +304,12 @@ internal sealed class MergeBudget
     // Reads the containers noted down since the last time, and those inside them: one met twice starts the merge
     // limit, and each adds its entries to the size of the input once. Only standard collections are read here, so no
     // caller code runs; others are measured when decode reads them.
-    private void LookThroughReturned(bool dropped = false)
+    private void LookThroughReturned()
     {
         if (_returned is not { Count: > 0 })
             return;
 
+        _met ??= new ConditionalWeakTable<object, object>();
         // Most containers hold none, so the stack is made only for one that does.
         Stack<object>? pending = null;
         foreach (var (returned, at) in _returned)
@@ -337,31 +317,31 @@ internal sealed class MergeBudget
             var container = returned;
             while (true)
             {
-                var standard = Decoder.IsStandardCollection(container);
-                if (!Meet(container, dropped, standard))
+                if (_met.TryGetValue(container, out _))
                     MetTwice(at);
-                else if (standard)
+                else
                 {
-                    var entries = 0L;
-                    try
+                    _met.Add(container, Marked);
+                    if (Decoder.IsStandardCollection(container))
                     {
-                        foreach (var item in container is IDictionary map ? map.Values : (IEnumerable)container)
+                        var entries = 0L;
+                        try
                         {
-                            entries++;
-                            if (item is IDictionary || Utils.IsListLike(item))
-                                (pending ??= new Stack<object>()).Push(item!);
+                            foreach (var item in container is IDictionary map ? map.Values : (IEnumerable)container)
+                            {
+                                entries++;
+                                if (item is IDictionary || Utils.IsListLike(item))
+                                    (pending ??= new Stack<object>()).Push(item!);
+                            }
                         }
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The default value of a list struct, such as ImmutableArray<T>, cannot be read. Decode may
-                        // have dropped it unread; where it does need it, reading it fails there.
-                    }
+                        catch (InvalidOperationException)
+                        {
+                            // The default value of a list struct, such as ImmutableArray<T>, cannot be read. Decode may
+                            // have dropped it unread; where it does need it, reading it fails there.
+                        }
 
-                    if (!dropped)
                         Size(container, entries);
-                    else if (_sized?.Contains(container) != true && !IsSizedWeakly(container))
-                        Entries += entries;
+                    }
                 }
 
                 if (pending is not { Count: > 0 })
@@ -371,22 +351,6 @@ internal sealed class MergeBudget
         }
 
         _returned.Clear();
-    }
-
-    // Records a container that is looked through, and says whether it is the first time.
-    private bool Meet(object container, bool dropped, bool standard)
-    {
-        if (_dropped is not null && _dropped.TryGetValue(container, out _))
-            return false;
-
-        if (!dropped)
-            return (_met ??= NewSet()).Add(container);
-
-        if (_met?.Contains(container) == true)
-            return false;
-
-        (_dropped ??= new ConditionalWeakTable<object, object>()).Add(container, standard ? InSize : NotInSize);
-        return true;
     }
 
     // The longest the key of a part can be. It ends at an `=`, at the latest the last one.

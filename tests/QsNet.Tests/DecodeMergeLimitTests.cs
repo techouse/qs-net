@@ -2321,4 +2321,119 @@ public class DecodeMergeLimitTests
         freshBudget.Shared.Should().BeTrue();
         freshBudget.Entries.Should().Be(6);
     }
+
+    // A user-defined IList<object?> that can back a ReadOnlyCollection<object?>.
+    private sealed class CustomGenericList(List<object?> items) : IList<object?>
+    {
+        public object? this[int index]
+        {
+            get => items[index];
+            set => throw new NotSupportedException();
+        }
+
+        public int Count => items.Count;
+        public bool IsReadOnly => true;
+        public void Add(object? item) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object? item) => items.Contains(item);
+        public void CopyTo(object?[] array, int arrayIndex) => items.CopyTo(array, arrayIndex);
+        public IEnumerator<object?> GetEnumerator() => items.GetEnumerator();
+        public int IndexOf(object? item) => items.IndexOf(item);
+        public void Insert(int index, object? item) => throw new NotSupportedException();
+        public bool Remove(object? item) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact]
+    public void ShouldNotKeepWrappedCustomListsDroppedAfterCommaOverflowCheck()
+    {
+        const int count = 200;
+        var latin1 = System.Text.Encoding.GetEncoding("iso-8859-1");
+        var wrappers = new List<WeakReference>(count);
+        var innerLists = new List<WeakReference>(count);
+        var aliveWrappers = -1;
+        var aliveInner = -1;
+        var options = new DecodeOptions
+        {
+            Charset = latin1,
+            InterpretNumericEntities = true,
+            Comma = true,
+            Duplicates = Duplicates.Last,
+            ListLimit = 20,
+            ParameterLimit = 500,
+            DecoderWithKind = (token, _, decodeKind) =>
+            {
+                if (decodeKind != DecodeKind.Value)
+                    return token;
+                if (token == "L")
+                {
+                    var inner = new CustomGenericList(Items(1_000));
+                    var wrapper = new ReadOnlyCollection<object?>(inner);
+                    innerLists.Add(new WeakReference(inner));
+                    wrappers.Add(new WeakReference(wrapper));
+                    return wrapper;
+                }
+
+                if (token == "CHECK")
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    aliveWrappers = wrappers.Count(reference => reference.IsAlive);
+                    aliveInner = innerLists.Count(reference => reference.IsAlive);
+                }
+
+                return token;
+            }
+        };
+
+        Qs.Decode("z=K&" + Query(count, _ => "z=L") + "&b=CHECK", options);
+
+        wrappers.Should().HaveCount(count);
+        innerLists.Should().HaveCount(count);
+        aliveWrappers.Should().BeInRange(0, 2);
+        aliveInner.Should().BeInRange(0, 2);
+    }
+
+    [Fact]
+    public void ShouldNotKeepPlainListsDroppedAfterCommaOverflowCheck()
+    {
+        const int count = 200;
+        var returned = new List<WeakReference>(count);
+        var alive = -1;
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            Duplicates = Duplicates.Last,
+            ListLimit = 20,
+            ParameterLimit = 500,
+            DecoderWithKind = (token, _, decodeKind) =>
+            {
+                if (decodeKind != DecodeKind.Value)
+                    return token;
+                if (token == "L")
+                {
+                    var fresh = Items(1_000);
+                    returned.Add(new WeakReference(fresh));
+                    return fresh;
+                }
+
+                if (token == "CHECK")
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    alive = returned.Count(reference => reference.IsAlive);
+                }
+
+                return token;
+            }
+        };
+
+        Qs.Decode("z=K&" + Query(count, _ => "z=L") + "&b=CHECK", options);
+
+        returned.Should().HaveCount(count);
+        alive.Should().BeInRange(0, 2);
+    }
 }
