@@ -449,6 +449,24 @@ internal static partial class Utils
     }
 
     /// <summary>
+    ///     Whether <see cref="CountElements" /> is more than <paramref name="limit" />, found by reading the list from
+    ///     its end only as far as it takes.
+    /// </summary>
+    internal static bool HasMoreElementsThan(List<object?> list, long limit)
+    {
+        // The elements are within the limit once as many holes are found as the list is longer than it.
+        var holesNeeded = list.Count - limit;
+        if (holesNeeded <= 0)
+            return false;
+
+        for (var i = list.Count - 1; i >= 0; i--)
+            if (list[i] is Undefined && --holesNeeded == 0)
+                return false;
+
+        return true;
+    }
+
+    /// <summary>
     ///     Converts a list into a map keyed by index strings, skipping holes.
     /// </summary>
     private static Dictionary<object, object?> ArrayToObject(List<object?> list)
@@ -655,7 +673,21 @@ internal static partial class Utils
         return target;
     }
 
-    private static object? AsSpreadable(object? value) =>
+    /// <summary>
+    ///     <see cref="CombineWithLimit" /> for a list nothing else holds: the same result, without copying the list.
+    /// </summary>
+    internal static object AppendWithLimit(List<object?> list, object? value, DecodeOptions options)
+    {
+        var spread = AsSpreadable(value);
+        if (spread is IEnumerable<object?> values)
+            list.AddRange(values);
+        else
+            list.Add(spread);
+
+        return EnforceListLimit(list, options);
+    }
+
+    internal static object? AsSpreadable(object? value) =>
         value is IList list and not (byte[] or IEnumerable<object?>) ? MaterializeList(list) : value;
 
     #endregion
@@ -674,11 +706,12 @@ internal static partial class Utils
     /// <summary>
     ///     Merges a truthy scalar source into any target.
     /// </summary>
-    private static object? MergeScalar(object? target, object source, DecodeOptions options)
+    private static object? MergeScalar(object? target, object source, DecodeOptions options, MergeBudget? budget)
     {
         switch (target)
         {
             case ISet<object?> set:
+                budget?.Spend(set.Count);
                 return new HashSet<object?>(set) { source };
 
             case IDictionary map:
@@ -715,7 +748,14 @@ internal static partial class Utils
             case not null when IsListLike(target):
                 {
                     var targetList = AsMutableList(target);
-                    if (CountElements(targetList) >= options.ListLimit)
+                    if (!ReferenceEquals(targetList, target))
+                        budget?.SizeRead(target, targetList.Count);
+                    var full = HasMoreElementsThan(targetList, options.ListLimit - 1L);
+                    // A list that had to be copied, or that becomes a map, is read as a whole. The scan of any other
+                    // one stops at its last holes, which only index keys make, so it is not counted.
+                    if (full || !ReferenceEquals(targetList, target))
+                        budget?.Spend(targetList.Count);
+                    if (full)
                     {
                         if (options.ThrowOnLimitExceeded)
                             throw CreateListLimitExceededException(options.ListLimit);
@@ -739,14 +779,17 @@ internal static partial class Utils
     /// <summary>
     ///     Merges a container source into a scalar, <see langword="null" />, or <see cref="Undefined" /> target.
     /// </summary>
-    private static object MergeIntoScalar(object? target, object source, DecodeOptions options)
+    private static object MergeIntoScalar(object? target, object source, DecodeOptions options, MergeBudget? budget)
     {
         // An Undefined target is a neutral slot, not a value to keep.
         if (target is Undefined)
             return source;
 
         if (source is IDictionary sourceMap && IsOverflow(sourceMap))
+        {
+            budget?.Spend(sourceMap.Count);
             return ShiftOverflow(target, sourceMap);
+        }
 
         var combined = new List<object?> { target };
         if (IsListLike(source))
@@ -754,6 +797,16 @@ internal static partial class Utils
                 combined.Add(item);
         else
             combined.Add(source);
+
+        if (budget is not null)
+        {
+            // The entries read of a source that is no collection are part of the size.
+            if (IsListLike(source))
+                budget.SizeRead(source, combined.Count - 1);
+            var elements = CountElements(combined);
+            budget.Spend(elements);
+            budget.Holes(source, combined.Count - elements);
+        }
 
         return EnforceListLimit(combined, options);
     }

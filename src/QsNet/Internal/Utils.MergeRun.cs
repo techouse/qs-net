@@ -1,4 +1,5 @@
 #if NETSTANDARD2_0
+using System;
 using System.Collections.Generic;
 #endif
 using System.Collections;
@@ -24,21 +25,23 @@ internal static partial class Utils
 
     /// <summary>
     ///     Merges <paramref name="source" /> into <paramref name="target" />, skipping container pairs that are
-    ///     already in <paramref name="activePairs" /> (Decision D6) when it is provided.
+    ///     already in <paramref name="activePairs" /> (Decision D6) when it is provided, and counting what it visits
+    ///     against <paramref name="budget" /> when that is provided.
     /// </summary>
     internal static object? Merge(
         object? target,
         object? source,
         DecodeOptions options,
-        HashSet<ContainerPair>? activePairs
+        HashSet<ContainerPair>? activePairs,
+        MergeBudget? budget = null
     ) =>
-        new MergeRun(options, activePairs).Run(target, source);
+        new MergeRun(options, activePairs, budget).Run(target, source);
 
     /// <summary>
     ///     One iterative merge. Each <see cref="MergeFrame" /> on the stack is a container pair whose walk is in
     ///     progress; a nested pair pushes a new frame, and a finished frame hands its result to its parent.
     /// </summary>
-    private sealed class MergeRun(DecodeOptions options, HashSet<ContainerPair>? activePairs)
+    private sealed class MergeRun(DecodeOptions options, HashSet<ContainerPair>? activePairs, MergeBudget? budget)
     {
         private readonly Stack<MergeFrame> _stack = new();
         private object? _result;
@@ -98,10 +101,16 @@ internal static partial class Utils
         private object ListResult(MergeFrame frame, List<object?> targetList)
         {
             if (frame.ResultIsSet)
+            {
+                budget?.Spend(targetList.Count);
                 return ToSet(targetList);
+            }
 
-            if (CountElements(targetList) <= options.ListLimit)
+            if (!HasMoreElementsThan(targetList, options.ListLimit))
                 return targetList;
+
+            // A map built from the list reads all of it.
+            budget?.Spend(targetList.Count);
 
             if (options.ThrowOnLimitExceeded)
                 throw CreateListLimitExceededException(options.ListLimit);
@@ -167,11 +176,15 @@ internal static partial class Utils
         ///     Bookkeeping after a source key has been written into the accumulator, like the end of qs's reduce
         ///     callback: overflow and conflict maps track their largest index.
         /// </summary>
-        private static void TrackKey(MergeFrame frame, object key)
+        private void TrackKey(MergeFrame frame, object key)
         {
             var acc = frame.Accumulator!;
             if (frame.SourceIsOverflow && !IsOverflow(acc))
+            {
+                // Finding the largest index scans the map.
+                budget?.Spend(acc.Count);
                 MarkOverflow(acc, MaxNumericIndex(acc, frame.SourceMaxIndex));
+            }
 
             if (IsOverflow(acc))
                 TrackOverflowKey(frame, acc, key);
@@ -216,13 +229,13 @@ internal static partial class Utils
 
             if (!IsContainer(source))
             {
-                value = MergeScalar(target, source!, options);
+                value = MergeScalar(target, source!, options, budget);
                 return false;
             }
 
             if (!IsContainer(target))
             {
-                value = MergeIntoScalar(target, source!, options);
+                value = MergeIntoScalar(target, source!, options, budget);
                 return false;
             }
 
@@ -234,7 +247,10 @@ internal static partial class Utils
                 return false;
             }
 
-            var frame = CreateFrame(target!, source!, parent, slot, out value);
+            var frame = CreateFrame(target!, source!, parent, slot, out value, out var unionRead);
+            if (budget is not null)
+                CountMerge(target!, source!, frame, value, unionRead);
+
             if (frame is null)
             {
                 activePairs?.Remove(pair);
@@ -246,17 +262,46 @@ internal static partial class Utils
             return true;
         }
 
+        // One for the merge and the entries it walks, and a target it had to copy. A set union has no walk: count
+        // the entries it read of the source, and the larger of its target and itself, as it holds once what the
+        // default comparer takes for equal. A sequence that is no collection says its length only once it is read,
+        // so what was read of one here is added to the size.
+        private void CountMerge(object target, object source, MergeFrame? frame, object? union, int unionRead)
+        {
+            if (frame is null)
+            {
+                budget!.SizeRead(source, unionRead);
+                budget.Spend(1 + unionRead + Math.Max(MergeBudget.SizeOf(target), MergeBudget.SizeOf(union)));
+                return;
+            }
+
+            var copy = (object?)frame.TargetList ?? frame.Accumulator!;
+            if (frame.SourceList is { } read)
+                budget!.SizeRead(source, read.Count);
+            if (!ReferenceEquals(copy, target))
+                budget!.SizeRead(target, MergeBudget.SizeOf(copy));
+
+            var walked = frame.WalkLength;
+            budget!.Spend(1 + walked);
+            if (frame.SourceList is { } list)
+                budget.Holes(list, list.Count - walked);
+            if (!ReferenceEquals(copy, target))
+                budget.Spend(MergeBudget.SizeOf(copy));
+        }
+
         private static MergeFrame? CreateFrame(
             object target,
             object source,
             MergeFrame? parent,
             object? slot,
-            out object? value
+            out object? value,
+            out int unionRead
         )
         {
             value = null;
+            unionRead = 0;
             if (target is ISet<object?> targetSet && IsListLike(source))
-                return CreateSetFrame(targetSet, source, parent, slot, out value);
+                return CreateSetFrame(targetSet, source, parent, slot, out value, out unionRead);
 
             if (!IsListLike(target))
                 return CreateMapFrame(target, AsMutableMap((IDictionary)target), source, parent, slot);
@@ -278,10 +323,12 @@ internal static partial class Utils
             object source,
             MergeFrame? parent,
             object? slot,
-            out object? value
+            out object? value,
+            out int unionRead
         )
         {
             var sourceItems = AsReadOnlyList(source);
+            unionRead = 0;
             if (AllMapsOrUndefined(targetSet) && AllMapsOrUndefined(sourceItems))
             {
                 value = null;
@@ -298,6 +345,7 @@ internal static partial class Utils
             }
 
             var union = ToSet(MaterializeList(targetSet));
+            unionRead = sourceItems.Count;
             foreach (var item in sourceItems)
                 if (item is not Undefined)
                     union.Add(item);

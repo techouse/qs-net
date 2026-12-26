@@ -94,12 +94,14 @@ internal static class Decoder
     /// </summary>
     /// <param name="str">The query string to parse.</param>
     /// <param name="options">The decoding options that affect how the string is parsed.</param>
+    /// <param name="budget">The merge limit of this decode, when a custom decoder can return containers.</param>
     /// <returns>A mutable dictionary containing the parsed key-value pairs.</returns>
     /// <exception cref="ArgumentException">If the parameter limit is not a positive integer.</exception>
     /// <exception cref="InvalidOperationException">If the parameter limit is exceeded and ThrowOnLimitExceeded is true.</exception>
     internal static Dictionary<string, object?> ParseQueryStringValues(
         string str,
-        DecodeOptions? options = null
+        DecodeOptions? options = null,
+        MergeBudget? budget = null
     )
     {
         options ??= new DecodeOptions();
@@ -128,6 +130,8 @@ internal static class Decoder
         var limit = options.ParameterLimit == int.MaxValue ? (int?)null : options.ParameterLimit;
         var parts = CollectNonEmptyParts(cleanStr, options.Delimiter);
 
+        budget?.Reading(parts, limit is { } most && most < parts.Count ? most : parts.Count);
+
         var obj = new Dictionary<string, object?>(parts.Count);
         var skipIndex = -1; // Keep track of where the utf8 sentinel was found
         var charset = options.Charset;
@@ -145,6 +149,9 @@ internal static class Decoder
                     skipIndex = i;
                     break;
                 }
+
+        if (skipIndex >= 0)
+            budget?.Skipped();
 
         var isLatin1 = IsLatin1(charset);
         var accepted = 0;
@@ -170,7 +177,10 @@ internal static class Decoder
             {
                 key = options.DecodeKey(part, charset) ?? string.Empty;
                 if (key.Length == 0)
+                {
+                    budget?.Skipped();
                     continue;
+                }
             }
             else
             {
@@ -182,7 +192,10 @@ internal static class Decoder
                 key = options.DecodeKey(rawKey, charset) ?? string.Empty;
 #endif
                 if (key.Length == 0)
+                {
+                    budget?.Skipped();
                     continue;
+                }
             }
 
             accepted++;
@@ -199,7 +212,10 @@ internal static class Decoder
             var isBracketArrayKey = pos != -1 && rawKey.EndsWith("[]", StringComparison.Ordinal);
             var hadExisting = obj.TryGetValue(key, out var existingVal);
             if (pos == -1)
+            {
                 value = options.StrictNullHandling ? null : "";
+                budget?.Entries += 1;
+            }
             else
             {
                 // Only a list being combined into counts; Last/First do not grow it.
@@ -218,17 +234,18 @@ internal static class Decoder
                 if (parsedValue is List<object?> parsedList)
                 {
                     for (var listIndex = 0; listIndex < parsedList.Count; listIndex++)
-                        parsedList[listIndex] = DecodeValue(parsedList[listIndex] as string, charset, options, ref decodedContainer);
+                        parsedList[listIndex] = DecodeValue(
+                            parsedList[listIndex] as string, charset, options, budget, ref decodedContainer);
                     value = parsedList;
                 }
                 else
-                    value = DecodeValue(parsedValue as string, charset, options, ref decodedContainer);
+                    value = DecodeValue(parsedValue as string, charset, options, budget, ref decodedContainer);
             }
 
             // qs `maybeMap` maps over any array, including one of another list type a custom decoder returned.
             // A byte[] is one scalar value, as in Utils.IsListLike.
             if (options.InterpretNumericEntities && isLatin1 && !Utils.IsFalsy(value))
-                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values)
+                value = value is IList values and not byte[]? InterpretNumericEntitiesInList(values, budget)
                     : InterpretNumericEntitiesIn(value);
 
             // Like qs `isArray(val) ? [val] : val`: a list (including one a custom decoder returned, of any list
@@ -239,7 +256,12 @@ internal static class Decoder
             // A comma list longer than the limit, or any list a custom decoder returned in comma mode, becomes an
             // overflow map (or throws), like qs `combine([], val)`, which copies the elements.
             if (options.Comma && value is IList { Count: var count } longList and not byte[] && count > options.ListLimit)
-                value = Utils.CombineWithLimit(new List<object?>(), ToObjectList(longList), options);
+            {
+                var items = ToObjectList(longList);
+                budget?.Read(longList, items);
+                budget?.Spend(count);
+                value = Utils.CombineWithLimit(new List<object?>(), items, options);
+            }
 
             if (hadExisting)
                 switch (options.Duplicates)
@@ -247,14 +269,18 @@ internal static class Decoder
                     case Duplicates.Combine:
                     case Duplicates.First when isBracketArrayKey:
                     case Duplicates.Last when isBracketArrayKey:
-                        obj[key] = Utils.CombineWithLimit(existingVal, value, options);
+                        obj[key] = budget is null
+                            ? Utils.CombineWithLimit(existingVal, value, options)
+                            : budget.CombineRepeated(existingVal, value, options);
                         break;
                     case Duplicates.Last:
                         obj[key] = value;
+                        budget?.Dropped();
                         break;
                     case Duplicates.First:
                     default:
-                        // keep the first value; do nothing
+                        // keep the first value
+                        budget?.Dropped();
                         break;
                 }
             else
@@ -264,7 +290,7 @@ internal static class Decoder
         // Parsing reads decoder results through live references, as qs does; merging is what updates
         // containers, so copy them once, before merging, with what the decoder left in them.
         if (decodedContainer)
-            CopyDecoderResults(obj);
+            CopyDecoderResults(obj, budget);
         return obj;
     }
 
@@ -327,11 +353,23 @@ internal static class Decoder
     /// <summary>
     ///     Decodes a value token and notes whether a custom decoder returned a container.
     /// </summary>
-    private static object? DecodeValue(string? token, Encoding charset, DecodeOptions options, ref bool decodedContainer)
+    private static object? DecodeValue(
+        string? token,
+        Encoding charset,
+        DecodeOptions options,
+        MergeBudget? budget,
+        ref bool decodedContainer
+    )
     {
+        // Every value of the query is part of the size of the input, whatever it is decoded to.
+        budget?.Entries += 1;
         var decoded = options.DecodeValue(token, charset);
         if (decoded is IDictionary || Utils.IsListLike(decoded))
+        {
             decodedContainer = true;
+            budget?.Returned(decoded!);
+        }
+
         return decoded;
     }
 
@@ -340,9 +378,9 @@ internal static class Decoder
     ///     serves the whole query, so a container returned for several tokens stays shared, and each one is read
     ///     once, with its final contents.
     /// </summary>
-    private static void CopyDecoderResults(Dictionary<string, object?> obj)
+    private static void CopyDecoderResults(Dictionary<string, object?> obj, MergeBudget? budget)
     {
-        var copier = new InputCopier(decoderResults: true);
+        var copier = new InputCopier(decoderResults: true, budget);
         foreach (var key in new List<string>(obj.Keys))
             obj[key] = copier.Copy(obj[key]);
     }
@@ -351,11 +389,12 @@ internal static class Decoder
     ///     Interprets numeric entities in each element into a new list, like qs <c>utils.maybeMap</c>. A list a
     ///     custom decoder returned for several tokens is shared, so it must not be rewritten in place.
     /// </summary>
-    private static List<object?> InterpretNumericEntitiesInList(IList values)
+    private static List<object?> InterpretNumericEntitiesInList(IList values, MergeBudget? budget)
     {
         var interpreted = new List<object?>(values.Count);
         foreach (var value in values)
             interpreted.Add(InterpretNumericEntitiesIn(value));
+        budget?.SizeRead(values, interpreted.Count);
         return interpreted;
     }
 
@@ -427,12 +466,14 @@ internal static class Decoder
     /// <param name="value">The value to assign to the last key in the chain.</param>
     /// <param name="options">The decoding options that affect how the object is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
+    /// <param name="budget">The merge limit that a copy of a list counts against.</param>
     /// <returns>The resulting object after parsing the chain.</returns>
     private static object? ParseObject(
         List<string> chain,
         object? value,
         DecodeOptions options,
-        bool valuesParsed
+        bool valuesParsed,
+        MergeBudget? budget
     )
     {
         var leaf = valuesParsed ? value : ParseListValue(value, options, StructuredListLength(chain, value));
@@ -452,10 +493,27 @@ internal static class Decoder
                 }
                 else if (Utils.IsOverflow(leaf))
                     obj = leaf;
+                // Combining built this list for this key and nothing else holds it, so it needs no second copy.
+                else if (leaf is List<object?> built && budget?.IsCombined(built) == true)
+                    obj = built;
                 else
+                {
                     obj = ShouldCreateEmptyList(options, leaf)
                         ? new List<object?>()
                         : Utils.CombineWithLimit(new List<object?>(), leaf, options);
+                    // A list is copied here, however long merging has made it.
+                    if (budget is not null && Utils.IsListLike(leaf))
+                    {
+                        var elements = obj is List<object?> copy ? Utils.CountElements(copy) : MergeBudget.SizeOf(obj);
+                        budget.Spend(elements);
+                        // Only what was spread has holes: anything else is one element, and is not read.
+                        if (leaf is IEnumerable<object?>)
+                            budget.Holes(leaf, MergeBudget.SizeOf(leaf) - elements);
+                        // The next `[]` segment can take this copy as it is.
+                        if (i > 0 && chain[i - 1] == "[]")
+                            budget.Combined(obj);
+                    }
+                }
             }
             else
             {
@@ -553,12 +611,14 @@ internal static class Decoder
     /// <param name="value">The value associated with the key.</param>
     /// <param name="options">The decoding options that affect how the key-value pair is parsed.</param>
     /// <param name="valuesParsed">Indicates whether the values have already been parsed.</param>
+    /// <param name="budget">The merge limit that a copy of a list counts against.</param>
     /// <returns>The resulting object after parsing the key-value pair.</returns>
     internal static object? ParseKeys(
         string? givenKey,
         object? value,
         DecodeOptions options,
-        bool valuesParsed
+        bool valuesParsed,
+        MergeBudget? budget = null
     )
     {
         if (string.IsNullOrEmpty(givenKey))
@@ -571,7 +631,7 @@ internal static class Decoder
             options.StrictDepth
         );
 
-        return ParseObject(segments, value, options, valuesParsed);
+        return ParseObject(segments, value, options, valuesParsed, budget);
     }
 
     /// <summary>

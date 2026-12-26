@@ -1,3 +1,7 @@
+## 1.7.1
+
+* [FIX] decoding stops with `InvalidOperationException` when merging repeated references to one container visits too many entries: more than 100,000, or more than ten times the size of a larger input
+
 ## 1.7.0
 
 * [FEAT] add `Format.Whatwg` for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`, with UTF-8) output: spaces as `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded
