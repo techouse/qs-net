@@ -4,6 +4,7 @@ using System.Linq;
 #endif
 using System;
 using System.Collections;
+using System.Runtime.CompilerServices;
 
 namespace QsNet.Internal;
 
@@ -27,7 +28,7 @@ namespace QsNet.Internal;
 /// </remarks>
 internal sealed class InputCopier(
     bool decoderResults = false,
-    Dictionary<object, List<object?>>? lazySnapshots = null,
+    ConditionalWeakTable<object, List<object?>>? lazySnapshots = null,
     MergeBudget? budget = null
 )
 {

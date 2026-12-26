@@ -31,6 +31,7 @@ Aligns `QsNet` (and integration packages `QsNet.AspNetCore`, `QsNet.Flurl`, `QsN
 * [FIX] `Qs.Encode` writes a dictionary that has only generic interfaces (such as `ExpandoObject`, `JsonObject`, or an own `IDictionary<TKey, TValue>` or `IReadOnlyDictionary<TKey, TValue>`) like any other dictionary wherever it is. Nested in a value it used to be dropped or written as `[key, value]` pairs, and one other than an `IDictionary<string, object?>` was written that way at the top level too
 * [FIX] `QsNet.Flurl`, `QsNet.Refit` and `QsNet.RestSharp` write a dictionary that has only generic interfaces (such as `JsonObject` or an own `IReadOnlyDictionary<TKey, TValue>`) like any other dictionary, too, instead of the `Key` and `Value` of each entry, and leave keys that are not strings to `Qs.Encode` (`true=a` instead of `True=a`)
 * [FIX] with `ListFormat.Comma`, a `byte[]` in a list nested in the list is written as its text in the charset, not as `System.Byte[]`
+* [FIX] `IgnoreQueryPrefix = true` strips only a single leading `?` (`??a=1` decodes to `{"?a":"1"}`), like Node `qs`
 * [CHORE] pin the Node `qs` comparison fixture to `6.17.2` and expand alias, cycle, scaling, and custom-decoder isolation test suites
 
 ### Migration Guide (`1.x` → `2.0.0`)

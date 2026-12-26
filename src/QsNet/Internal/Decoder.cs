@@ -8,6 +8,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using QsNet.Enums;
 using QsNet.Models;
@@ -32,6 +33,15 @@ internal static class Decoder
     /// <param name="e">The encoding to inspect.</param>
     /// <returns><see langword="true" /> when the encoding is Latin-1; otherwise <see langword="false" />.</returns>
     private static bool IsLatin1(Encoding e) => e.CodePage == 28591;
+
+    private static string StripQueryPrefix(string str) =>
+        str.Length > 0 && str[0] == '?'
+#if NETSTANDARD2_0
+            ? str.Substring(1)
+#else
+            ? str[1..]
+#endif
+            : str;
 
 
     /// <summary>
@@ -111,27 +121,22 @@ internal static class Decoder
         options ??= new DecodeOptions();
         options.Validate();
 
-#if NETSTANDARD2_0
-        var tmp = options.IgnoreQueryPrefix ? str.TrimStart('?') : str;
+        var tmp = options.IgnoreQueryPrefix ? StripQueryPrefix(str) : str;
         var rawStr = tmp;
+#if NETSTANDARD2_0
         // Only scan/replace when there's any percent-encoding in the string
         if (tmp.IndexOf('%') >= 0)
         {
             tmp = ReplaceOrdinalIgnoreCase(tmp, "%5B", "[");
             tmp = ReplaceOrdinalIgnoreCase(tmp, "%5D", "]");
         }
-
-        var cleanStr = tmp;
 #else
-        var tmp = options.IgnoreQueryPrefix ? str.TrimStart('?') : str;
-        var rawStr = tmp;
         // Only scan/replace when there's any percent-encoding in the string
         if (tmp.Contains('%'))
             tmp = tmp.Replace("%5B", "[", StringComparison.OrdinalIgnoreCase)
                 .Replace("%5D", "]", StringComparison.OrdinalIgnoreCase);
-
-        var cleanStr = tmp;
 #endif
+        var cleanStr = tmp;
 
         var limit = options.ParameterLimit == int.MaxValue ? (int?)null : options.ParameterLimit;
         var parts = CollectNonEmptyParts(cleanStr, options.Delimiter);
@@ -209,7 +214,7 @@ internal static class Decoder
                            || ContainsOrdinal(cleanStr, "[]"));
         List<string>? logKeys = trackLog ? [] : null;
         List<object?>? logValues = trackLog ? [] : null;
-        Dictionary<object, List<object?>>? lazySnapshots = null;
+        ConditionalWeakTable<object, List<object?>>? lazySnapshots = null;
         var hasBracketKey = false;
         var hasPair = false;
         // What each combine counted against the merge limit, for folding to take back.
@@ -338,6 +343,10 @@ internal static class Decoder
             var needsNoMap = hadExisting
                              && !options.ThrowOnLimitExceeded
                              && (isBracketArrayKey || options.Duplicates != Duplicates.Last);
+            var droppedDuplicate = hadExisting
+                                   && !options.ThrowOnLimitExceeded
+                                   && !isBracketArrayKey
+                                   && options.Duplicates == Duplicates.First;
             if (options.Comma && value is IList longList and not byte[])
             {
                 if (IsTrustedCountCollection(longList))
@@ -345,14 +354,14 @@ internal static class Decoder
                     if (!needsNoMap && longList.Count > options.ListLimit)
                         value = OverflowCommaList(ToObjectList(longList), options, budget);
                 }
-                else
+                else if (!droppedDuplicate)
                 {
                     if (lazySnapshots is null || !lazySnapshots.TryGetValue(longList, out var items))
                     {
                         items = [];
                         foreach (var item in longList)
                             items.Add(item);
-                        (lazySnapshots ??= new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance))[longList] = items;
+                        (lazySnapshots ??= new ConditionalWeakTable<object, List<object?>>()).Add(longList, items);
                         budget?.Read(longList, items);
                     }
 
@@ -617,7 +626,7 @@ internal static class Decoder
 
     private static object? SnapshotLazyEnumerable(
         object? value,
-        ref Dictionary<object, List<object?>>? lazySnapshots,
+        ref ConditionalWeakTable<object, List<object?>>? lazySnapshots,
         MergeBudget? budget
     )
     {
@@ -634,7 +643,7 @@ internal static class Decoder
         var items = new List<object?>();
         foreach (var item in (IEnumerable<object?>)value!)
             items.Add(item);
-        (lazySnapshots ??= new Dictionary<object, List<object?>>(ReferenceEqualityComparer.Instance))[value!] = items;
+        (lazySnapshots ??= new ConditionalWeakTable<object, List<object?>>()).Add(value!, items);
         budget?.Read(value!, items);
         return items;
     }
@@ -671,7 +680,7 @@ internal static class Decoder
         object? value,
         bool own,
         DecodeOptions options,
-        ref Dictionary<object, List<object?>>? lazySnapshots,
+        ref ConditionalWeakTable<object, List<object?>>? lazySnapshots,
         MergeBudget? budget
     )
     {
@@ -717,7 +726,7 @@ internal static class Decoder
         InputCopier? copier,
         MergeBudget? budget,
         List<(string Key, long At, long Entries)>? combineCounts,
-        ref Dictionary<object, List<object?>>? lazySnapshots
+        ref ConditionalWeakTable<object, List<object?>>? lazySnapshots
     )
     {
         var keys = new List<string>(obj.Keys);
@@ -965,7 +974,7 @@ internal static class Decoder
         MergeBudget? budget = null
     )
     {
-        Dictionary<object, List<object?>>? lazySnapshots = null;
+        ConditionalWeakTable<object, List<object?>>? lazySnapshots = null;
         return CombineDuplicate(key, existing, value, options, ref ownedContainers, ref lazySnapshots, budget);
     }
 
@@ -975,7 +984,7 @@ internal static class Decoder
         object? value,
         DecodeOptions options,
         ref Dictionary<string, object>? ownedContainers,
-        ref Dictionary<object, List<object?>>? lazySnapshots,
+        ref ConditionalWeakTable<object, List<object?>>? lazySnapshots,
         MergeBudget? budget
     )
     {

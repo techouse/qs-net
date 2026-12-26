@@ -2436,4 +2436,56 @@ public class DecodeMergeLimitTests
         returned.Should().HaveCount(count);
         alive.Should().BeInRange(0, 2);
     }
+
+    [Theory]
+    [InlineData(Duplicates.Last, 20)]
+    [InlineData(Duplicates.Last, 10_000)]
+    [InlineData(Duplicates.First, 20)]
+    [InlineData(Duplicates.First, 10_000)]
+    public void ShouldNotKeepWrappedCustomListsDroppedInUtf8CommaMode(Duplicates duplicates, int listLimit)
+    {
+        const int count = 200;
+        var wrappers = new List<WeakReference>(count);
+        var innerLists = new List<WeakReference>(count);
+        var aliveWrappers = -1;
+        var aliveInner = -1;
+        var options = new DecodeOptions
+        {
+            Comma = true,
+            Duplicates = duplicates,
+            ListLimit = listLimit,
+            ParameterLimit = 500,
+            DecoderWithKind = (token, _, decodeKind) =>
+            {
+                if (decodeKind != DecodeKind.Value)
+                    return token;
+                if (token == "L")
+                {
+                    var inner = new CustomGenericList(Items(1_000));
+                    var wrapper = new ReadOnlyCollection<object?>(inner);
+                    innerLists.Add(new WeakReference(inner));
+                    wrappers.Add(new WeakReference(wrapper));
+                    return wrapper;
+                }
+
+                if (token == "CHECK")
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    aliveWrappers = wrappers.Count(reference => reference.IsAlive);
+                    aliveInner = innerLists.Count(reference => reference.IsAlive);
+                }
+
+                return token;
+            }
+        };
+
+        Qs.Decode("z=K&" + Query(count, _ => "z=L") + "&z=END&b=CHECK", options);
+
+        wrappers.Should().HaveCount(count);
+        innerLists.Should().HaveCount(count);
+        aliveWrappers.Should().BeInRange(0, 2);
+        aliveInner.Should().BeInRange(0, 2);
+    }
 }

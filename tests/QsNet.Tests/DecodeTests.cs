@@ -2010,6 +2010,32 @@ public partial class DecodeTest
     }
 
     [Fact]
+    public void Decode_IgnoreQueryPrefixStripsOnlyASingleLeadingQuestionMark()
+    {
+        var options = new DecodeOptions { IgnoreQueryPrefix = true };
+
+        Qs.Decode("??a=1", options)
+            .Should()
+            .BeEquivalentTo(new Dictionary<string, object?> { ["?a"] = "1" });
+
+        Qs.Decode("??", options)
+            .Should()
+            .BeEquivalentTo(new Dictionary<string, object?> { ["?"] = "" });
+
+        Qs.Decode("?a=1?2", options)
+            .Should()
+            .BeEquivalentTo(new Dictionary<string, object?> { ["a"] = "1?2" });
+
+        Qs.Decode("a=1?2", options)
+            .Should()
+            .BeEquivalentTo(new Dictionary<string, object?> { ["a"] = "1?2" });
+
+        Qs.Decode("?", options)
+            .Should()
+            .BeEmpty();
+    }
+
+    [Fact]
     public void Decode_ParsesMap()
     {
         var input = new Dictionary<string, object?>
