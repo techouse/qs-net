@@ -53,6 +53,10 @@ internal sealed class MergeBudget
     // The containers whose entries are in the size.
     private HashSet<object>? _sized;
 
+    // The containers read and discarded before copying, whose entries are in the size. Held weakly so dropped ones
+    // can be collected.
+    private ConditionalWeakTable<object, object>? _sizedWeak;
+
     // The containers looked through because decode dropped a value, and whether their entries are in the size. Held
     // weakly: one that nothing else holds cannot be met again.
     private ConditionalWeakTable<object, object>? _dropped;
@@ -177,9 +181,25 @@ internal sealed class MergeBudget
     /// <returns><see langword="false" /> if they were there already.</returns>
     public bool Size(object container, long entries)
     {
-        if (IsSizedAsDropped(container) || !(_sized ??= NewSet()).Add(container))
+        if (IsSizedWeakly(container) || IsSizedAsDropped(container) || !(_sized ??= NewSet()).Add(container))
             return false;
 
+        Entries += entries;
+        return true;
+    }
+
+    /// <summary>
+    ///     Adds the entries decode read from a non-standard container that may be discarded to the size, once, holding
+    ///     the container weakly so a dropped one can be collected. A standard collection is measured where it is looked
+    ///     through instead.
+    /// </summary>
+    /// <returns><see langword="false" /> if the container is standard or its entries were already in the size.</returns>
+    public bool SizeRead(object container, long entries)
+    {
+        if (Decoder.IsStandardCollection(container) || IsSized(container))
+            return false;
+
+        (_sizedWeak ??= new ConditionalWeakTable<object, object>()).Add(container, InSize);
         Entries += entries;
         return true;
     }
@@ -195,7 +215,11 @@ internal sealed class MergeBudget
     }
 
     /// <summary>Whether the entries of <paramref name="container" /> are in the size.</summary>
-    public bool IsSized(object container) => _sized?.Contains(container) == true || IsSizedAsDropped(container);
+    public bool IsSized(object container) =>
+        _sized?.Contains(container) == true || IsSizedWeakly(container) || IsSizedAsDropped(container);
+
+    private bool IsSizedWeakly(object container) =>
+        _sizedWeak is not null && _sizedWeak.TryGetValue(container, out _);
 
     private bool IsSizedAsDropped(object container) =>
         _dropped is not null && _dropped.TryGetValue(container, out var state) && ReferenceEquals(state, InSize);
@@ -336,7 +360,7 @@ internal sealed class MergeBudget
 
                     if (!dropped)
                         Size(container, entries);
-                    else if (_sized?.Contains(container) != true)
+                    else if (_sized?.Contains(container) != true && !IsSizedWeakly(container))
                         Entries += entries;
                 }
 

@@ -2199,4 +2199,126 @@ public class DecodeMergeLimitTests
         var freshAct = () => Qs.Decode("x=E&y=E&p0=L&p0[w]=x&p1=L&p1[w]=x&p2=L&p2[w]=x", freshOptions);
         freshAct.Should().NotThrow();
     }
+
+    [Theory]
+    [InlineData(Duplicates.First)]
+    [InlineData(Duplicates.Last)]
+    public void ShouldNotKeepCustomListsDroppedDuringNumericEntityDecoding(Duplicates duplicates)
+    {
+        const int count = 200;
+        var latin1 = System.Text.Encoding.GetEncoding("iso-8859-1");
+        var returned = new List<WeakReference>(count);
+        var alive = -1;
+        var options = new DecodeOptions
+        {
+            Duplicates = duplicates,
+            Charset = latin1,
+            InterpretNumericEntities = true,
+            DecoderWithKind = (token, _, decodeKind) =>
+            {
+                if (decodeKind != DecodeKind.Value)
+                    return token;
+                if (token == "L")
+                {
+                    var fresh = new CustomList(["&#97;"]);
+                    returned.Add(new WeakReference(fresh));
+                    return fresh;
+                }
+
+                if (token == "CHECK")
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    alive = returned.Count(list => list.IsAlive);
+                }
+
+                return token;
+            }
+        };
+
+        Qs.Decode("z=K&" + Query(count, _ => "z=L") + "&b=CHECK", options);
+
+        returned.Should().HaveCount(count);
+        alive.Should().BeInRange(0, 2);
+    }
+
+    [Fact]
+    public void ShouldCountRepeatedCustomListOnlyOnceDuringNumericEntityDecoding()
+    {
+        var latin1 = System.Text.Encoding.GetEncoding("iso-8859-1");
+        var shared = new CustomList(Items(15_000));
+        var options = new DecodeOptions
+        {
+            Charset = latin1,
+            InterpretNumericEntities = true,
+            ListLimit = int.MaxValue,
+            DecoderWithKind = (token, _, decodeKind) =>
+                decodeKind == DecodeKind.Value && token == "L" ? shared : token
+        };
+
+        // 8 merges (~120,000 entries) fit within 10x the 15,000-entry list size;
+        // 12 merges (~180,000 entries) exceed it, proving the repeated instance is not double-counted.
+        var allowed = () => Qs.Decode(Query(8, i => $"p{i}=L&p{i}[w]=x"), options);
+        var refused = () => Qs.Decode(Query(12, i => $"p{i}=L&p{i}[w]=x"), options);
+
+        allowed.Should().NotThrow();
+        refused.Should().Throw<InvalidOperationException>().WithMessage(LimitError);
+    }
+
+    [Fact]
+    public void ShouldSizeReadWeaklyAndDeduplicateWithSizeAndDropped()
+    {
+        var budget = new MergeBudget();
+
+        // Standard collections are skipped by SizeRead.
+        var standard = Items(5);
+        budget.SizeRead(standard, 5).Should().BeFalse();
+        budget.IsSized(standard).Should().BeFalse();
+        budget.Entries.Should().Be(0);
+
+        // SizeRead sizes a custom list once, sets IsSized, and deduplicates with Size and SizeRead.
+        var custom1 = new CustomList(Items(3));
+        budget.SizeRead(custom1, 3).Should().BeTrue();
+        budget.IsSized(custom1).Should().BeTrue();
+        budget.Entries.Should().Be(3);
+        budget.SizeRead(custom1, 3).Should().BeFalse();
+        budget.Size(custom1, 3).Should().BeFalse();
+        budget.Entries.Should().Be(3);
+
+        // Size followed by SizeRead also deduplicates.
+        var custom2 = new CustomList(Items(4));
+        budget.Size(custom2, 4).Should().BeTrue();
+        budget.SizeRead(custom2, 4).Should().BeFalse();
+        budget.IsSized(custom2).Should().BeTrue();
+        budget.Entries.Should().Be(7);
+
+        // Returned + Dropped before SizeRead: still measures once, does not falsely trigger Shared, and detects repeat.
+        var custom3 = new UntypedList(Items(2));
+        budget.Returned(custom3);
+        budget.Dropped();
+        budget.Shared.Should().BeFalse();
+        budget.IsSized(custom3).Should().BeFalse();
+        budget.SizeRead(custom3, 2).Should().BeTrue();
+        budget.IsSized(custom3).Should().BeTrue();
+        budget.Size(custom3, 2).Should().BeFalse();
+        budget.Entries.Should().Be(9);
+        budget.Returned(custom3);
+        budget.Shared.Should().BeTrue();
+
+        // SizeRead before Returned + Dropped: does not falsely trigger Shared on first appearance, detects repeat.
+        var freshBudget = new MergeBudget();
+        var custom4 = new CustomList(Items(6));
+        freshBudget.Returned(custom4);
+        freshBudget.SizeRead(custom4, 6).Should().BeTrue();
+        freshBudget.Dropped();
+        freshBudget.Shared.Should().BeFalse();
+        freshBudget.IsSized(custom4).Should().BeTrue();
+        freshBudget.SizeRead(custom4, 6).Should().BeFalse();
+        freshBudget.Size(custom4, 6).Should().BeFalse();
+        freshBudget.Entries.Should().Be(6);
+        freshBudget.Returned(custom4);
+        freshBudget.Shared.Should().BeTrue();
+        freshBudget.Entries.Should().Be(6);
+    }
 }

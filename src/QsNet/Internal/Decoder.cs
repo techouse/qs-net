@@ -1195,10 +1195,9 @@ internal static class Decoder
         var interpreted = new List<object?>(values.Count);
         foreach (var value in values)
             interpreted.Add(InterpretNumericEntitiesIn(value));
-        // Standard collections (including decode-built comma lists) are skipped: returned standard ones are
-        // measured when looked through, and decode-built lists are never part of the input size.
-        if (budget is not null && !IsStandardCollection(values))
-            budget.Size(values, interpreted.Count);
+        // Standard collections (including decode-built comma lists) are skipped inside SizeRead: returned standard
+        // ones are measured when looked through, and decode-built lists are never part of the input size.
+        budget?.SizeRead(values, interpreted.Count);
         return interpreted;
     }
 
