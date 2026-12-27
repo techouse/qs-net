@@ -421,6 +421,93 @@ public class EncodeGenericDictionaryTests
             other == "entries" ? ((IDictionary)_map).GetEnumerator() : _map.Values.GetEnumerator();
     }
 
+    [Fact]
+    public void ShouldPreserveReferenceDistinctValueEqualKeysInGenericDictionary()
+    {
+        var k1 = new ValueEqualKey("a");
+        var k2 = new ValueEqualKey("b");
+        var generic = new GenericOnlyRefKeyDict(
+        [
+            new KeyValuePair<ValueEqualKey, object?>(k1, "1"),
+            new KeyValuePair<ValueEqualKey, object?>(k2, "2")
+        ]);
+        var raw = new EncodeOptions { Encode = false };
+
+        Qs.Encode(generic, raw).Should().Be("a=1&b=2");
+        Qs.Encode(new Dictionary<string, object?> { ["root"] = generic }, raw)
+            .Should().Be("root[a]=1&root[b]=2");
+
+        var sorted = new EncodeOptions
+        {
+            Encode = false,
+            Sort = (a, b) => string.CompareOrdinal(b?.ToString(), a?.ToString())
+        };
+        Qs.Encode(new Dictionary<string, object?> { ["root"] = generic }, sorted)
+            .Should().Be("root[b]=2&root[a]=1");
+
+        var filtered = new EncodeOptions
+        {
+            Encode = false,
+            Filter = new IterableFilter(new object[] { "root", k2 })
+        };
+        Qs.Encode(new Dictionary<string, object?> { ["root"] = generic }, filtered)
+            .Should().Be("root[b]=2");
+
+        // Cover PreservedKeyDictionary surface directly (reference overwrite, value fallback, enumeration).
+        var dict = new QsNet.Internal.PreservedKeyDictionary(2);
+        dict.Add(k1, "1");
+        dict[k2] = "2";
+        dict[k1] = "1b";
+        dict.Count.Should().Be(2);
+        dict.IsFixedSize.Should().BeFalse();
+        dict.IsReadOnly.Should().BeFalse();
+        dict.IsSynchronized.Should().BeFalse();
+        dict.SyncRoot.Should().BeSameAs(dict);
+        dict.Keys.Count.Should().Be(2);
+        dict.Values.Count.Should().Be(2);
+        dict[k1].Should().Be("1b");
+        dict[k2].Should().Be("2");
+        dict.Contains(new ValueEqualKey("probe")).Should().BeTrue();
+        dict[new ValueEqualKey("probe")].Should().Be("2");
+        dict.Contains("missing").Should().BeFalse();
+        dict["missing"].Should().BeNull();
+        var copied = new DictionaryEntry[2];
+        dict.CopyTo(copied, 0);
+        copied[0].Key.Should().BeSameAs(k1);
+        var e = dict.GetEnumerator();
+        e.MoveNext().Should().BeTrue();
+        e.Key.Should().BeSameAs(k1);
+        e.Value.Should().Be("1b");
+        e.Current.Should().Be(e.Entry);
+        e.Reset();
+        e.MoveNext().Should().BeTrue();
+        ((IEnumerable)dict).GetEnumerator().MoveNext().Should().BeTrue();
+        Action remove = () => dict.Remove(k1);
+        remove.Should().Throw<NotSupportedException>();
+        dict.Clear();
+        dict.Count.Should().Be(0);
+    }
+
+    private sealed class ValueEqualKey(string label)
+    {
+        public override bool Equals(object? obj) => obj is ValueEqualKey;
+        public override int GetHashCode() => 42;
+        public override string ToString() => label;
+    }
+
+    private sealed class GenericOnlyRefKeyDict(List<KeyValuePair<ValueEqualKey, object?>> entries)
+        : IReadOnlyDictionary<ValueEqualKey, object?>
+    {
+        public object? this[ValueEqualKey key] => throw new NotSupportedException();
+        public IEnumerable<ValueEqualKey> Keys => throw new NotSupportedException();
+        public IEnumerable<object?> Values => throw new NotSupportedException();
+        public int Count => entries.Count;
+        public bool ContainsKey(ValueEqualKey key) => false;
+        public bool TryGetValue(ValueEqualKey key, out object? value) { value = null; return false; }
+        public IEnumerator<KeyValuePair<ValueEqualKey, object?>> GetEnumerator() => entries.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     // Not a list, but what it enumerates are not its entries.
     private sealed class EnumerableAndDictionary : IEnumerable<string>, IReadOnlyDictionary<string, int>
     {

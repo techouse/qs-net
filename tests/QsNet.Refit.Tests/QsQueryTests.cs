@@ -463,6 +463,53 @@ public class QsQueryTests
         QsQuery.From(nestedNullKey, raw).Value.Should().Be(Qs.Encode(nestedNullKey, raw));
     }
 
+    [Fact]
+    public void QsQuery_ShouldPreserveReferenceDistinctValueEqualKeys()
+    {
+        var k1 = new ValueEqualKey("a");
+        var k2 = new ValueEqualKey("b");
+        var refDict = new Dictionary<ValueEqualKey, object?>(ReferenceKeyEqualityComparer.Instance)
+        {
+            [k1] = "1",
+            [k2] = "2"
+        };
+        var raw = new EncodeOptions { Encode = false };
+
+        QsQuery.From(refDict, raw).Value.Should().Be("a=1&b=2");
+        QsQuery.From(new Dictionary<string, object?> { ["root"] = refDict }, raw).Value
+            .Should().Be("root[a]=1&root[b]=2");
+
+        var sorted = new EncodeOptions
+        {
+            Encode = false,
+            Sort = (a, b) => string.CompareOrdinal(b?.ToString(), a?.ToString())
+        };
+        QsQuery.From(new Dictionary<string, object?> { ["root"] = refDict }, sorted).Value
+            .Should().Be("root[b]=2&root[a]=1");
+
+        var filtered = new EncodeOptions
+        {
+            Encode = false,
+            Filter = new IterableFilter(new object[] { "root", k2 })
+        };
+        QsQuery.From(new Dictionary<string, object?> { ["root"] = refDict }, filtered).Value
+            .Should().Be("root[b]=2");
+    }
+
+    private sealed class ValueEqualKey(string label)
+    {
+        public override bool Equals(object? obj) => obj is ValueEqualKey;
+        public override int GetHashCode() => 42;
+        public override string ToString() => label;
+    }
+
+    private sealed class ReferenceKeyEqualityComparer : IEqualityComparer<ValueEqualKey>
+    {
+        public static readonly ReferenceKeyEqualityComparer Instance = new();
+        public bool Equals(ValueEqualKey? x, ValueEqualKey? y) => ReferenceEquals(x, y);
+        public int GetHashCode(ValueEqualKey obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+    }
+
     private sealed class NullToStringKey
     {
         public override string? ToString() => null;

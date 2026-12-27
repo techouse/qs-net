@@ -378,6 +378,76 @@ public class QsNetRestRequestExtensionsTests
         QueryOf(nestedInt, strFilter).Should().Be(Qs.Encode(nestedInt, strFilter));
 
         QueryOf(nestedNullKey, raw).Should().Be(Qs.Encode(nestedNullKey, raw));
+
+        var rootNullTextKey = new Dictionary<object, object?>
+        {
+            ["a"] = "1",
+            [new NullToStringKey()] = "v"
+        };
+        var emptyNameRequest = new RestRequest("products");
+        var actEmptyName = () => emptyNameRequest.AddQsQueryParameters(rootNullTextKey, raw);
+        actEmptyName.Should().Throw<NotSupportedException>().WithMessage("*empty-name*");
+        emptyNameRequest.Parameters.Should().BeEmpty();
+
+        var emptyStringKeyRequest = new RestRequest("products");
+        var actEmptyStringKey = () =>
+            emptyStringKeyRequest.AddQsQueryParameters(new Dictionary<string, object?> { [""] = "v" }, raw);
+        actEmptyStringKey.Should().Throw<NotSupportedException>().WithMessage("*empty-name*");
+        emptyStringKeyRequest.Parameters.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void AddQsQueryParameters_ShouldPreserveReferenceDistinctValueEqualKeys()
+    {
+        var k1 = new ValueEqualKey("a");
+        var k2 = new ValueEqualKey("b");
+        var refDict = new Dictionary<ValueEqualKey, object?>(ReferenceKeyEqualityComparer.Instance)
+        {
+            [k1] = "1",
+            [k2] = "2"
+        };
+        static string QueryOf(object value, EncodeOptions options)
+        {
+            var uri = BuildUriString(new RestRequest("products").AddQsQueryParameters(value, options));
+            var q = uri.IndexOf('?');
+            return q < 0 ? string.Empty : uri.Substring(q + 1);
+        }
+
+        var raw = new EncodeOptions { Encode = false };
+
+        QueryOf(refDict, raw).Should().Be("a=1&b=2");
+        QueryOf(new Dictionary<string, object?> { ["root"] = refDict }, raw)
+            .Should().Be("root[a]=1&root[b]=2");
+
+        var sorted = new EncodeOptions
+        {
+            Encode = false,
+            Sort = (a, b) => string.CompareOrdinal(b?.ToString(), a?.ToString())
+        };
+        QueryOf(new Dictionary<string, object?> { ["root"] = refDict }, sorted)
+            .Should().Be("root[b]=2&root[a]=1");
+
+        var filtered = new EncodeOptions
+        {
+            Encode = false,
+            Filter = new IterableFilter(new object[] { "root", k2 })
+        };
+        QueryOf(new Dictionary<string, object?> { ["root"] = refDict }, filtered)
+            .Should().Be("root[b]=2");
+    }
+
+    private sealed class ValueEqualKey(string label)
+    {
+        public override bool Equals(object? obj) => obj is ValueEqualKey;
+        public override int GetHashCode() => 42;
+        public override string ToString() => label;
+    }
+
+    private sealed class ReferenceKeyEqualityComparer : IEqualityComparer<ValueEqualKey>
+    {
+        public static readonly ReferenceKeyEqualityComparer Instance = new();
+        public bool Equals(ValueEqualKey? x, ValueEqualKey? y) => ReferenceEquals(x, y);
+        public int GetHashCode(ValueEqualKey obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
     private sealed class NullToStringKey

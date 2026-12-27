@@ -126,7 +126,7 @@ internal static class QsQueryEncoder
         if (dictionary is IDictionary<string, object?> stringDictionary)
             return ConvertStringDictionary(stringDictionary, activePath);
 
-        var result = new Dictionary<object, object?>(dictionary.Count);
+        var result = new PreservedKeyDictionary(dictionary.Count);
         foreach (DictionaryEntry entry in dictionary)
             if (entry.Key is not null)
                 result[entry.Key] = NormalizeValue(entry.Value, activePath);

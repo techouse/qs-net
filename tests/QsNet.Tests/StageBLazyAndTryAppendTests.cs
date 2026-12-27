@@ -8,6 +8,7 @@ using System.ComponentModel;
 using System.Linq;
 using FluentAssertions;
 using QsNet.Enums;
+using QsNet.Internal;
 using QsNet.Models;
 using Xunit;
 
@@ -1770,5 +1771,55 @@ public class StageBLazyAndTryAppendTests
         CompatJson.ToJson(res["d"]).Should().Be("[\"w\",3,4]");
         ReferenceEquals(res["e"], primSet).Should().BeTrue();
         bclList.Should().Equal("p", "q");
+    }
+
+    private sealed class NonGenericOnlyList(params object?[] items) : IList
+    {
+        private readonly ArrayList _inner = new(items);
+        public object? this[int index] { get => _inner[index]; set => _inner[index] = value; }
+        public bool IsFixedSize => false;
+        public bool IsReadOnly => false;
+        public int Count => _inner.Count;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        public int Add(object? value) => _inner.Add(value);
+        public void Clear() => _inner.Clear();
+        public bool Contains(object? value) => _inner.Contains(value);
+        public void CopyTo(Array array, int index) => _inner.CopyTo(array, index);
+        public IEnumerator GetEnumerator() => _inner.GetEnumerator();
+        public int IndexOf(object? value) => _inner.IndexOf(value);
+        public void Insert(int index, object? value) => _inner.Insert(index, value);
+        public void Remove(object? value) => _inner.Remove(value);
+        public void RemoveAt(int index) => _inner.RemoveAt(index);
+    }
+
+    private sealed class ConstantHashComparer : IEqualityComparer<object?>
+    {
+        public new bool Equals(object? x, object? y) => ReferenceEquals(x, y);
+        public int GetHashCode(object obj) => 1;
+    }
+
+    [Fact]
+    public void ShouldSkipEmptyKeysFallbackOnUntrustedIListAndCountDefaultImmutableArrayInCustomSet()
+    {
+        // Empty key before `=` is skipped before ParameterLimit accounting
+        Qs.Decode("=ignored&a=1", new DecodeOptions { ParameterLimit = 1 })
+            .Should().BeEquivalentTo(new Dictionary<string, object?> { ["a"] = "1" });
+
+        // Custom non-generic IList returned by custom decoder falls back cleanly from TryAppend
+        var customList = new NonGenericOnlyList("p", "q");
+        var res = Qs.Decode(
+            "a=x&a=y&a=CL",
+            new DecodeOptions
+            {
+                ListLimit = 10,
+                DecoderWithKind = (v, _, k) => k == DecodeKind.Value && v == "CL" ? customList : v
+            }
+        );
+        CompatJson.ToJson(res["a"]).Should().Be("[\"x\",\"y\",\"p\",\"q\"]");
+
+        // Default (uninitialized) ImmutableArray<int> in MergeBudget.Hashing does not throw during budget sizing
+        var budget = new MergeBudget();
+        budget.Hashing(new ConstantHashComparer(), [default(ImmutableArray<int>)]);
     }
 }

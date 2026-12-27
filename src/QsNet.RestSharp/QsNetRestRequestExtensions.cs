@@ -54,6 +54,22 @@ public static class QsNetRestRequestExtensions
 
     private static void AddQueryPairs(RestRequest request, string query)
     {
+        var scan = 0;
+        while (scan <= query.Length)
+        {
+            var next = query.IndexOf('&', scan);
+            var length = next < 0 ? query.Length - scan : next - scan;
+            if (length > 0 && query[scan] == '=')
+                throw new NotSupportedException(
+                    "AddQsQueryParameters cannot represent empty-name query pairs because RestSharp query parameters require non-empty names."
+                );
+
+            if (next < 0)
+                break;
+
+            scan = next + 1;
+        }
+
         var start = 0;
         while (start <= query.Length)
         {
@@ -142,7 +158,7 @@ public static class QsNetRestRequestExtensions
         if (dictionary is IDictionary<string, object?> stringDictionary)
             return ConvertStringDictionary(stringDictionary, activePath);
 
-        var result = new Dictionary<object, object?>(dictionary.Count);
+        var result = new PreservedKeyDictionary(dictionary.Count);
         foreach (DictionaryEntry entry in dictionary)
             if (entry.Key is not null)
                 result[entry.Key] = NormalizeValue(entry.Value, activePath);

@@ -1438,4 +1438,50 @@ public class StageECommaDagTests
         parent.Gets.Should().Be(1);
         parent.Disposed.Should().Be(1);
     }
+
+    private sealed class CustomCyclicList : List<object?>;
+
+    private sealed class CustomMarshalByRefScalar : MarshalByRefObject
+    {
+        public override string ToString() => "mbr";
+    }
+
+    [Fact]
+    public void ShouldHandlePrimitiveTrustedSequencesUntrustedCyclesAndMarshalByRefInCommaLists()
+    {
+        // Primitive trusted sequence (int[]) at top level and nested inside a comma list
+        Qs.Encode(
+            new Dictionary<string, object?>
+            {
+                ["a"] = new List<object?> { new[] { 1, 2 }, new List<object?> { new[] { 3, 4 }, "x" } }
+            },
+            new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false }
+        ).Should().Be("a=1,2,3,4,x");
+
+        // Untrusted cyclic list subclass inside a comma list
+        var cyclic = new CustomCyclicList { "p" };
+        cyclic.Add(cyclic);
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { cyclic, "x" } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false }
+        ).Should().Be("a=p,,x");
+
+        // MarshalByRefObject scalar inside a comma list
+        Qs.Encode(
+            new Dictionary<string, object?> { ["a"] = new List<object?> { new CustomMarshalByRefScalar(), "x" } },
+            new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false }
+        ).Should().Be("a=mbr,x");
+
+        // InertTypeCache ignores duplicate additions and CommaDatePrepState ignores MarkClean after Invalidate
+        var cache = new Encoder.InertTypeCache();
+        cache.Add(typeof(Uri));
+        cache.Add(typeof(Uri));
+        cache.Contains(typeof(Uri)).Should().BeTrue();
+
+        var prep = new Encoder.CommaDatePrepState();
+        var cleanCandidate = new List<object?> { "a" };
+        prep.Invalidate();
+        prep.MarkClean(cleanCandidate);
+        prep.IsClean(cleanCandidate).Should().BeFalse();
+    }
 }

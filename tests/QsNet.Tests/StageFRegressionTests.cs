@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -479,6 +480,53 @@ public class StageFRegressionTests
         act.Should().Throw<OverflowException>();
         target.Should().BeEquivalentTo(new Dictionary<object, object?> { ["0"] = "x" });
         Utils.GetOverflowMaxIndex(target).Should().Be(long.MaxValue - 1);
+    }
+
+    [Fact]
+    public void ShouldCombineNonOverflowWithOverflowMapAndCompactCyclicHashtable()
+    {
+        var options = new DecodeOptions { ListLimit = 1 };
+
+        // Non-overflow scalar combined with an overflow map tail
+        var overflowTail = Overflow(1, ("0", "y"), ("1", "z"));
+        Utils.CombineWithLimit("x", overflowTail, options).Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "x", ["1"] = "y", ["2"] = "z" }
+        );
+
+        // Non-overflow SparseList combined with an overflow map tail
+        var sparseHead = new SparseList();
+        sparseHead[1L] = "s";
+        Utils.CombineWithLimit(sparseHead, overflowTail, options).Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["1"] = "s", ["2"] = "y", ["3"] = "z" }
+        );
+
+        // SparseList appended into an overflow map where the shifted index collides with an explicit key
+        var targetWithExplicit = Overflow(0, ("0", "a"), ("2", "kept"));
+        var sparseTail = new SparseList();
+        sparseTail[1L] = "b";
+        Utils.CombineWithLimit(targetWithExplicit, sparseTail, options).Should().BeEquivalentTo(
+            new Dictionary<object, object?> { ["0"] = "a", ["2"] = "kept", ["3"] = "b" }
+        );
+
+        // Merging a SparseList element into a HashSet without promotion tracking materializes a dense list
+        var set = new HashSet<object?>();
+        var mergedSet = Utils.Merge(set, new List<object?> { sparseHead }, options);
+        mergedSet.Should().BeOfType<HashSet<object?>>();
+        ((HashSet<object?>)mergedSet!).Should().ContainSingle()
+            .Which.Should().BeOfType<List<object?>>();
+
+        // Named overflow metadata is preserved across CopyMetadata
+        var namedSource = new Dictionary<object, object?> { ["k"] = "1" };
+        var namedOverflow = Utils.Merge(namedSource, Overflow(1, ("0", "a"), ("1", "b")), options)!;
+        var metadataCopy = new Dictionary<object, object?>();
+        Utils.CopyMetadata(namedOverflow, metadataCopy);
+        Utils.IsOverflow(metadataCopy).Should().BeTrue();
+
+        // Compact handles cyclic non-generic Hashtable safely without infinite recursion
+        var cyclic = new Hashtable { ["a"] = "1" };
+        cyclic["self"] = cyclic;
+        var compacted = Utils.Compact(new Dictionary<object, object?> { ["root"] = cyclic });
+        compacted["root"].Should().BeOfType<Dictionary<object, object?>>();
     }
 
     #endregion
