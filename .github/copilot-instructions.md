@@ -28,7 +28,7 @@ Concise, project-specific guidance for automated coding agents. Keep answers gro
 When implementing:
 1. Introduce enums/flags in `Enums/` if expanding formatting or merge strategies; wire into option objects with backward-compatible defaults.
 2. Update `Encoder` / `Decoder` via small, composable branches; avoid large monolithic condition blocks—follow existing structured `switch`/pattern matching approach.
-3. Extend tests by cloning an analogous existing case (search in `EncodeTests.cs` or `DecodeTests.cs`) to ensure parity.
+3. Extend tests by cloning an analogous existing case (search in `EncodeTests*.cs` or `DecodeTests*.cs`) to ensure parity.
 4. If behavior alters output ordering, ensure a deterministic `Sort` pathway or adjust affected tests.
 
 ## 6. Edge Cases Already Handled (Replicate Patterns)

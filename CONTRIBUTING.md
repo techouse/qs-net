@@ -87,11 +87,12 @@ We use **xUnit** with **FluentAssertions** for unit tests. When you change code 
 
 ```
 tests/QsNet.Tests/
-  DecodeTests.cs          # Core decoding functionality
-  EncodeTests.cs          # Core encoding functionality
+  DecodeTests*.cs         # Core decoding functionality (split across partial files)
+  DecodeMergeLimitTests*.cs # Merge-budget and shared-container hardening
+  EncodeTests*.cs         # Core encoding functionality (split across partial files)
   ExampleTests.cs         # Real-world usage examples
   EndToEndTests.cs        # Integration tests
-  UtilsTests.cs           # Utility method tests
+  UtilsTests*.cs          # Utility method tests (split across partial files)
   Fixtures/
     Data/                 # Test data and cases
     DummyEnum.cs          # Test enums and types
@@ -138,9 +139,9 @@ src/
       ListFormat.cs         # Array serialization formats
       Sentinel.cs           # Charset sentinel handling
     Internal/
-      Decoder.cs            # Core decoding logic
-      Encoder.cs            # Core encoding logic
-      Utils.cs              # Utility methods and helpers
+      Decoder*.cs           # Core decoding logic (split across partial files)
+      Encoder*.cs           # Core encoding logic (split across partial files)
+      Utils*.cs             # Utility, merge, overflow, and compact helpers
       SideChannelFrame.cs   # Side-channel data for nested parsing
     Models/
       DecodeOptions.cs      # Configuration for decoding
