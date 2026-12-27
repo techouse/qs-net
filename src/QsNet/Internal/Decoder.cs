@@ -6,7 +6,6 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
-using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -965,7 +964,7 @@ internal static class Decoder
     ///     <c>n</c> times cost <c>O(n²)</c>); everything else, including the step past the limit and any borrowed
     ///     overflow map, takes <see cref="Utils.CombineWithLimit" /> on an owned target.
     /// </summary>
-    internal static object? CombineDuplicate(
+    internal static object CombineDuplicate(
         string key,
         object? existing,
         object? value,
@@ -978,7 +977,7 @@ internal static class Decoder
         return CombineDuplicate(key, existing, value, options, ref ownedContainers, ref lazySnapshots, budget);
     }
 
-    private static object? CombineDuplicate(
+    private static object CombineDuplicate(
         string key,
         object? existing,
         object? value,

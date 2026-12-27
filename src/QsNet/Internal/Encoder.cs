@@ -437,7 +437,7 @@ internal static class Encoder
                             switch (frame.Obj)
                             {
                                 case IDictionary<object, object?> dObj
-                                    when key is not null && dObj.TryGetValue(key, out var got):
+                                    when dObj.TryGetValue(key, out var got):
                                     value = got;
                                     valueUndefined = false;
                                     break;
@@ -455,7 +455,7 @@ internal static class Encoder
                                         break;
                                     }
                                 case IDictionary map:
-                                    if (key is not null && map.Contains(key))
+                                    if (map.Contains(key))
                                     {
                                         value = map[key];
                                         valueUndefined = false;
