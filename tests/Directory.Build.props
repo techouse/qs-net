@@ -5,5 +5,7 @@
         <!-- Let the net10.0 test hosts run on a newer runtime when .NET 10 is not installed. Major only rolls
              forward when the requested major version is missing, so machines with .NET 10 still test on it. -->
         <RollForward>Major</RollForward>
+        <!-- Prevent FluentAssertions 8.12+ from generating an untracked .agents/ directory on local builds. -->
+        <FluentAssertionsSkill>false</FluentAssertionsSkill>
     </PropertyGroup>
 </Project>

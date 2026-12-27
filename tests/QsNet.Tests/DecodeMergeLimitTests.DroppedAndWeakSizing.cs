@@ -1,8 +1,6 @@
 using System;
 using System.Collections;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Linq;
 using FluentAssertions;
@@ -10,7 +8,6 @@ using QsNet.Enums;
 using QsNet.Internal;
 using QsNet.Models;
 using Xunit;
-using Decoder = QsNet.Internal.Decoder;
 
 namespace QsNet.Tests;
 
