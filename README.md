@@ -4,7 +4,7 @@
 
 A query string encoding and decoding library for C#/.NET.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.1).
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.2).
 
 [![Targets](https://img.shields.io/badge/dynamic/xml?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftechouse%2Fqs-net%2Fmain%2Fsrc%2FQsNet%2FQsNet.csproj&query=string(//TargetFrameworks%7C//TargetFramework)&label=targets&logo=dotnet&color=512BD4&labelColor=222222&logoColor=white&style=flat-square)](https://www.nuget.org/packages/QsNet)
 [![DocFX Docs](https://img.shields.io/badge/DocFX-docs-512BD4?logo=dotnet&logoColor=white&labelColor=222222&style=flat-square)](https://techouse.github.io/qs-net/)
@@ -128,7 +128,8 @@ Dictionary<string, object?> query = httpContext.Request.ToQueryMap();
 
 `QsNet.AspNetCore` appends the already encoded QsNet output directly, preserving
 fragments and bracket notation without re-encoding through ASP.NET Core
-`QueryHelpers`.
+`QueryHelpers`. Pass dictionaries, lists or arrays: object properties are not
+read, so an anonymous object or DTO adds nothing.
 
 ### Flurl helpers
 
@@ -328,6 +329,15 @@ already structured. It copies the dictionaries and sequences it is given before
 merging them, so the caller's containers are never modified; shared values and
 cycles are kept within the copy.
 
+When the input holds one list, map or set in several places, whether in such an
+argument or because a custom decoder returns the same instance for several
+values, `Decode` counts all entries it visits while merging, and throws
+`InvalidOperationException` past 100,000, or past ten times the size of the input
+if that is more (each container counts once in that size, however often it is
+used), whatever `ThrowOnLimitExceeded` is set to. This does not apply when every
+container, and every container inside it, is a new object. `Array.Empty<T>()`
+always returns the same one.
+
 ### Depth (default: 5)
 
 Beyond the configured depth, remaining bracket content is kept as literal text:
@@ -355,11 +365,6 @@ Qs.Decode("a=b&c=d", new DecodeOptions { ParameterLimit = 1 });
 With `Comma = true`, one comma-separated parameter can contain more values than this limit.
 For untrusted input, use `ThrowOnLimitExceeded = true` with `ListLimit` and bound the
 request size at the transport layer.
-
-When the input holds one container in more than one place, such as a list a custom decoder returns for several values,
-`Decode` counts all entries it visits while merging, and throws `InvalidOperationException` past 100,000, or past ten
-times the size of a larger input. This does not apply when every container, and every container inside it, is a new
-object. `Array.Empty<T>()` always returns the same one.
 
 ### Ignore leading `?`
 
@@ -468,10 +473,14 @@ Qs.Decode(
 // => { "a": "☺" }
 ```
 
-As in `qs` 6.17.1, only decimal references are interpreted (`&#x41;` stays
+As in `qs` 6.17.2, references are only interpreted when the effective charset is
+ISO-8859-1 (with UTF-8 they stay literal), only decimal references are interpreted (`&#x41;` stays
 literal), code points above `U+FFFF` become surrogate pairs, and each value of a
-comma-split list is interpreted on its own. A reference above `U+10FFFF` stays
-literal instead of wrapping around (Decision D4).
+comma-split list is interpreted on its own. A reference above `U+10FFFF`, however
+many digits it has, and a lone surrogate-half reference (`&#55357;` on its own)
+become `U+FFFD` (Decision A); a high-half reference directly followed by a
+low-half one (what older ISO-8859-1 output wrote for an astral character) still
+combines into that character.
 
 ### Lists
 
@@ -497,6 +506,10 @@ paths also switch to dictionaries when they exceed the limit, preserving all
 values. Set `ThrowOnLimitExceeded = true` to reject oversized lists and comma
 groups (including values under `[]=`) instead. List parsing is disabled only
 when `ParseLists` is false; `ParameterLimit` does not bound comma-split values.
+
+A dictionary made by list overflow is an ordinary dictionary once `Qs.Decode` returns it. If a custom decoder hands
+it to a later decode, `a=x&a=B` keeps it as one item of the list, and it counts as one item toward `ListLimit`, also
+with `ThrowOnLimitExceeded`. Node `qs` remembers the overflow and appends its entries instead.
 
 Large indices convert to a dictionary by default:
 
@@ -636,10 +649,17 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 // => "a=b,c"
 ```
 
-**Note:** When `ListFormat.Comma` is selected, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` to append
+**Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,` (like Node `qs`
+6.17.2): `["c,d", "e"]` is `a=c%2Cd,e`, not `a=c%2Cd%2Ce`. When it is selected, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` to append
 `[]` on single-item lists so they round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` alongside
 the comma format when you'd like to drop `null` entries instead of keeping empty slots (for example,
 `["one", null, "two"]` becomes `one,two`).
+
+A comma list is one value, so a container inside it gets no keys of its own. A nested list, set or lazy sequence is
+joined into one item, and with encoding on its commas are written as `%2C`. A dictionary of any kind inside a comma
+list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
+written as a list. A custom encoder is given a nested list or array without `DateTime`, `DateTimeOffset`, `DateOnly` or
+`TimeOnly` values, lazy sequences or cycles as it is, and may be given a `List<object?>` copy otherwise.
 
 ### Nested dictionaries
 
@@ -804,7 +824,8 @@ a `decimal` keeps its trailing zeros (`1.50m` is `1.50`).
 
 ### Dates
 
-By default, `DateTime` is serialized using `ToString()` in ISO 8601 format.
+By default, a `DateTime`, a `DateTimeOffset` and a `TimeOnly` are written in ISO 8601 format (`ToString("O")`), and a
+`DateOnly` as `yyyy-MM-dd`, whatever the culture.
 
 ```csharp
 var date = new DateTime(1970, 1, 1, 0, 0, 0, 7, DateTimeKind.Utc);
@@ -825,6 +846,12 @@ Qs.Encode(
 );
 // => "a=7"
 ```
+
+`DateSerializer` is called for `DateTime` values only, and a `null` result falls back to the `"O"` format.
+`DateTimeOffset`, `DateOnly` and `TimeOnly` values are not passed to it.
+
+Neither `DateSerializer` nor a custom `Encoder` should change the value being encoded. QsNet does not guard against
+it: depending on the list format, a change can be ignored, reach the output or throw `InvalidOperationException`.
 
 ### Sorting & filtering
 
@@ -1013,9 +1040,9 @@ its own way, so `{ a: "é@/" }` becomes `a=%E9@/`.
 - **Interop:** Exposes knobs similar to qs (filters, sorters, custom encoders/decoders) to make migrations
   straightforward.
 
-### Node `qs` v6.17.1 parity and intentional divergences
+### Node `qs` v6.17.2 parity and intentional divergences
 
-QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared with the sibling ports:
+QsNet targets Node `qs` **v6.17.2**, with these deliberate differences shared with the sibling ports:
 
 - **Safe list-index cap (`2^53 - 1`, Decision D9):** a numeric key is recognized as a canonical list index only if it
   is an ASCII decimal without leading zeros up to `9007199254740991`. Larger numeric-looking input keys stay ordinary
@@ -1024,10 +1051,10 @@ QsNet targets Node `qs` **v6.17.1**, with these deliberate differences shared wi
   and skip keys that are already taken. When a value is put in front of an overflow map, only those indices move up
   by one; other keys such as `01` keep their name, where Node `qs` passes every key through `parseInt` (`01` becomes
   `2`, a non-numeric key becomes `NaN`).
-- **Numeric entities above `U+10FFFF` (Decision D4):** stay literal instead of wrapping around.
+- **Numeric entities (Decision A):** a reference above `U+10FFFF` or a lone surrogate half decodes to `U+FFFD`, like
+  Node `qs` 6.17.2; digit runs of any length are parsed with a bound, so they cannot overflow.
 - **Cyclic structured input (Decision D6):** merging dictionaries that contain cycles stops at a (target, source) pair
-  already being merged instead of recursing forever. This follows upstream commit `6b64e77`, which landed after
-  v6.17.1.
+  already being merged instead of recursing forever, matching Node `qs` 6.17.2 (upstream commit `32d0ea54`).
 - **Structured `X[]` list lengths (Decision D10):** with `ThrowOnLimitExceeded = true`, a structured key such as
   `0[]` counts the length of the list (or the UTF-16 length of the string) at that index of a list value; dictionary
   `length` keys and JavaScript `Array.prototype` members are not treated as lengths.
@@ -1047,9 +1074,21 @@ These .NET-specific differences also predate v6.17.1 and are unchanged:
   "two" }` decodes to `{ "a": ["one", "two"] }`. Other `IDictionary` types are taken as structured input, keys
   unchanged, like a JavaScript object passed to Node `qs`.
 
+One behaviour follows a change in Node `qs` `main` (`0ca5fa89`) that is not in `6.17.2`: plain and `[]` values under
+one key keep their input order, so `a=1&a[]=2&a=3` is `1, 2, 3` where `6.17.2` returns `1, 3, 2`.
+
 A list a custom decoder returns for several keys is compacted once for all of them: when a sparse index is merged
-into it, every key sees the compacted list, where Node `qs` compacts only the first place it reaches and leaves the
-hole in the others.
+into it, every key sees the compacted list, where Node `qs` `6.17.2` compacted only the first place it reached and
+left the hole in the others.
+
+- **Custom decoder container ownership & custom `IEnumerable<T>` handling:** `Qs.Decode` copies caller-supplied
+  dictionaries, lists, `ISet<object?>` sets, and non-trusted sequences returned by custom decoders through a single
+  `InputCopier` before merging or compaction so caller containers are never mutated and shared references/cycles stay
+  intact. Trusted BCL primitive collections and standard-library iterators (such as `HashSet<int>`, `SortedSet<int>`,
+  `Queue<int>`, `Stack<int>`, `LinkedList<int>`, and `Enumerable.Range`) are passed through as-is; user-defined types
+  implementing primitive `IEnumerable<T>` (including dual-interface dictionaries/sets or custom enumerables) are
+  copied eagerly—dictionaries to `Dictionary<string, object?>`, `ISet<object?>` sets to `HashSet<object?>`, and other
+  custom enumerables to `List<object?>` via non-generic `IEnumerable`.
 
 ---
 

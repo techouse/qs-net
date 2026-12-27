@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using FluentAssertions;
 using QsNet.Internal;
 using Xunit;
@@ -229,5 +230,56 @@ public class InputCopierTests
         second.Should().HaveCount(2);
         second.Contains(first).Should().BeTrue();
         first[0].Should().BeOfType<HashSet<object?>>().Which.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void ShouldCopyDualDictionarySetAndAmbiguousPrimitiveEnumerableDecoderResults()
+    {
+        var child = new Hashtable { ["x"] = "keep" };
+        var dualDict = new DualDictionary { ["inner"] = child };
+        var dualSet = new DualObjectSet { child };
+        var innerMap = new Dictionary<string, object?> { ["k"] = "v" };
+        var ambiguous = new AmbiguousPrimitiveSequence(innerMap);
+        var bclRange = Enumerable.Range(1, 3);
+
+        var copier = new InputCopier(decoderResults: true);
+
+        var copiedDict = copier.Copy(dualDict).Should().BeOfType<Dictionary<object, object?>>().Subject;
+        ReferenceEquals(copiedDict, dualDict).Should().BeFalse();
+        copiedDict["inner"].Should().BeOfType<Dictionary<object, object?>>().And.NotBeSameAs(child);
+
+        var copiedSet = copier.Copy(dualSet).Should().BeOfType<HashSet<object?>>().Subject;
+        ReferenceEquals(copiedSet, dualSet).Should().BeFalse();
+        copiedSet.Should().ContainSingle().Which.Should().BeSameAs(copiedDict["inner"]);
+
+        var copiedAmbiguous = copier.Copy(ambiguous).Should().BeOfType<List<object?>>().Subject;
+        copiedAmbiguous.Should().ContainSingle().Which.Should().BeOfType<Dictionary<object, object?>>().And.NotBeSameAs(innerMap);
+
+        copier.Copy(bclRange).Should().BeSameAs(bclRange);
+    }
+
+    private sealed class DualDictionary : Dictionary<string, object?>, IEnumerable<int>
+    {
+        IEnumerator<int> IEnumerable<int>.GetEnumerator() =>
+            Keys.Select(k => k.Length).GetEnumerator();
+    }
+
+    private sealed class DualObjectSet : HashSet<object?>, IEnumerable<int>
+    {
+        IEnumerator<int> IEnumerable<int>.GetEnumerator() =>
+            Enumerable.Range(0, Count).GetEnumerator();
+    }
+
+    private sealed class AmbiguousPrimitiveSequence(Dictionary<string, object?> hidden) : IEnumerable<int>
+    {
+        public IEnumerator<int> GetEnumerator()
+        {
+            yield return 1;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator()
+        {
+            yield return hidden;
+        }
     }
 }

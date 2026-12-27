@@ -26,22 +26,23 @@ public static class Qs
     /// <param name="input">The query string, dictionary, or key-value sequence to decode</param>
     /// <param name="options">Optional decoder settings</param>
     /// <returns>The decoded Dictionary&lt;string, object?&gt;.</returns>
-    /// <remarks>
-    ///     When the input holds one container in several places, such as a list a custom decoder returns for several
-    ///     values, the entries decode reads, copies and scans are counted, and decoding stops past 100,000 or, for a
-    ///     large input, ten times its size. The size is the length of the top-level keys plus the entries of each
-    ///     container the caller or the decoder gave, counted once, plus each value of a query string, or the items that
-    ///     comma values of object or pair input split into. A container counts with the entries it has when it is first
-    ///     measured, a sequence that is no collection once a merge reads it, and until a query string is parsed each key
-    ///     is taken to be no longer than it is there and later values are not counted, so a custom decoder that returns
-    ///     another large container late, adds to one it has returned, or returns longer keys, can be stopped below ten
-    ///     times the size.
-    /// </remarks>
     /// <exception cref="ArgumentException">If the input is not a string, dictionary, or key-value sequence</exception>
     /// <exception cref="InvalidOperationException">
-    ///     If limits are exceeded and ThrowOnLimitExceeded is true, or, whatever that option says, if merging a
-    ///     container held in several places visits too many entries.
+    ///     If limits are exceeded and ThrowOnLimitExceeded is true, or, whatever ThrowOnLimitExceeded says, if the
+    ///     input holds one container in several places and merging visits too many entries.
     /// </exception>
+    /// <remarks>
+    ///     A custom decoder can return one list, map or set for several values, and object input can hold one in
+    ///     several places. For such input, decode counts the entries it reads, copies or scans while it combines
+    ///     repeated keys and merges values, and those that the own comparer of a set may read, and stops past 100,000,
+    ///     or ten times the size of the input if that is more.
+    ///     The size is the length of the top-level keys, plus the entries of each container the caller or the decoder
+    ///     gave, counted once, plus each value of a query string, or the items that comma values of object or pair
+    ///     input split into. A container counts with the entries it has when it is first measured, a sequence that is
+    ///     no collection once a merge reads it, and until a query string is parsed each key is taken to be no longer than
+    ///     it is there and later values are not counted, so a custom decoder that returns another large container late,
+    ///     adds to one it has returned, or returns longer keys, can be stopped below ten times the size.
+    /// </remarks>
     public static Dictionary<string, object?> Decode(object? input, DecodeOptions? options = null)
     {
         var opts = options ?? new DecodeOptions();
@@ -62,7 +63,6 @@ public static class Qs
 
         // Only a custom decoder or object input can put one container in several places.
         var budget = input is string && !opts.HasCustomDecoder ? null : new MergeBudget();
-
         // parse the raw pairs (string-keyed)
         var tempObj = input switch
         {
@@ -101,9 +101,7 @@ public static class Qs
         // Structured input, or containers from a custom decoder, can hold cycles; skip a merge pair that is
         // already in progress (Decision D6).
         var activePairs = decodeFromString && !opts.HasCustomDecoder ? null : new HashSet<ContainerPair>();
-        // Without a container in several places the merges are linear in the input, so there is nothing to count.
-        var counted = budget is { MayCount: true } ? budget : null;
-
+        Dictionary<List<object?>, SparseList>? promotedLists = null;
         foreach (var kv in InJavaScriptKeyOrder(tempObj))
         {
             var key = kv.Key;
@@ -116,53 +114,26 @@ public static class Qs
             )
             {
                 obj[key] = obj.TryGetValue(key, out var existing)
-                    ? Utils.Merge(existing, value, opts, activePairs, counted)
+                    ? Utils.Merge(existing, value, opts, activePairs, ref promotedLists, budget)
                     : value;
 
                 continue;
             }
 
-            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, counted);
+            // Index keys give sparse lists, which cost what they hold until Compact makes ordinary lists of them.
+            var parsed = Decoder.ParseKeys(key, value, opts, decodeFromString, true, promotedLists, budget);
 
             if (parsed is null)
                 continue;
 
-            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, counted));
+            obj = NormalizeObjectMap(Utils.Merge(obj, parsed, opts, activePairs, ref promotedLists, budget));
         }
 
         // compact (still object-keyed), then convert the whole tree to string-keyed
         return Utils.ToStringKeyDeepNonRecursive(
-            Utils.Compact(obj, opts.AllowSparseLists),
+            Utils.Compact(obj, opts.AllowSparseLists, promotedLists),
             budget
         );
-    }
-
-    // The containers of the input have been measured; here are its keys and split values. What was copied while the
-    // input was read is checked against the limit that gives.
-    private static void CompleteInputSize(
-        MergeBudget budget,
-        Dictionary<string, object?> tempObj,
-        DecodeOptions options,
-        bool decodeFromString
-    )
-    {
-        var keyLength = 0L;
-        foreach (var key in tempObj.Keys)
-            keyLength += key.Length;
-        budget.KeysRead(keyLength);
-
-        // A string value of object or pair input is split at its commas into items, which are part of its size. The
-        // value of an empty key is dropped instead.
-        budget.CommaItems = 0;
-        if (!decodeFromString && options.Comma && budget.MayCount)
-        {
-            var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
-            foreach (var kv in tempObj)
-                if (kv.Key.Length > 0)
-                    budget.CommaItems += ItemsOf(kv.Value, known);
-        }
-
-        budget.Check();
     }
 
     /// <summary>
@@ -285,6 +256,60 @@ public static class Qs
         return cleanRoot.Length == 0 ? "0" : cleanRoot;
     }
 
+    // The size of the input is now known: its containers have been measured, and here its keys and split values. What
+    // was copied while it was read is checked against the limit that gives.
+    private static void CompleteInputSize(
+        MergeBudget budget,
+        Dictionary<string, object?> tempObj,
+        DecodeOptions options,
+        bool decodeFromString
+    )
+    {
+        var keyLength = 0L;
+        foreach (var key in tempObj.Keys)
+            keyLength += key.Length;
+        budget.KeyLength = keyLength;
+
+        // A string value of object or pair input is split at its commas into items, which are part of its size. The
+        // value of an empty key is dropped instead.
+        budget.CommaItems = 0;
+        if (!decodeFromString && options.Comma && budget.Shared)
+        {
+            var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
+            foreach (var kv in tempObj)
+                if (kv.Key.Length > 0)
+                    budget.CommaItems += ItemsOf(kv.Value, known);
+        }
+
+        budget.Check();
+    }
+
+    private static long ItemsOfAll(List<(string RawKey, string DecodedKey, object? Value)> pairs)
+    {
+        var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
+        var all = 0L;
+        foreach (var (_, _, value) in pairs)
+            all += ItemsOf(value, known);
+        return all;
+    }
+
+    // How many items a string value of object or pair input is split into at its commas, or 0 if it has none. A string
+    // that several keys share counts for each of them, but is read once: `known` holds what was read.
+    private static long ItemsOf(object? value, Dictionary<string, long> known)
+    {
+        if (value is not string text)
+            return 0;
+        if (known.TryGetValue(text, out var items))
+            return items;
+
+        for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
+            items++;
+        if (items > 0)
+            items++;
+        known[text] = items;
+        return items;
+    }
+
     /// <summary>
     ///     Converts enumerable key/value input into a temporary decoded map while applying duplicate-key
     ///     handling on decoded key tokens.
@@ -317,28 +342,26 @@ public static class Qs
         // Decoded key token -> representative raw key stored in `result`.
         // We only bucket duplicates; ParseKeys should still receive raw keys so merge semantics stay intact.
         var decodedKeyBuckets = new Dictionary<string, string>();
-        // Every pair is part of the size of the input. Until the keys are known, the merge limit allows for all of
-        // them.
         budget.Entries += pairs.Count;
-        foreach (var (rawKey, _, _) in pairs)
-            budget.KeyLength += rawKey.Length;
-        // One copier for every pair, so values shared between pairs stay shared in the copy. Each value is copied when
-        // its turn comes, so that a pair past the list limit stops the reading there. Only if the merge limit is about
-        // to stop it are the others copied first, to know how large the input is.
+        // One copier for every pair, so values shared between pairs stay shared in the copy. All are copied before
+        // any are combined, so the combining knows what the input holds and how large it is.
         var copier = new InputCopier(budget: budget);
-        var copied = 0;
-        budget.ReadRest = () =>
-        {
-            CopyPairs(pairs.Count);
-            // Which strings are split is not known yet, so all are read, and only if the limit is still too low.
-            if (options.Comma)
-                budget.ReadRest = () => budget.CommaItems = ItemsOfAll(pairs);
-        };
-
         for (var i = 0; i < pairs.Count; i++)
         {
-            CopyPairs(i + 1);
-            var (rawKey, decodedKey, value) = pairs[i];
+            var (rawKey, decodedKey, rawValue) = pairs[i];
+            pairs[i] = (rawKey, decodedKey, copier.Copy(rawValue));
+            // Until the keys are known, the merge limit allows for all of them, as for a query.
+            budget.KeyLength += rawKey.Length;
+        }
+
+        // Until the values that combining leaves are known, the merge limit allows for the items of all of them.
+        if (options.Comma)
+            budget.MayCommaItems = () => ItemsOfAll(pairs);
+
+        // Containers a repeated key's combine created, so the next repeat appends instead of copying.
+        Dictionary<string, object>? ownedContainers = null;
+        foreach (var (rawKey, decodedKey, value) in pairs)
+        {
             if (!decodedKeyBuckets.TryGetValue(decodedKey, out var bucketKey))
             {
                 decodedKeyBuckets[decodedKey] = rawKey;
@@ -353,10 +376,12 @@ public static class Qs
                 case Duplicates.Combine:
                 case Duplicates.First when isBracketArrayKey:
                 case Duplicates.Last when isBracketArrayKey:
-                    result[bucketKey] = budget.CombineRepeated(existing, value, options);
+                    result[bucketKey] =
+                        Decoder.CombineDuplicate(bucketKey, existing, value, options, ref ownedContainers, budget);
                     break;
                 case Duplicates.Last:
                     result[bucketKey] = value;
+                    ownedContainers?.Remove(bucketKey);
                     break;
                 case Duplicates.First:
                 default:
@@ -364,40 +389,8 @@ public static class Qs
             }
         }
 
-        budget.ReadRest = null;
+        budget.MayCommaItems = null;
         return result;
-
-        void CopyPairs(int count)
-        {
-            for (; copied < count; copied++)
-                pairs[copied] = pairs[copied] with { Value = copier.Copy(pairs[copied].Value) };
-        }
-    }
-
-    private static long ItemsOfAll(List<(string RawKey, string DecodedKey, object? Value)> pairs)
-    {
-        var known = new Dictionary<string, long>(Internal.ReferenceEqualityComparer.Instance);
-        var all = 0L;
-        foreach (var (_, _, value) in pairs)
-            all += ItemsOf(value, known);
-        return all;
-    }
-
-    // How many items a string value of object or pair input is split into at its commas, or 0 if it has none. A string
-    // that several keys share counts for each of them, but is read once: `known` holds what was read.
-    private static long ItemsOf(object? value, Dictionary<string, long> known)
-    {
-        if (value is not string text)
-            return 0;
-        if (known.TryGetValue(text, out var items))
-            return items;
-
-        for (var at = text.IndexOf(','); at >= 0; at = text.IndexOf(',', at + 1))
-            items++;
-        if (items > 0)
-            items++;
-        known[text] = items;
-        return items;
     }
 
     /// <summary>
@@ -421,6 +414,8 @@ public static class Qs
             Dictionary<string, object?> dict => dict,
             IDictionary<string, object?> genericDict => new Dictionary<string, object?>(genericDict),
             IDictionary map => Utils.ConvertDictionaryToStringKeyed(map),
+            _ when GenericDictionary.Of(data) is { } generic =>
+                Utils.ConvertDictionaryToStringKeyed(generic.Copy(data)),
             IEnumerable en and not string => CreateIndexDictionary(en),
             _ => []
         };
@@ -440,6 +435,8 @@ public static class Qs
                     {
                         IDictionary<string, object?> genericFiltered => new Dictionary<string, object?>(genericFiltered),
                         IDictionary m => Utils.ConvertDictionaryToStringKeyed(m),
+                        _ when GenericDictionary.Of(filtered) is { } generic =>
+                            Utils.ConvertDictionaryToStringKeyed(generic.Copy(filtered!)),
                         _ => obj
                     };
                 }
@@ -494,6 +491,7 @@ public static class Qs
         }
 
         var wroteBodyPart = false;
+        var hasBody = false;
 
         for (var i = 0; i < objKeys.Count; i++)
         {
@@ -542,19 +540,22 @@ public static class Qs
                         if (p is not null)
                             AppendBodyPart(p.ToString() ?? string.Empty);
                     break;
-                case string { Length: > 0 } s:
+                case string s:
                     AppendBodyPart(s);
                     break;
             }
         }
 
-        return sb.ToString();
+        // Like qs, a charset sentinel (or `?`) is only output when the joined pairs are not empty.
+        return hasBody ? sb.ToString() : string.Empty;
 
         void AppendBodyPart(string part)
         {
             if (wroteBodyPart || wroteSentinel)
                 sb.Append(opts.Delimiter);
 
+            // Empty pairs (a strict-null empty key) are joined like any other; a lone one leaves no body.
+            hasBody |= part.Length > 0 || wroteBodyPart && opts.Delimiter.Length > 0;
             sb.Append(part);
             wroteBodyPart = true;
         }

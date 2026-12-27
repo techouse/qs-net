@@ -84,14 +84,20 @@ Qs.Encode(data, options.CopyWith(listFormat: ListFormat.Comma));
 // => "a=b,c"
 ```
 
-**Note:** When `ListFormat.Comma` is used, you can set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
+**Note:** With `ListFormat.Comma`, each element is encoded on its own and joined with a literal `,`, so with encoding on `["c,d", "e"]` is `a=c%2Cd,e` (older QsNet versions wrote `%2C` between items); with `Encode = false`, as in the examples above, it is `a=c,d,e`. You can also set `EncodeOptions.CommaRoundTrip` to `true` or `false` so single-item lists append `[]` and round-trip through decoding. Set `EncodeOptions.CommaCompactNulls` to `true` with the comma format to drop `null` entries instead of keeping empty slots (for example, `["one", null, "two"]` becomes `one,two`).
+
+A comma list is one value, so a container inside it gets no keys of its own. A nested list, set or lazy sequence is
+joined into one item, and with encoding on its commas are written as `%2C`. A dictionary of any kind inside a comma
+list is written as `[object Object]`, as in Node `qs`. A set or lazy sequence that is the value of a key is
+written as a list. A custom encoder is given a nested list or array without `DateTime`, `DateTimeOffset`, `DateOnly` or
+`TimeOnly` values, lazy sequences or cycles as it is, and may be given a `List<object?>` copy otherwise.
 
 ### Compatibility notes
 
 - Deep/nested object encoding is iterative (stack-safe), so very deep graphs do not recurse the call stack.
 - With `EncodeOptions.Encode = false`, `byte[]` values are converted to strings using the selected charset (`UTF-8`/`Latin1`) instead of using runtime type names.
 - `FunctionFilter` output still flows through `DateSerializer` and comma-list temporal normalization.
-- Behavior matches Node `qs` v6.17.1: a lone UTF-16 surrogate is written as `%EF%BF%BD`, Latin-1 output encodes `+` as
+- Behavior matches Node `qs` v6.17.2: a lone UTF-16 surrogate is written as `%EF%BF%BD`, Latin-1 output encodes `+` as
   `%2B`, `EncodeDotInKeys` encodes the dots of each key once, and `AllowEmptyLists` encodes the key of an empty list
   unless `EncodeValuesOnly` is set.
 - A few legacy JavaScript `qs` edge-case limitations are intentionally not mirrored when they conflict with safety or deterministic behavior.
@@ -201,7 +207,8 @@ Qs.Encode(
 
 ### Dates
 
-By default, `DateTime` is serialized using `ToString()` in ISO 8601 format.
+By default, a `DateTime`, a `DateTimeOffset` and a `TimeOnly` are written in ISO 8601 format (`ToString("O")`), and a
+`DateOnly` as `yyyy-MM-dd`, whatever the culture.
 
 ```csharp
 var date = new DateTime(1970, 1, 1, 0, 0, 0, 7, DateTimeKind.Utc);
@@ -222,6 +229,12 @@ Qs.Encode(
 );
 // => "a=7"
 ```
+
+`DateSerializer` is called for `DateTime` values only, and a `null` result falls back to the `"O"` format.
+`DateTimeOffset`, `DateOnly` and `TimeOnly` values are not passed to it.
+
+Neither `DateSerializer` nor a custom `Encoder` should change the value being encoded. QsNet does not guard against
+it: depending on the list format, a change can be ignored, reach the output or throw `InvalidOperationException`.
 
 ### Sorting & filtering
 

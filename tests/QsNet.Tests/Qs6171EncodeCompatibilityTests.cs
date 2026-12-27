@@ -10,8 +10,10 @@ using Xunit;
 namespace QsNet.Tests;
 
 /// <summary>
-///     Encoding behaviors introduced by Node qs 6.16.1 through 6.17.1. Expected values come from the qs 6.17.1 reference
-///     implementation, except where a test names a documented cross-port decision (D4, D6, D9, D10).
+///     Encoding behaviors introduced by Node qs 6.16.1 through 6.17.1. Expected values come from the qs 6.17.1
+///     reference implementation, except for the comma format, which follows qs 6.17.2 (each element is encoded on its
+///     own), and where a test names a documented cross-port decision (D4, D6, D9, D10). Node qs has no counterpart to
+///     <c>Format.Whatwg</c>.
 /// </summary>
 public class Qs6171EncodeCompatibilityTests
 {
@@ -82,7 +84,7 @@ public class Qs6171EncodeCompatibilityTests
         var comma = new EncodeOptions { ListFormat = ListFormat.Comma };
 
         Qs.Encode(new Dictionary<string, object?> { ["a"] = new List<object?> { true, false } }, comma)
-            .Should().Be("a=true%2Cfalse");
+            .Should().Be("a=true,false");
         Qs.Encode(
                 new Dictionary<string, object?>
                 {
@@ -94,11 +96,11 @@ public class Qs6171EncodeCompatibilityTests
                 },
                 comma
             )
-            .Should().Be("a=%5Bobject%20Object%5D%2Cb%2Cc");
+            .Should().Be("a=%5Bobject%20Object%5D,b%2Cc");
     }
 
     [Theory]
-    [InlineData(false, "a=hello%2Cworld")]
+    [InlineData(false, "a=hello,world")]
     [InlineData(true, "a=hello,world")]
     public void ShouldJoinByteArraysInACommaListAsText(bool encodeValuesOnly, string expected)
     {
@@ -205,7 +207,7 @@ public class Qs6171EncodeCompatibilityTests
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, EncodeValuesOnly = true })
             .Should().Be("a=%5Bobject%20Object%5D,b%2Cc");
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma })
-            .Should().Be("a=%5Bobject%20Object%5D%2Cb%2Cc");
+            .Should().Be("a=%5Bobject%20Object%5D,b%2Cc");
     }
 
     [Fact]

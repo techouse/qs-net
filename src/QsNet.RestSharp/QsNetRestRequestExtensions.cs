@@ -3,9 +3,9 @@ using System;
 using System.Collections.Generic;
 #endif
 using System.Collections;
-using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using QsNet.Internal;
 using QsNet.Models;
 using RestSharp;
 
@@ -54,6 +54,22 @@ public static class QsNetRestRequestExtensions
 
     private static void AddQueryPairs(RestRequest request, string query)
     {
+        var scan = 0;
+        while (scan <= query.Length)
+        {
+            var next = query.IndexOf('&', scan);
+            var length = next < 0 ? query.Length - scan : next - scan;
+            if (length > 0 && query[scan] == '=')
+                throw new NotSupportedException(
+                    "AddQsQueryParameters cannot represent empty-name query pairs because RestSharp query parameters require non-empty names."
+                );
+
+            if (next < 0)
+                break;
+
+            scan = next + 1;
+        }
+
         var start = 0;
         while (start <= query.Length)
         {
@@ -97,6 +113,7 @@ public static class QsNetRestRequestExtensions
             {
                 IDictionary<string, object?> stringDictionary => ConvertStringDictionary(stringDictionary, activePath),
                 IDictionary dictionary => ConvertDictionary(dictionary, activePath),
+                _ when GenericDictionary.Of(value) is { } generic => ConvertDictionary(generic.Copy(value), activePath),
                 IEnumerable<KeyValuePair<string, object?>> pairs => ConvertPairs(pairs, activePath),
                 IEnumerable enumerable and not string and not byte[] => ConvertEnumerable(enumerable, activePath),
                 _ => ConvertObject(value, activePath)
@@ -115,7 +132,8 @@ public static class QsNetRestRequestExtensions
     {
         var result = new Dictionary<string, object?>(dictionary.Count);
         foreach (var pair in dictionary)
-            result[pair.Key] = NormalizeValue(pair.Value, activePath);
+            if (pair.Key is not null)
+                result[pair.Key] = NormalizeValue(pair.Value, activePath);
 
         return result;
     }
@@ -132,20 +150,18 @@ public static class QsNetRestRequestExtensions
         return result;
     }
 
-    private static Dictionary<string, object?> ConvertDictionary(
+    private static IDictionary ConvertDictionary(
         IDictionary dictionary,
         HashSet<object> activePath
     )
     {
-        var result = new Dictionary<string, object?>(dictionary.Count);
-        foreach (DictionaryEntry entry in dictionary)
-        {
-            var key = Convert.ToString(entry.Key, CultureInfo.InvariantCulture);
-            if (key is null)
-                continue;
+        if (dictionary is IDictionary<string, object?> stringDictionary)
+            return ConvertStringDictionary(stringDictionary, activePath);
 
-            result[key] = NormalizeValue(entry.Value, activePath);
-        }
+        var result = new PreservedKeyDictionary(dictionary.Count);
+        foreach (DictionaryEntry entry in dictionary)
+            if (entry.Key is not null)
+                result[entry.Key] = NormalizeValue(entry.Value, activePath);
 
         return result;
     }
@@ -178,6 +194,16 @@ public static class QsNetRestRequestExtensions
         return result;
     }
 
+    // The leaf of a JsonObject writes its own text. By name, as netstandard2.0 does not have the type.
+    private static bool IsJsonValue(Type type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+            if (current.FullName == "System.Text.Json.Nodes.JsonValue")
+                return true;
+
+        return false;
+    }
+
     private static bool IsScalar(object value)
     {
         if (value is string or byte[] or Uri)
@@ -190,7 +216,10 @@ public static class QsNetRestRequestExtensions
                || type == typeof(decimal)
                || type == typeof(DateTime)
                || type == typeof(DateTimeOffset)
-               || type == typeof(Guid);
+               || type == typeof(Guid)
+               // By name, as netstandard2.0 has neither type.
+               || type.FullName is "System.DateOnly" or "System.TimeOnly"
+               || IsJsonValue(type);
     }
 
     private static void ThrowIfNull(object? argument, string paramName)

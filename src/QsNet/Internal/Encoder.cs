@@ -4,6 +4,10 @@ using System.Collections.Generic;
 #endif
 using System.Collections;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
+#if NET6_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using System.Text;
 using QsNet.Enums;
 using QsNet.Models;
@@ -174,27 +178,50 @@ internal static class Encoder
 
                         if (obj is DateTime dt)
                             obj = frame.SerializeDate is null ? dt.ToString("o") : frame.SerializeDate(dt);
+                        else if (ToIsoText(obj) is { } iso)
+                            obj = iso;
                         else if (
                             ReferenceEquals(frame.Generator, CommaGenerator)
                             && IsSequence(obj)
+                            && !HoldsOnlyText(obj!)
                             && obj is IEnumerable seq
                         )
                         {
-                            var normalized = new List<object?>();
-                            foreach (var raw in seq)
-                                normalized.Add(
-                                    raw switch
-                                    {
-                                        DateTimeOffset inst => inst.ToString("o"),
-                                        DateTime ldt => frame.SerializeDate?.Invoke(ldt) ?? ldt.ToString("o"),
-                                        _ => raw
-                                    }
-                                );
+                            // The comma format joins a nested list into the same value, so the dates in it are
+                            // serialized too. The list being walked is not an ancestor of its own elements yet.
+                            // The list is only replaced when an element changed, or when it can be read only once.
+                            // Check trust before touching Count so untrusted ICollection implementations do not
+                            // observe an extra Count call or altered exception order.
+                            var outerTrusted = IsTrustedCleanSequence(seq, seq.GetType());
+                            var normalized = outerTrusted
+                                ? new List<object?>(((ICollection)seq).Count)
+                                : new List<object?>();
+                            var changed = !outerTrusted && !CanEnumerateAgain(seq);
+                            var sharedPrep = outerTrusted ? new CommaDatePrepState() : null;
+                            // Exact-type metadata is safe to share even when the sequence itself is not trusted.
+                            InertTypeCache? inertTypes = null;
+                            try
+                            {
+                                foreach (var raw in seq)
+                                {
+                                    var serialized = SerializeJoinedDates(raw, frame.SerializeDate, sharedPrep,
+                                        ref inertTypes);
+                                    changed |= !ReferenceEquals(serialized, raw);
+                                    normalized.Add(serialized);
+                                }
+                            }
+                            finally
+                            {
+                                sharedPrep?.Invalidate();
+                            }
 
-                            obj = normalized;
+                            if (changed)
+                                obj = normalized;
                         }
 
-                        if (obj is IDictionary || IsSequence(obj))
+                        var isMap = obj is IDictionary;
+                        var isSequence = false;
+                        if (isMap || obj is IEnumerable and not string and not byte[])
                         {
                             // Active-path tracking keeps cycle checks O(1) regardless of nesting depth.
                             if (!frame.SideChannel.Enter(obj!))
@@ -202,6 +229,16 @@ internal static class Encoder
 
                             frame.IsCycleTracked = true;
                             frame.CycleKey = obj;
+
+                            // A dictionary with only generic interfaces is written as an ordinary copy of itself.
+                            // Cycles are tracked by the value the copy was made from.
+                            if (!isMap)
+                            {
+                                if (GenericDictionary.Of(obj) is { } generic)
+                                    obj = generic.Copy(obj!);
+                                else
+                                    isSequence = true;
+                            }
                         }
 
                         if (!frame.Undefined && obj is null)
@@ -237,7 +274,13 @@ internal static class Encoder
                             var keyPart = frame.EncodeValuesOnly
                                 ? GetPathText()
                                 : frame.Encoder(GetPathText(), frame.Charset, frame.Format);
-                            var valuePart = frame.Encoder(obj, frame.Charset, frame.Format);
+                            // The elements of a comma list are encoded already; only its key is left to encode.
+                            // Like qs `encodeKeysOnly`, only the unchanged joined text skips the encoder.
+                            var valuePart = frame.EncodedJoin is { } join && obj is string text
+                                                                          && string.Equals(text, join,
+                                                                              StringComparison.Ordinal)
+                                ? join
+                                : frame.Encoder(obj, frame.Charset, frame.Format);
                             FinishFrame($"{frame.Formatter(keyPart)}={frame.Formatter(valuePart)}");
                             continue;
                         }
@@ -249,7 +292,7 @@ internal static class Encoder
                         }
 
                         frame.Obj = obj;
-                        frame.IsSeq = IsSequence(obj);
+                        frame.IsSeq = isSequence;
                         frame.IsCommaGenerator = ReferenceEquals(frame.Generator, CommaGenerator);
                         frame.SeqList = frame.IsSeq && obj is IEnumerable en
                             ? MaterializeObjectList(en)
@@ -275,8 +318,9 @@ internal static class Encoder
                             commaEffectiveLength = itemsForJoin.Count;
 
                             var strings = new List<string>(itemsForJoin.Count);
-                            // Like qs, the encoder sees each original element, and the join coerces like JavaScript.
-                            if (frame is { EncodeValuesOnly: true, Encoder: not null })
+                            // Like qs, each element is encoded on its own, so a comma inside an element is written as
+                            // %2C while the separator stays a literal comma. The encoder sees the original element.
+                            if (frame.Encoder is not null)
                                 foreach (var el in itemsForJoin)
                                     strings.Add(
                                         el is null
@@ -288,19 +332,16 @@ internal static class Encoder
                                     strings.Add(
                                         el is byte[] bytes
                                             ? BytesToString(bytes, frame.Charset)
-                                            : Utils.ToJsString(el)
+                                            : Utils.ToJsString(el, frame.Charset)
                                     );
 
                             if (strings.Count != 0)
                             {
-                                var joined = string.Join(",", strings);
-                                objKeys =
-                                [
-                                    new Dictionary<string, object?>
-                                {
-                                    { "value", string.IsNullOrEmpty(joined) ? null : joined }
-                                }
-                                ];
+                                // A lone null is null; a list of only "" is the empty string, not null.
+                                object? joined = itemsForJoin.Count == 1 && itemsForJoin[0] is null
+                                    ? null
+                                    : string.Join(",", strings);
+                                objKeys = [new Dictionary<string, object?> { { "value", joined } }];
                             }
                             else
                                 objKeys = [new Dictionary<string, object?> { { "value", Undefined.Create() } }];
@@ -374,12 +415,21 @@ internal static class Encoder
                         }
 
                         var key = objKeys[frame.Index++];
+
+                        // A null filter entry names no key, below the top level too.
+                        if (key is null or Undefined)
+                            continue;
+
                         object? value = null;
                         var valueUndefined = true;
 
-                        if (key is IDictionary kmap && kmap.Contains("value") && kmap["value"] is not Undefined)
+                        // Names and list indices are never a dictionary; only a filter gives another kind of key.
+                        var wrapper = key as IDictionary;
+                        if (wrapper is null && key is not (string or int))
+                            wrapper = GenericDictionary.Of(key)?.Copy(key);
+                        if (wrapper is not null && wrapper.Contains("value") && wrapper["value"] is not Undefined)
                         {
-                            value = kmap["value"];
+                            value = wrapper["value"];
                             valueUndefined = false;
                         }
                         else
@@ -387,7 +437,7 @@ internal static class Encoder
                             switch (frame.Obj)
                             {
                                 case IDictionary<object, object?> dObj
-                                    when key is not null && dObj.TryGetValue(key, out var got):
+                                    when dObj.TryGetValue(key, out var got):
                                     value = got;
                                     valueUndefined = false;
                                     break;
@@ -405,7 +455,7 @@ internal static class Encoder
                                         break;
                                     }
                                 case IDictionary map:
-                                    if (key is not null && map.Contains(key))
+                                    if (map.Contains(key))
                                     {
                                         value = map[key];
                                         valueUndefined = false;
@@ -472,10 +522,13 @@ internal static class Encoder
                         else
                             keyPath = frame.AdjustedPath!.Append(GetBracketSegment(encodedKey));
 
-                        // Comma lists already joined their encoded values; maps below a comma list still encode.
+                        // Comma lists already joined their encoded elements; maps below a comma list still encode.
                         var childEncoder = frame is { IsCommaGenerator: true, EncodeValuesOnly: true, IsSeq: true }
                             ? null
                             : frame.Encoder;
+                        var encodedJoin = frame is { IsCommaGenerator: true, IsSeq: true } && key is IDictionary
+                            ? value as string
+                            : null;
 
                         frame.Phase = EncodePhase.AwaitChild;
                         stack.Push(
@@ -504,6 +557,7 @@ internal static class Encoder
                                 frame.MaxDepth,
                                 frame.CurrentDepth + 1
                             )
+                            { EncodedJoin = encodedJoin }
                         );
                         break;
                     }
@@ -656,6 +710,7 @@ internal static class Encoder
                         return true;
                 }
 
+                current = ToIsoText(current) ?? current;
                 if (!Utils.IsNonNullishPrimitive(current) && current is not byte[]) return false;
                 var value = current switch
                 {
@@ -674,6 +729,471 @@ internal static class Encoder
         {
             for (var i = entered.Count - 1; i >= 0; i--)
                 sideChannel.Exit(entered[i]);
+        }
+    }
+
+    // Work counts one for each list walked and one for each other item in it, and adds up into the parent. A list
+    // that is being remembered passes on only one, and a reused list counts as this much.
+    // A list below the threshold is cheaper to walk again than to hash and remember, and as the threshold is a
+    // constant, walking such lists again keeps shared input linear.
+    private const int MinCacheSubtreeWork = 16;
+
+    /// <summary>
+    ///     Serializes the dates in a value that a comma list joins, walking nested lists without changing the
+    ///     input, like qs <c>serializeJoinedDates</c>. A list that is already being joined renders as empty.
+    /// </summary>
+    /// <remarks>
+    ///     A list in which nothing changes is returned as it is, so a custom encoder still sees the caller's
+    ///     instance. The walk uses an explicit stack, so deep nesting cannot overflow the call stack.
+    ///     Trusted concrete BCL lists/arrays that complete acyclic, unchanged, and without user-code execution
+    ///     are memoised by reference identity for the lifetime of this preparation pass only (above a small
+    ///     subtree work threshold that amortises hash-set overhead); any user callback or untrusted sequence
+    ///     invalidates the cache immediately.
+    /// </remarks>
+    internal static object? SerializeJoinedDates(
+        object? value,
+        DateSerializer? serializeDate,
+        CommaDatePrepState? prepState,
+        ref InertTypeCache? inertTypes
+    )
+    {
+        if (value is null || IsKnownInertCommaScalar(value, inertTypes))
+            return value;
+
+        if (IsDateOrTime(value))
+        {
+            if (value is DateTime && serializeDate is not null)
+                prepState?.Invalidate();
+            return SerializeDateValue(value, serializeDate);
+        }
+
+        // Classify exact trusted concrete BCL sequences via GetType() BEFORE any interface check
+        // (`is IEnumerable`), so IDynamicInterfaceCastable implementations cannot execute caller code
+        // while cached entries remain live.
+        var rootType = value.GetType();
+        var rootTrusted = IsTrustedCleanSequence(value, rootType);
+        if (rootTrusted && IsPrimitiveTrustedSequence(value))
+            return value;
+
+        if (!rootTrusted)
+        {
+            if (IsOtherNonExecutableScalar(rootType))
+            {
+                (inertTypes ??= new InertTypeCache()).Add(rootType);
+                return value;
+            }
+
+            prepState?.Invalidate();
+            if (!MayHoldDates(value))
+                return SerializeDateValue(value, serializeDate);
+        }
+
+        var ownsState = prepState is null;
+        var state = prepState ?? new CommaDatePrepState();
+        // An untrusted root can mutate its descendants between yields even without a supplied cache.
+        if (!rootTrusted && ownsState)
+            state.Invalidate();
+        if (rootTrusted && state.IsClean(value))
+            return value;
+
+        var ancestors = new HashSet<object>(ReferenceEqualityComparer.Instance) { value };
+        var stack = new Stack<DateWalk>();
+        try
+        {
+            stack.Push(new DateWalk((IEnumerable)value, rootTrusted, rootTrusted && !state.CacheDisabled));
+            while (true)
+            {
+                var walk = stack.Peek();
+                if (walk.Items.MoveNext())
+                {
+                    var item = walk.Items.Current;
+                    if (item is null || IsKnownInertCommaScalar(item, inertTypes))
+                    {
+                        walk.Work++;
+                        walk.AddUnchanged(item);
+                        continue;
+                    }
+
+                    if (IsDateOrTime(item))
+                    {
+                        walk.Work++;
+                        if (item is DateTime && serializeDate is not null && !state.CacheDisabled)
+                        {
+                            MaterializeOpenWalks(stack);
+                            state.Invalidate();
+                        }
+
+                        walk.AddChanged(SerializeDateValue(item, serializeDate));
+                        continue;
+                    }
+
+                    var itemType = item.GetType();
+                    var itemTrusted = IsTrustedCleanSequence(item, itemType);
+                    if (itemTrusted)
+                    {
+                        if (IsPrimitiveTrustedSequence(item))
+                        {
+                            walk.Work++;
+                            walk.AddUnchanged(item);
+                            continue;
+                        }
+
+                        if (!ancestors.Add(item))
+                        {
+                            walk.Work++;
+                            walk.AddChanged(string.Empty);
+                            continue;
+                        }
+
+                        if (state.IsClean(item))
+                        {
+                            ancestors.Remove(item);
+                            walk.Work += MinCacheSubtreeWork;
+                            walk.AddUnchanged(item);
+                            continue;
+                        }
+
+                        stack.Push(new DateWalk((IEnumerable)item, trusted: true, cacheable: !state.CacheDisabled));
+                        continue;
+                    }
+
+                    if (IsOtherNonExecutableScalar(itemType))
+                    {
+                        (inertTypes ??= new InertTypeCache()).Add(itemType);
+                        walk.Work++;
+                        walk.AddUnchanged(item);
+                        continue;
+                    }
+
+                    // Any remaining unknown/untrusted value (including IDynamicInterfaceCastable, COM/MarshalByRef,
+                    // custom IEnumerable<T>, or custom List subclasses) must protect open prefixes, invalidate
+                    // cached siblings, and taint open ancestors BEFORE any interface check runs.
+                    if (!state.CacheDisabled)
+                    {
+                        MaterializeOpenWalks(stack);
+                        state.Invalidate();
+                    }
+
+                    walk.Cacheable = false;
+
+                    if (!MayHoldDates(item))
+                    {
+                        walk.Work++;
+                        var serialized = SerializeDateValue(item, serializeDate);
+                        if (!ReferenceEquals(item, serialized))
+                            walk.AddChanged(serialized);
+                        else
+                            walk.AddUnchanged(item);
+                    }
+                    else if (!ancestors.Add(item))
+                    {
+                        walk.Work++;
+                        walk.AddChanged(string.Empty);
+                    }
+                    else
+                    {
+                        stack.Push(new DateWalk((IEnumerable)item, trusted: false, cacheable: false));
+                    }
+
+                    continue;
+                }
+
+                stack.Pop();
+                (walk.Items as IDisposable)?.Dispose();
+                ancestors.Remove(walk.Source);
+                var result = walk.Changed ? walk.Results! : (object)walk.Source;
+                if (!walk.Changed && walk.Cacheable && !state.CacheDisabled && walk.Work >= MinCacheSubtreeWork)
+                {
+                    state.MarkClean(walk.Source);
+                    walk.Work = 1;
+                }
+
+                if (stack.Count == 0)
+                    return result;
+
+                var parent = stack.Peek();
+                parent.Work += walk.Work;
+                if (walk.Changed || !ReferenceEquals(walk.Source, result))
+                    parent.AddChanged(result);
+                else
+                {
+                    parent.AddUnchanged(result);
+                    if (!walk.Cacheable)
+                        parent.Cacheable = false;
+                }
+            }
+        }
+        finally
+        {
+            // Dispose every remaining enumerator on exception, even if an earlier Dispose throws,
+            // and always release owned cache state in an outer finally.
+            try
+            {
+                Exception? disposeFailure = null;
+                while (stack.Count > 0)
+                {
+                    try
+                    {
+                        (stack.Pop().Items as IDisposable)?.Dispose();
+                    }
+                    catch (Exception ex)
+                    {
+                        disposeFailure ??= ex;
+                    }
+                }
+
+                if (disposeFailure is not null)
+                    ExceptionDispatchInfo.Capture(disposeFailure).Throw();
+            }
+            finally
+            {
+                if (ownsState)
+                    state.Invalidate();
+            }
+        }
+    }
+
+    private static readonly Type? DynamicInterfaceCastableType =
+#if NET6_0_OR_GREATER
+        typeof(IDynamicInterfaceCastable);
+#else
+        Type.GetType("System.Runtime.InteropServices.IDynamicInterfaceCastable");
+#endif
+
+    // Reuse recently proven inert exact runtime types, or identify common scalars without an interface cast.
+    private static bool IsKnownInertCommaScalar(object value, InertTypeCache? inertTypes) =>
+        (inertTypes is not null && inertTypes.Contains(value.GetType())) ||
+        value is string or int or long or double or decimal or bool or char
+            or byte or sbyte or short or ushort or uint or ulong or float or byte[] or Guid
+            or TimeSpan or IntPtr or UIntPtr or Enum;
+
+    // Metadata-only check for remaining non-DateTime/DateTimeOffset values (e.g. exact object, Uri,
+    // custom structs/classes, or plain IDictionary instances) that cannot invoke dynamic interface
+    // dispatch or iterate as a COMMA sequence.
+    private static bool IsOtherNonExecutableScalar(Type type)
+    {
+        if (type == typeof(object))
+            return true;
+
+        if (type.IsCOMObject || typeof(MarshalByRefObject).IsAssignableFrom(type))
+            return false;
+
+        if (DynamicInterfaceCastableType is not null && DynamicInterfaceCastableType.IsAssignableFrom(type))
+            return false;
+
+        return !typeof(IEnumerable).IsAssignableFrom(type) || typeof(IDictionary).IsAssignableFrom(type)
+                                                           || GenericDictionary.Of(type) is not null;
+    }
+
+    // Trusted concrete sequences whose exact element type is already excluded by MayHoldDates.
+    private static bool IsPrimitiveTrustedSequence(object value) =>
+        value is string[] or int[] or long[] or double[] or decimal[] or bool[] or char[]
+            or List<string> or List<int> or List<long> or List<double> or List<decimal> or List<bool>
+            or List<char>;
+
+    // A list of strings holds no date, so there is nothing to walk or copy. Exact types only: enumerating
+    // anything else may run the caller's code.
+    private static bool HoldsOnlyText(object value)
+    {
+        var type = value.GetType();
+        if (type == typeof(string[]) || type == typeof(List<string>))
+            return true;
+        if (type != typeof(List<object?>) && type != typeof(object?[]))
+            return false;
+
+        var list = (IList<object?>)value;
+        for (var i = 0; i < list.Count; i++)
+            if (list[i] is not (null or string))
+                return false;
+        return true;
+    }
+
+    private static void MaterializeOpenWalks(Stack<DateWalk> stack)
+    {
+        foreach (var open in stack)
+            open.MaterializePrefix();
+    }
+
+    private static object? SerializeDateValue(object? value, DateSerializer? serializeDate) =>
+        value is DateTime dt
+            ? serializeDate?.Invoke(dt) ?? dt.ToString("o")
+            : ToIsoText(value) ?? value;
+
+    private static bool IsDateOrTime(object value) =>
+#if NET6_0_OR_GREATER
+        value is DateTime or DateTimeOffset or DateOnly or TimeOnly;
+#else
+        value is DateTime or DateTimeOffset || IsDateOnlyOrTimeOnly(value);
+
+    // The netstandard2.0 build has neither type, but the runtime it is used on may.
+    private static readonly Type? DateOnlyType = Type.GetType("System.DateOnly");
+
+    private static readonly Type? TimeOnlyType = Type.GetType("System.TimeOnly");
+
+    private static bool IsDateOnlyOrTimeOnly(object value)
+    {
+        var type = value.GetType();
+        return type == DateOnlyType || type == TimeOnlyType;
+    }
+#endif
+
+    // The ISO 8601 text of a DateTimeOffset, DateOnly or TimeOnly, whatever the culture, or null for another value.
+    // A DateTime is not one of them: DateSerializer writes it.
+    private static string? ToIsoText(object? value) =>
+        value switch
+        {
+            DateTimeOffset offset => offset.ToString("O", CultureInfo.InvariantCulture),
+#if NET6_0_OR_GREATER
+            DateOnly date => date.ToString("O", CultureInfo.InvariantCulture),
+            TimeOnly time => time.ToString("O", CultureInfo.InvariantCulture),
+#else
+            not null when IsDateOnlyOrTimeOnly(value) =>
+                ((IFormattable)value).ToString("O", CultureInfo.InvariantCulture),
+#endif
+            _ => null
+        };
+
+    // A sequence of strings or numbers is not walked: it cannot hold a date.
+    private static bool MayHoldDates(object? value) =>
+        IsSequence(value)
+        && value is not (IEnumerable<string> or IEnumerable<int> or IEnumerable<long> or IEnumerable<double>
+            or IEnumerable<decimal> or IEnumerable<bool> or IEnumerable<char>);
+
+    // Whether reading a sequence here leaves it unchanged for whoever reads it next.
+    private static bool CanEnumerateAgain(IEnumerable value) =>
+        value is ICollection or ICollection<object?> or IReadOnlyCollection<object?>;
+
+    // Exact concrete BCL sequence types whose enumeration cannot execute user code or mutate state.
+    private static bool IsTrustedCleanSequence(object value, Type type)
+    {
+        if (type == typeof(List<object?>) || type == typeof(object?[]) || type == typeof(ArrayList))
+            return true;
+
+        if (value is Array array)
+            return array.Rank == 1 && array.GetLowerBound(0) == 0;
+
+        return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
+    }
+
+    /// <summary>
+    ///     The exact runtime types already proven inert by metadata classification during one encode.
+    ///     It says nothing about collection contents, so it is independent of the clean collection set
+    ///     and may outlive invalidation. Types are compared by reference and never matched by subclass.
+    ///     The first four are held in fields; any further ones go into a set, so none is evicted.
+    /// </summary>
+    internal sealed class InertTypeCache
+    {
+        private Type? _t0, _t1, _t2, _t3;
+        private HashSet<Type>? _overflow;
+
+        public bool Contains(Type type) =>
+            ReferenceEquals(type, _t0) || ReferenceEquals(type, _t1)
+            || ReferenceEquals(type, _t2) || ReferenceEquals(type, _t3)
+            || (_overflow is not null && _overflow.Contains(type));
+
+        public void Add(Type type)
+        {
+            if (Contains(type))
+                return;
+
+            if (_t0 is null)
+                _t0 = type;
+            else if (_t1 is null)
+                _t1 = type;
+            else if (_t2 is null)
+                _t2 = type;
+            else if (_t3 is null)
+                _t3 = type;
+            else
+                (_overflow ??= new HashSet<Type>()).Add(type);
+        }
+    }
+
+    internal sealed class CommaDatePrepState
+    {
+        private HashSet<object>? _clean;
+
+        public bool CacheDisabled { get; private set; }
+
+        public int CleanCount => _clean?.Count ?? 0;
+
+        public bool IsClean(object container) =>
+            !CacheDisabled && _clean is not null && _clean.Contains(container);
+
+        public void MarkClean(object container)
+        {
+            if (CacheDisabled)
+                return;
+
+            _clean ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+            _clean.Add(container);
+        }
+
+        public void Invalidate()
+        {
+            CacheDisabled = true;
+            _clean?.Clear();
+        }
+    }
+
+    private sealed class DateWalk
+    {
+        private readonly IList? _trustedList;
+        private int _acceptedCount;
+
+        public DateWalk(IEnumerable source, bool trusted, bool cacheable)
+        {
+            Source = source;
+            _trustedList = trusted ? source as IList : null;
+            var items = source.GetEnumerator();
+            try
+            {
+                Changed = !trusted && !CanEnumerateAgain(source);
+            }
+            catch
+            {
+                (items as IDisposable)?.Dispose();
+                throw;
+            }
+
+            Items = items;
+            Cacheable = cacheable && !Changed;
+            Results = _trustedList is not null && Cacheable ? null : [];
+            Work = 1;
+        }
+
+        public IEnumerable Source { get; }
+        public IEnumerator Items { get; }
+        public List<object?>? Results { get; private set; }
+        public bool Changed { get; private set; }
+        public bool Cacheable { get; set; }
+        public int Work { get; set; }
+
+        public void MaterializePrefix()
+        {
+            if (Results is not null)
+                return;
+
+            var list = _trustedList!;
+            var snapshot = new List<object?>(list.Count);
+            for (var i = 0; i < _acceptedCount; i++)
+                snapshot.Add(list[i]);
+            Results = snapshot;
+        }
+
+        public void AddUnchanged(object? item)
+        {
+            Results?.Add(item);
+            _acceptedCount++;
+        }
+
+        public void AddChanged(object? result)
+        {
+            MaterializePrefix();
+            Changed = true;
+            Cacheable = false;
+            Results!.Add(result);
+            _acceptedCount++;
         }
     }
 
@@ -703,7 +1223,7 @@ internal static class Encoder
     ///     <see langword="true" /> for enumerable non-string, non-dictionary, non-byte-array values.
     /// </returns>
     private static bool IsSequence(object? value) =>
-        value is IEnumerable and not string and not IDictionary and not byte[];
+        value is IEnumerable and not string and not IDictionary and not byte[] && GenericDictionary.Of(value) is null;
 
     /// <summary>
     ///     Converts an object key into a non-null string representation.
@@ -771,7 +1291,7 @@ internal static class Encoder
     /// <param name="bytes">The bytes to decode.</param>
     /// <param name="charset">Preferred character set.</param>
     /// <returns>A decoded string representation.</returns>
-    private static string BytesToString(byte[] bytes, Encoding charset)
+    internal static string BytesToString(byte[] bytes, Encoding charset)
     {
         try
         {

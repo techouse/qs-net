@@ -32,19 +32,19 @@ internal sealed class MergeFrame
     public object? Slot { get; }
 
     /// <summary>Target list for list-into-list merges.</summary>
-    public List<object?>? TargetList { get; private set; }
+    public IList<object?>? TargetList { get; set; }
 
     /// <summary>Source items for list merges, read when each position is visited.</summary>
-    public IList<object?>? SourceList { get; private init; }
+    public IList<object?>? SourceList { get; set; }
+
+    /// <summary>For a sparse source list: the positions of its elements, ascending.</summary>
+    public List<long>? SourceIndices { get; private init; }
 
     /// <summary>Number of source items to visit, fixed when the walk starts.</summary>
     public int SourceCount { get; private set; }
 
-    /// <summary>
-    ///     The source entries this walk reads: every element of a source list, holes aside, or every key of a
-    ///     source map.
-    /// </summary>
-    public int WalkLength => SourceKeys?.Count ?? Utils.CountElements(SourceList!);
+    /// <summary>The number of source entries the walk visits.</summary>
+    public int WalkLength => SourceKeys?.Count ?? SourceCount;
 
     /// <summary>Next source position to visit.</summary>
     public int Index { get; set; }
@@ -56,10 +56,10 @@ internal sealed class MergeFrame
     public List<object>? SourceKeys { get; private init; }
 
     /// <summary>Source map of a map merge; each value is read when its key is visited.</summary>
-    private System.Collections.IDictionary? SourceMap { get; init; }
+    public System.Collections.IDictionary? SourceMap { get; private init; }
 
     /// <summary>For a list source merged into a map: the list index of each entry in <see cref="SourceKeys" />.</summary>
-    private List<int>? SourceKeyIndices { get; init; }
+    private List<long>? SourceKeyIndices { get; init; }
 
     /// <summary>
     ///     Whether the source of a map merge is an overflow map. Read live, like qs <c>isOverflow(source)</c> after
@@ -73,33 +73,51 @@ internal sealed class MergeFrame
     /// <summary>Whether this frame was registered in the active-pair cycle guard.</summary>
     public bool Tracked { get; set; }
 
+    /// <summary>Canonical target registered in the active-pair cycle guard.</summary>
+    public object? TrackedTarget { get; set; }
+
+    /// <summary>Canonical source registered in the active-pair cycle guard.</summary>
+    public object? TrackedSource { get; set; }
+
+    /// <summary>
+    ///     Whether the source merges into an overflow map the way an array merges into an array (qs
+    ///     <c>mergeIntoOverflow</c>), instead of key by key.
+    /// </summary>
+    public bool IntoOverflow { get; set; }
+
     /// <summary>Whether a list result goes back into a set, because the original target was a set.</summary>
     public bool ResultIsSet { get; set; }
 
     public static MergeFrame ForLists(
         object originalTarget,
         object originalSource,
-        List<object?> target,
+        IList<object?> target,
         IList<object?> source,
         MergeFrame? parent,
         object? slot
-    ) =>
-        new(originalTarget, originalSource, parent, slot)
+    )
+    {
+        // Only the elements of a sparse source are visited, like qs `Object.keys(source)`.
+        var indices = source is SparseList sparse ? new List<long>(sparse.PresentLongIndices()) : null;
+        return new MergeFrame(originalTarget, originalSource, parent, slot)
         {
             TargetList = target,
             SourceList = source,
-            SourceCount = source.Count
+            SourceIndices = indices,
+            SourceCount = indices?.Count ?? source.Count
         };
+    }
 
     public static MergeFrame ForMap(
         object originalTarget,
+        object originalSource,
         System.Collections.IDictionary source,
         Dictionary<object, object?> accumulator,
         List<object> sourceKeys,
         MergeFrame? parent,
         object? slot
     ) =>
-        new(originalTarget, source, parent, slot)
+        new(originalTarget, originalSource, parent, slot)
         {
             Accumulator = accumulator,
             SourceKeys = sourceKeys,
@@ -112,7 +130,7 @@ internal sealed class MergeFrame
         IList<object?> source,
         Dictionary<object, object?> accumulator,
         List<object> sourceKeys,
-        List<int> sourceKeyIndices,
+        List<long> sourceKeyIndices,
         MergeFrame? parent,
         object? slot
     ) =>
@@ -126,5 +144,7 @@ internal sealed class MergeFrame
 
     /// <summary>Reads the current source value for the key at <paramref name="position" />.</summary>
     public object? SourceValueAt(int position) =>
-        SourceMap is not null ? SourceMap[SourceKeys![position]] : SourceList![SourceKeyIndices![position]];
+        SourceMap is not null
+            ? SourceMap[SourceKeys![position]]
+            : Utils.GetListItem(SourceList!, SourceKeyIndices![position]);
 }

@@ -12,8 +12,9 @@ using Xunit;
 namespace QsNet.Tests;
 
 /// <summary>
-///     Decoding behaviors introduced by Node qs 6.16.1 through 6.17.1. Expected values come from the qs 6.17.1 reference
-///     implementation, except where a test names a documented cross-port decision (D4, D6, D9, D10).
+///     Decoding behaviors introduced by Node qs 6.16.1 through 6.17.1. The expected values of <c>Qs.Decode</c> calls
+///     are what qs 6.17.2 returns (some changed after 6.17.1), except where a test names a documented cross-port
+///     decision (D4, D6, D9, D10).
 /// </summary>
 public class Qs6171CompatibilityTests
 {
@@ -22,11 +23,11 @@ public class Qs6171CompatibilityTests
     #region decode: merging
 
     [Theory]
-    [InlineData("a[]=x&a=", "{\"a\":[\"x\"]}")]
+    [InlineData("a[]=x&a=", "{\"a\":[\"x\",\"\"]}")] // qs 6.17.2 keeps the empty value
     [InlineData("a=x&a[b]=", "{\"a\":[\"x\",{\"b\":\"\"}]}")]
     [InlineData("a[0]=x&a[b]=y&a=z", "{\"a\":[{\"0\":\"x\",\"b\":\"y\"},\"z\"]}")]
     [InlineData("a[25]=x&a[b]=y&a=z", "{\"a\":{\"25\":\"x\",\"26\":\"z\",\"b\":\"y\"}}")]
-    [InlineData("a=z&a[25]=x&a[b]=q", "{\"a\":{\"0\":\"z\",\"26\":\"x\",\"b\":\"q\"}}")]
+    [InlineData("a=z&a[25]=x&a[b]=q", "{\"a\":{\"0\":\"z\",\"25\":\"x\",\"b\":\"q\"}}")] // qs 6.17.2 keeps the index
     [InlineData("a[b]=c&a=d&a=e", "{\"a\":{\"0\":\"d\",\"1\":\"e\",\"b\":\"c\"}}")]
     [InlineData("a[-1]=x", "{\"a\":{\"-1\":\"x\"}}")]
     [InlineData("a[01]=x", "{\"a\":{\"01\":\"x\"}}")]
@@ -41,7 +42,8 @@ public class Qs6171CompatibilityTests
         var options = new DecodeOptions { StrictNullHandling = true };
 
         CompatJson.ToJson(Qs.Decode("a&a[b]=x", options)).Should().Be("{\"a\":[null,{\"b\":\"x\"}]}");
-        CompatJson.ToJson(Qs.Decode("a[b]=x&a", options)).Should().Be("{\"a\":{\"b\":\"x\"}}");
+        // qs 6.17.2 keeps a null that comes after the object, too.
+        CompatJson.ToJson(Qs.Decode("a[b]=x&a", options)).Should().Be("{\"a\":[{\"b\":\"x\"},null]}");
     }
 
     [Fact]

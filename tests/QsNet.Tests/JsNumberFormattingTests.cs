@@ -11,8 +11,9 @@ using Xunit;
 namespace QsNet.Tests;
 
 /// <summary>
-///     Floating-point values are written like JavaScript <c>String(x)</c>, whatever the current culture. Expected values
-///     come from Node (<c>String(x)</c> and qs 6.17.1 <c>stringify</c>).
+///     Floating-point values are written like JavaScript <c>String(x)</c>, whatever the current culture. Expected
+///     values for <c>double</c> come from Node (<c>String(x)</c> and qs 6.17.2 <c>stringify</c>). <c>float</c> and
+///     <c>decimal</c> have no JavaScript counterpart.
 /// </summary>
 public class JsNumberFormattingTests
 {
@@ -172,7 +173,7 @@ public class JsNumberFormattingTests
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma, Encode = false })
             .Should().Be("a=100000000000000000000,1e-7,2.5");
         Qs.Encode(data, new EncodeOptions { ListFormat = ListFormat.Comma })
-            .Should().Be("a=100000000000000000000%2C1e-7%2C2.5");
+            .Should().Be("a=100000000000000000000,1e-7,2.5");
     }
 
     [Fact]

@@ -53,6 +53,13 @@ public sealed class EncodeOptions
     ///     If you only want to override the serialization of DateTime objects, you can provide a custom
     ///     DateSerializer.
     /// </summary>
+    /// <remarks>
+    ///     It is called for <see cref="DateTime" /> values only, and a <c>null</c> result falls back to the
+    ///     <c>"O"</c> format. <see cref="DateTimeOffset" />, <c>DateOnly</c> and <c>TimeOnly</c> values are
+    ///     not passed to it: they are always written in the <c>"O"</c> format. Neither this serializer nor
+    ///     a custom <see cref="Encoder" /> should change the value being encoded: depending on the list
+    ///     format, a change can be ignored, reach the output or throw <see cref="InvalidOperationException" />.
+    /// </remarks>
     public DateSerializer? DateSerializer { get; init; }
 
     /// <summary>
