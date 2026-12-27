@@ -3,6 +3,9 @@ using System;
 using System.Collections.Generic;
 #endif
 using System.Collections;
+#if NET6_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using System.Text;
 using QsNet.Enums;
 using QsNet.Models;
@@ -23,6 +26,18 @@ internal static partial class Encoder
     private static readonly ListFormatGenerator RepeatGenerator = ListFormat.Repeat.GetGenerator();
     private static readonly ListFormatGenerator CommaGenerator = ListFormat.Comma.GetGenerator();
     private static readonly List<object?> EmptyValues = [];
+
+    private static readonly Type? DynamicInterfaceCastableType =
+#if NET6_0_OR_GREATER
+        typeof(IDynamicInterfaceCastable);
+#else
+        Type.GetType("System.Runtime.InteropServices.IDynamicInterfaceCastable");
+
+    // The netstandard2.0 build has neither type, but the runtime it is used on may.
+    private static readonly Type? DateOnlyType = Type.GetType("System.DateOnly");
+
+    private static readonly Type? TimeOnlyType = Type.GetType("System.TimeOnly");
+#endif
 
     /// <summary>
     ///     Encodes the given data into a query string format.

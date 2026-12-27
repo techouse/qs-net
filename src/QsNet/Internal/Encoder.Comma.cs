@@ -5,9 +5,6 @@ using System.Collections.Generic;
 using System.Collections;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
-#if NET6_0_OR_GREATER
-using System.Runtime.InteropServices;
-#endif
 using QsNet.Models;
 
 namespace QsNet.Internal;
@@ -238,13 +235,6 @@ internal static partial class Encoder
         }
     }
 
-    private static readonly Type? DynamicInterfaceCastableType =
-#if NET6_0_OR_GREATER
-        typeof(IDynamicInterfaceCastable);
-#else
-        Type.GetType("System.Runtime.InteropServices.IDynamicInterfaceCastable");
-#endif
-
     // Reuse recently proven inert exact runtime types, or identify common scalars without an interface cast.
     private static bool IsKnownInertCommaScalar(object value, InertTypeCache? inertTypes) =>
         (inertTypes is not null && inertTypes.Contains(value.GetType())) ||
@@ -309,11 +299,6 @@ internal static partial class Encoder
         value is DateTime or DateTimeOffset or DateOnly or TimeOnly;
 #else
         value is DateTime or DateTimeOffset || IsDateOnlyOrTimeOnly(value);
-
-    // The netstandard2.0 build has neither type, but the runtime it is used on may.
-    private static readonly Type? DateOnlyType = Type.GetType("System.DateOnly");
-
-    private static readonly Type? TimeOnlyType = Type.GetType("System.TimeOnly");
 
     private static bool IsDateOnlyOrTimeOnly(object value)
     {
