@@ -30,3 +30,19 @@ updates:
     assignees:
       - "techouse"
     rebase-strategy: "auto"
+  - package-ecosystem: "npm"
+    directory: "/tests/QsNet.Comparison/js"
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "05:00"
+      timezone: "Europe/London"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci:"
+    labels:
+      - "dependencies"
+      - "ci"
+    assignees:
+      - "techouse"
+    rebase-strategy: "auto"
